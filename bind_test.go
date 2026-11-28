@@ -635,58 +635,109 @@ func TestBindSkipsUnexportedAndEmptyTags(t *testing.T) {
 	}
 }
 
-func TestBindIndependentInputsUseSeparateCache(t *testing.T) {
+// 锁定：缓存按 IN 类型分槽——中间件写下的那份不会被处理器换一种类型绑定顶掉。
+func TestBindCacheIsPerInputType(t *testing.T) {
 	type nameIn struct {
-		Name string `form:"name"`
+		Name string `header:"X-Name"`
 	}
 	type idIn struct {
-		ID int `form:"id"`
+		ID int `header:"X-Id"`
 	}
 
+	var gotID int
+	var gotName string
+
 	r := New()
-	r.Get("/multi", func(c *Ctx, _ nameIn) (int, error) {
-		var first idIn
-		if err := c.Bind(&first); err != nil {
-			return 0, err
+	r.Use(He(func(c *Ctx, _ struct{}) error {
+		var id idIn
+		if err := c.Bind(&id); err != nil {
+			return err
 		}
+		c.R.Header.Set("X-Id", "5")
+		c.R.Header.Set("X-Name", "fresh")
+		return c.Next()
+	}))
+	r.Get("/multi", func(c *Ctx, in nameIn) (struct{}, error) {
 		var again idIn
 		if err := c.Bind(&again); err != nil {
-			return 0, err
+			return struct{}{}, err
 		}
-		return first.ID*10 + again.ID, nil
+		gotID, gotName = again.ID, in.Name
+		return struct{}{}, nil
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/multi?id=3", nil))
+	req := httptest.NewRequest(http.MethodGet, "/multi", nil)
+	req.Header.Set("X-Id", "9")
+	req.Header.Set("X-Name", "original")
+	r.ServeHTTP(httptest.NewRecorder(), req)
 
-	if rec.Code != http.StatusOK || rec.Body.String() != "33" {
-		t.Fatalf("status/body = %d/%q, want 200 with 33", rec.Code, rec.Body.String())
+	if gotID != 9 {
+		t.Fatalf("idIn = %d, want 9（处理器读到中间件缓存的那份）", gotID)
+	}
+	if gotName != "fresh" {
+		t.Fatalf("nameIn = %q, want fresh（处理器是最后一环，不缓存，读当前请求）", gotName)
 	}
 }
 
-func TestBindTwiceReusesCachedInput(t *testing.T) {
+// 锁定：缓存只由链上还有后续环节的那次 Bind 写入。
+// 中间件里重复 Bind 冻结在第一次的结果；处理器再 Bind 重新读请求（body 仍走 Body 缓存）。
+func TestBindCachesOnlyBeforeLastHandler(t *testing.T) {
 	type in struct {
 		ID int `header:"X-Id"`
 	}
 
-	r := New()
-	r.Get("/twice", func(c *Ctx, v in) (int, error) {
-		c.R.Header.Set("X-Id", "5")
+	t.Run("middleware freezes", func(t *testing.T) {
+		var second int
+		r := New()
+		r.Use(He(func(c *Ctx, _ struct{}) error {
+			var first in
+			if err := c.Bind(&first); err != nil {
+				return err
+			}
+			c.R.Header.Set("X-Id", "5")
 
-		var again in
-		if err := c.Bind(&again); err != nil {
-			return 0, err
+			var again in
+			if err := c.Bind(&again); err != nil {
+				return err
+			}
+			second = again.ID
+			return c.Next()
+		}))
+		r.Get("/cached", func(c *Ctx, v in) (int, error) { return v.ID, nil })
+
+		req := httptest.NewRequest(http.MethodGet, "/cached", nil)
+		req.Header.Set("X-Id", "9")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if second != 9 {
+			t.Fatalf("中间件第二次 Bind = %d, want 9", second)
 		}
-		return again.ID, nil
+		if rec.Body.String() != "9" {
+			t.Fatalf("body = %q, want 9（处理器读到中间件缓存的那份）", rec.Body.String())
+		}
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/twice", nil)
-	req.Header.Set("X-Id", "9")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Body.String() != "9" {
-		t.Fatalf("status/body = %d/%q, want 200 with cached 9", rec.Code, rec.Body.String())
-	}
+	t.Run("handler rebinds", func(t *testing.T) {
+		r := New()
+		r.Get("/rebind", func(c *Ctx, v in) (int, error) {
+			c.R.Header.Set("X-Id", "7")
+
+			var again in
+			if err := c.Bind(&again); err != nil {
+				return 0, err
+			}
+			return v.ID*10 + again.ID, nil
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/rebind", nil)
+		req.Header.Set("X-Id", "9")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != "97" {
+			t.Fatalf("status/body = %d/%q, want 200 with 97", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 func TestConcurrentFirstRequest(t *testing.T) {

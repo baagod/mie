@@ -285,10 +285,9 @@ func (c *Ctx) Send(v any) error {
 	return c.sendFormat(v, media, true)
 }
 
-// Bind 绑定 IN：先按 Content-Type 解码 body（权重最低），再由位置来源覆盖；同一请求同一 IN 类型只绑一次。
-// 缓存按 IN 类型保存一份结果：IN 是值时存副本，中间件改自己的参数不会传下去；
-// IN 是指针时存该指针，整条链共享同一对象，任何一处的写入对其他处可见。
-// 绑定失败时 err 非 nil，in 可能已被部分字段写入，调用方应以 err 为准并丢弃 in。
+// Bind 绑定 IN：先按 Content-Type 解码 body（权重最低），再由位置来源覆盖。结果只在链上还有后续环节时缓存
+// （中间件），处理器是最后一环，它再 Bind 读当前请求，中间件写过的缓存它仍读到。缓存按 IN 类型存一份：
+// 值存副本，中间件改自己的参数不会传下去；指针存指针，整条链共享同一对象。失败时 in 可能已被部分写入，以 err 为准。
 func (c *Ctx) Bind[IN any](in *IN) (err error) {
 	if v, ok := c.store[bindKey[IN]{}]; ok {
 		*in = v.(IN)
@@ -306,7 +305,10 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 		return Status400BadRequest(err.Error())
 	}
 
-	c.Set(bindKey[IN]{}, *in)
+	if c.index < len(c.chain)-1 {
+		c.Set(bindKey[IN]{}, *in)
+	}
+
 	return
 }
 
