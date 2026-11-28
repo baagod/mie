@@ -2,11 +2,19 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
-## [Unreleased]
+## [0.4.0] - 2026-11-29
+
+**破坏性变更：上下文类型收紧为编译期约束、`Ctx` 与 `ResponseWriter` 改为池化复用、响应头值改为进程内共享切片、`Ctx.Bind` 的缓存只由中间件写。** 升级时逐项处理；完整说明见下面的分类条目。
+
+- **`WithContext[C mieCtxCarrier]`：不满足约束的上下文从注册期 panic 变成编译错误。** 迁移：只嵌 `*Ctx`，或沿指针链嵌入（`type App struct{ *Base }`，`Base` 内嵌 `*Ctx`）；`**Ctx` 这类非结构体仍能编译，但仍在注册期 panic。
+- **`Ctx` 与 `ResponseWriter` 池化：不能把 `*Ctx` 带出请求。** 跨请求持有会读到后续请求的状态。迁移：跨请求只保留 `TraceID()`、`RemoteIP()` 这类值，需要上下文时在请求内复制。
+- **`Ctx.Log` 失去包级兜底：没有 App 的 `Ctx` 调 `Log` 会 panic。** 以前静默写 stderr，现在 nil deref。迁移：在回调里判空，或保证该 `Ctx` 带有 `App`。
+- **`Vary`、`Content-Type`、`X-Content-Type-Options` 的值是进程内共享切片。** 拿到 `Header()` 后只能整键替换。迁移：用 `Set` 或整键赋值；要追加 `Vary`，用三索引切片强制新分配再写回：`h["Vary"] = append(h["Vary"][:len(h["Vary"]):len(h["Vary"])], "Accept-Encoding")`。
+- **`Ctx.Bind` 的缓存只由链上非末环写。** 处理器里对同一 IN 再 `Bind` 会重新读当前请求，不再冻结在第一次的结果。迁移：把首次绑定的结果当参数往下传。
 
 ### Changed
 
-**`Ctx.Bind` 只由链上非末环写缓存。** 处理器是最后一环，它绑定的 IN 不再存进 `store`：处理器里对同一 IN 再 `Bind` 会重新读请求（body 仍走 `Body` 缓存，不重读）——但只在没有更早的中间件写过缓存时才这样；中间件先绑过的，处理器仍读到那份值，中间件自己的重复 `Bind` 也仍冻结在第一次的结果。每请求少一次装箱：JSON 529B / 7 次 → 369B / 6 次、四种来源 729B / 9 次 → 569B / 8 次，空 GET 不变（`benchcmp` 口径，关访问日志）。`bind_test.go` 的 `TestBindTwiceReusesCachedInput` 随之换成 `TestBindCachesOnlyBeforeLastHandler`，两个子测试分别锁定这两条路径。
+**`Ctx.Bind` 只由链上非末环写缓存。** 处理器是最后一环，它绑定的 IN 不再存进 `store`：处理器里对同一 IN 再 `Bind` 会重新读请求（body 仍走 `Body` 缓存，不重读）——但只在没有更早的中间件写过缓存时才这样；中间件先绑过的，处理器仍读到那份值，中间件自己的重复 `Bind` 也仍冻结在第一次的结果。每请求少一次装箱：JSON 529B / 7 次 → 369B / 6 次、四种来源 729B / 9 次 → 569B / 8 次，空 GET 不变（`benchcmp` 口径，关访问日志）。`bind_test.go` 的 `TestBindTwiceReusesCachedInput` 随之换成 `TestBindCachesOnlyBeforeLastHandler`（两个子测试分别锁定这两条路径），另加 `TestBindCacheIsPerInputType` 锁定同一请求内不同 IN 类型各用各的缓存槽。这里的数字是 `benchcmp` 口径；下面「请求级缓存与响应头写入各少几次分配」的 1164B / 13 次是仓库 `bench_test.go` 口径，两者不能直接相减。
 
 **请求级缓存与响应头写入各少几次分配。** 三处改动，语义不变：`Ctx.Body` 的缓存从 `store` map 移到 `Ctx` 字段，`reqBody` 的零值（`b` 与 `err` 都为 nil）表示还没读过，省掉一次接口装箱与一次 map 查找；`Ctx.Send` 在响应头还没有 `Vary` 时写入进程内共享切片 `varyAccept`（与内置媒体头同一手法）；`App.ServeHTTP` 只在 `Content-Length` 未知（chunked）或超过 `MaxBodyBytes` 时才包 `http.MaxBytesReader`，其余情况 net/http 的 body 已按声明长度截断，包装的上限触发不到；经 net/http 收发的请求 413 行为不变（自己拼 `ContentLength` 的合成请求不再受这条上限约束）。空 GET 33B/3 次 → 17B/2 次、JSON 562B/10 次 → 434B/7 次、四种来源 1293B/16 次 → 1164B/13 次（仓库 `bench_test.go` 口径，关访问日志）。同一改动在 `benchcmp` 口径上用 `benchstat` 对 HEAD 与改动后各取 16 个样本（交替 A/B、每样本 3s）：`Plaintext/mie-nolog` 557.4n → 523.5n（−6.09%，p=0.000）、`JSONBody/mie-nolog` 2.544µ → 2.352µ（−7.55%，p=0.000）、`BindSources/mie-nolog` 2.879µ → 2.693µ（−6.46%，p=0.000）；同 harness 里代码未动的 huma 三项是 `~`（p=0.060、0.428）与 −1.30%（p=0.003），漂移远小于上述幅度。`Vary` 的值因此也是共享切片，与 `Content-Type`、`X-Content-Type-Options` 同样只能整键替换。
 
@@ -28,7 +36,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Fixed
 
-**嵌套值嵌入不再静默拷贝上下文。** `type Inner struct{ Ctx }` + `type Outer struct{ *Inner }` 这类写法仍能通过编译，但工厂返回的 `*Outer` 持有的是 `Ctx` 的拷贝。现在首次用到上下文时会校验 `mieCtx()` 是否指回本次请求的 `*Ctx`，不等（包括未填 `Ctx` 字段的 nil 指针）就 panic `mie: WithContext factory returned nil or a *C with wrong *Ctx`，不再让链状态静默分叉。
+**嵌套值嵌入不再静默拷贝上下文。** `type Inner struct{ Ctx }` + `type Outer struct{ *Inner }` 这类写法仍能通过编译，但工厂返回的 `*Outer` 持有的是 `Ctx` 的拷贝。现在首次用到上下文时会校验 `mieCtx()` 是否指回本次请求的 `*Ctx`，不等（包括未填 `Ctx` 字段的 nil 指针）就 panic `mie: WithContext factory returned nil or a *C with wrong *Ctx`，不再让链状态静默分叉。这同时关闭了 0.3.0 的 `Known issues` 里记的同一件事；0.3.0 那一段保留为历史记录。
 
 ## [0.3.0] - 2026-11-25
 

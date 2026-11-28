@@ -19,7 +19,7 @@
 ## 安装
 
 ```bash
-go get github.com/baagod/mie@v0.1.0
+go get github.com/baagod/mie@v0.4.0
 ```
 
 要求 **Go 1.27.4 或更高**
