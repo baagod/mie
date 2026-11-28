@@ -25,13 +25,12 @@ import (
 const preallocBody = 4 << 10
 
 type (
-	// bodyKey 是 store 中缓存 Body 读取结果的键
-	bodyKey struct{}
 	// bindKey 是 store 中缓存已绑定 IN 的键；按 IN 类型分别缓存
 	bindKey[IN any] struct{}
 )
 
 // reqBody 缓存 Body 的读取结果：字节与错误一起保存，保证重复调用语义一致。
+// 零值（b == nil 且 err == nil）表示还没读过；读取结束时两者至少有一个非 nil。
 type reqBody struct {
 	b   []byte
 	err error
@@ -48,8 +47,9 @@ type Ctx struct {
 	index   int
 	traceid string
 	start   time.Time
-	store   map[any]any // 请求级键值：Body/Bind 缓存与 Set 写入的值
+	store   map[any]any // 请求级键值：Bind 缓存与 Set 写入的值
 
+	body  reqBody
 	form  bind.FormCache
 	ct    string // ContentType(true) 的解析结果
 	ctRaw string // 上次解析用的原始头，头被改写时据此重解析
@@ -87,9 +87,8 @@ func (c *Ctx) reset(w http.ResponseWriter, req *http.Request, a *App) {
 
 // Body 返回请求体：首次调用读取并缓存，后续调用返回同一份结果（包括读取错误）。
 func (c *Ctx) Body() (b []byte, err error) {
-	if v, ok := c.store[bodyKey{}]; ok {
-		rb := v.(reqBody)
-		return rb.b, rb.err
+	if c.body.b != nil || c.body.err != nil {
+		return c.body.b, c.body.err
 	}
 
 	maxBody := c.app.config.MaxBodyBytes
@@ -119,7 +118,7 @@ func (c *Ctx) Body() (b []byte, err error) {
 		}
 	}
 
-	c.Set(bodyKey{}, reqBody{b: b, err: err})
+	c.body = reqBody{b: b, err: err}
 	return
 }
 
@@ -273,8 +272,11 @@ func (c *Ctx) Send(v any) error {
 	media := canonHeader(c.W.Header(), HeaderContentType)
 	if media == "" {
 		// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
-		wh := c.W.Header()
-		wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
+		if wh := c.W.Header(); len(wh[HeaderVary]) == 0 {
+			wh[HeaderVary] = varyAccept
+		} else {
+			wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
+		}
 		if media = negotiate(canonHeader(c.R.Header, HeaderAccept), mediaOf(v), c.app.config.Codecs.parsed); media == "" {
 			return Status406NotAcceptable() // 唯一表示「没有可满足类型」的信号
 		}

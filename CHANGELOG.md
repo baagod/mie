@@ -6,6 +6,8 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Changed
 
+**请求级缓存与响应头写入各少几次分配。** 三处改动，语义不变：`Ctx.Body` 的缓存从 `store` map 移到 `Ctx` 字段，`reqBody` 的零值（`b` 与 `err` 都为 nil）表示还没读过，省掉一次接口装箱与一次 map 查找；`Ctx.Send` 在响应头还没有 `Vary` 时写入进程内共享切片 `varyAccept`（与内置媒体头同一手法）；`App.ServeHTTP` 只在 `Content-Length` 未知（chunked）或超过 `MaxBodyBytes` 时才包 `http.MaxBytesReader`，其余情况 net/http 的 body 已按声明长度截断，包装的上限触发不到；经 net/http 收发的请求 413 行为不变（自己拼 `ContentLength` 的合成请求不再受这条上限约束）。空 GET 33B/3 次 → 17B/2 次、JSON 562B/10 次 → 434B/7 次、四种来源 1293B/16 次 → 1164B/13 次（仓库 `bench_test.go` 口径，关访问日志）。同一改动在 `benchcmp` 口径上用 `benchstat` 对 HEAD 与改动后各取 16 个样本（交替 A/B、每样本 3s）：`Plaintext/mie-nolog` 557.4n → 523.5n（−6.09%，p=0.000）、`JSONBody/mie-nolog` 2.544µ → 2.352µ（−7.55%，p=0.000）、`BindSources/mie-nolog` 2.879µ → 2.693µ（−6.46%，p=0.000）；同 harness 里代码未动的 huma 三项是 `~`（p=0.060、0.428）与 −1.30%（p=0.003），漂移远小于上述幅度。`Vary` 的值因此也是共享切片，与 `Content-Type`、`X-Content-Type-Options` 同样只能整键替换。
+
 **`WithContext` 的 `C` 改为编译期约束。** 签名从 `WithContext[C any]` 变为 `WithContext[C mieCtxCarrier]`（未导出接口）。值嵌入 `Ctx`、命名字段包装、`C = Ctx` 以前是注册期 panic，现在是编译错误；指针上下文（如 `**Ctx`）能过约束，但 `C` 不是结构体，仍在注册期 panic。通过指针链嵌入的写法不受影响。`factory == nil` 同样在注册期 panic；两处共用消息 `mie: WithContext requires a non-nil factory and a struct context`。
 
 **请求上下文改为复用。** `Ctx` 与 `ResponseWriter` 从 `sync.Pool` 取用，请求结束（含 panic）时清零并放回。处理器不得把 `*Ctx` 或其派生引用带出请求生命周期；跨请求持有会读到后续请求的状态。

@@ -2,6 +2,9 @@ package mie
 
 import "net/http"
 
+// varyAccept 是 Accept 协商时写进 Vary 的共享值；同样只能整键替换，不能就地改。
+var varyAccept = []string{HeaderAccept}
+
 // 内置媒体类型的响应头值。每个响应都要设一次 Content-Type，
 // 复用这些切片省掉每响应一次 16B 分配。
 // 切片全进程共享：写响应头只能整体替换（Set 或 h[键] = 新切片）；

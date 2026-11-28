@@ -93,8 +93,11 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 传原始 w 而不是 c.W：超出上限时 MaxBytesReader 会借此标记连接不可复用。
 	// multipart 的文件大小由上传路由自己限制，这里只包其余请求。
+	// Content-Length 已知且不超限时不必包：net/http 的 body 已按它截断，上限触发不到。
 	if r.Body != http.NoBody && a.config.MaxBodyBytes > 0 && c.ContentType(true) != MIMEMultipartForm {
-		c.R.Body = http.MaxBytesReader(w, c.R.Body, a.config.MaxBodyBytes)
+		if r.ContentLength < 0 || r.ContentLength > a.config.MaxBodyBytes {
+			c.R.Body = http.MaxBytesReader(w, c.R.Body, a.config.MaxBodyBytes)
+		}
 	}
 
 	defer func() {

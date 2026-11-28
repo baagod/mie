@@ -132,12 +132,14 @@ func TestBindBodyTooLargeByMiddleware(t *testing.T) {
 
 func TestMaxBodyBytesRejects(t *testing.T) {
 	cases := []struct {
-		name string
-		ct   string
-		body string
+		name    string
+		ct      string
+		body    string
+		chunked bool // 无 Content-Length：上限只能靠 MaxBytesReader 兜住
 	}{
-		{"json", MIMEJSON, `{"name":"0123456789"}`},
-		{"form", MIMEFormUrlencoded, "name=" + strings.Repeat("a", 100)},
+		{"json", MIMEJSON, `{"name":"0123456789"}`, false},
+		{"form", MIMEFormUrlencoded, "name=" + strings.Repeat("a", 100), false},
+		{"chunked", MIMEJSON, `{"name":"0123456789"}`, true},
 	}
 
 	for _, c := range cases {
@@ -149,6 +151,9 @@ func TestMaxBodyBytesRejects(t *testing.T) {
 
 			req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(c.body))
 			req.Header.Set(HeaderContentType, c.ct)
+			if c.chunked {
+				req.ContentLength = -1
+			}
 			rec := httptest.NewRecorder()
 			r.ServeHTTP(rec, req)
 
@@ -257,6 +262,28 @@ func TestBodyIsCached(t *testing.T) {
 	}
 	if got := rec.Body.String(); got != "hi|hi" {
 		t.Fatalf("body = %s, want %q", got, "hi|hi")
+	}
+}
+
+// 锁定：读取失败也进缓存，重复调用拿到同一个错误，而不是再去读已消耗的 body。
+func TestBodyErrorIsCached(t *testing.T) {
+	r := New(Config{MaxBodyBytes: 4})
+
+	var first, second error
+	r.Post("/echo", func(c *Ctx, _ struct{}) (string, error) {
+		_, first = c.Body()
+		_, second = c.Body()
+		return "", first
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/echo", strings.NewReader("0123456789")))
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", rec.Code)
+	}
+	if first == nil || second != first {
+		t.Fatalf("两次读取应返回同一错误：%v / %v", first, second)
 	}
 }
 

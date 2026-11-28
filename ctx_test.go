@@ -592,3 +592,23 @@ func TestTypeReusesSharedMediaSlice(t *testing.T) {
 		t.Fatal("Type 应写入共享切片，实际新分配了一份")
 	}
 }
+
+// 锁定：Send 协商时写入的 Vary 也是共享切片，而不是每次 append 一份；
+// 否则每个需要协商的响应多付一次 16B 分配。
+func TestSendReusesSharedVary(t *testing.T) {
+	r := New()
+	r.Get("/vary", func(c *Ctx, _ struct{}) (string, error) {
+		return "ok", nil
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/vary", nil))
+
+	vary := rec.Header()[HeaderVary]
+	if len(vary) != 1 || vary[0] != HeaderAccept {
+		t.Fatalf("Vary = %q, want [Accept]", vary)
+	}
+	if &vary[0] != &varyAccept[0] {
+		t.Fatal("Send 应写入共享切片，实际新分配了一份")
+	}
+}
