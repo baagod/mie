@@ -19,7 +19,7 @@
 ## 安装
 
 ```bash
-go get github.com/baagod/mie@v0.4.0
+go get github.com/baagod/mie
 ```
 
 要求 **Go 1.27.4 或更高**
@@ -37,20 +37,18 @@ type Greeting struct {
 
 func main() {
     r := mie.New()
-    
+
     r.Get("/hello/{name}", func(c *mie.Ctx, in Greeting) (string, error) {
         return "hello " + in.Name, nil
     })
-
+    
     log.Fatal(r.Run(":8080"))
 }
 ```
 
 mie 会根据 `in` 字段 `tag`，按顺序绑定：`body` → `form` ( `url` 优先 ) → `cookie` → `header` → `path`。
 
-然而，在一些场景中，我们并不始终需要绑定输入或必须返回错误。此时，可以通过将输入类型为 `struct{}` 忽略绑定。
-
-例如，如果只想在中间件返回错误，并只在最终处理器返回响应体时，可以这样做：
+当并不始终需要绑定输入，或必须返回错误时，通过将输入类型定为 `struct{}`，即可忽略绑定：
 
 ```go
 r.Use(mie.He(func(c *mie.Ctx, _ struct{}) error {
