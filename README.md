@@ -28,7 +28,7 @@ go get github.com/baagod/mie
 
 Go 已经有很多成熟、且性能很好的 HTTP 框架。不过，它们大多数的处理器都只是一个简单回调。如果我们想要自动绑定输入，并通过 `return` 返回响应体时，需要在原始处理器之上包装一层。
 
-这就是 mie 存在的目的之一。在 mie 中，你可以这样写处理器：
+在 mie 中，你可以这样写处理器：
 
 ```go
 type Greeting struct {
@@ -38,8 +38,8 @@ type Greeting struct {
 func main() {
     r := mie.New()
 
-    r.Get("/hello/{name}", func(c *mie.Ctx, in Greeting) (string, error) {
-        return "hello " + in.Name, nil
+    r.Get("/hello/{name}", func(c *mie.Ctx, in Greeting) string {
+        return "hello " + in.Name
     })
     
     log.Fatal(r.Run(":8080"))
@@ -48,14 +48,34 @@ func main() {
 
 mie 会根据 `in` 字段 `tag`，按顺序绑定：`body` → `form` ( `url` 优先 ) → `cookie` → `header` → `path`。
 
-当并不始终需要绑定输入，或必须返回错误时，通过将输入类型定为 `struct{}`，即可忽略绑定：
+当无需绑定输入，或必须返回错误时，通过将输入类型定为 `struct{}`，即可忽略绑定：
 
 ```go
-r.Use(mie.He(func(c *mie.Ctx, _ struct{}) error {
+r.Use(func(c *mie.Ctx, _ struct{}) error {
     return mie.Status400BadRequest()
-}))
+})
 
-r.Get("/hello", mie.Ho(func(c *mie.Ctx, _ struct{}) string {
+r.Get("/hello", func(c *mie.Ctx, _ struct{}) string {
     return "hello"
-}))
+})
+```
+
+## 响应数据
+
+mie 处理器默认根据请求头 Accept 返回对应格式的数据，对 `string` 、`[]byte` 保持原样返回。
+
+同时内置 `Codecs` 配置，可统一数据的编解码出口，并改变处理器默认响应体格式：
+
+```go
+app := mie.New(mie.Config{
+    Codecs: mie.Codecs{
+        YAML: mie.Codec{
+            Encode: yaml.Marshal,
+            Decode: yaml.Unmarshal,
+        },
+        // ... 其余 7 种
+        // 调整默认响应格式，和 Accept 头通配优先级。
+        Order: []string{mie.MIMEYAML, mie.MIMEJSON},
+    },
+})
 ```

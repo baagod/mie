@@ -247,20 +247,36 @@ func (c *Ctx) StatusCode() int {
 	return c.W.StatusCode()
 }
 
-// Send 输出 v：nil 表示没有 body，只提交状态码；类型化 nil 指针交给编码器，JSON 下写出 null。
+// Send 输出 v：nil 表示没有 body，只提交状态码；类型化 nil 指针交给编码器，JSON 下写出 null（`*Result` 的 nil 除外，它表示不写 body）。
 // render.Formatted 显式声明格式，必须有对应编码器；处理器事先设了 Content-Type 时以它为准；
 // 裸值按 Accept 从已注册格式里选（默认 JSON，可用 Codecs.Order 改），没有编码器时 string/[]byte 按原字节写出。
 // 无法满足时 406；提交由请求收尾负责，返回的错误交给 ErrorHandler。
-func (c *Ctx) Send(v any) error {
-	if v == nil { // 无 body：收尾时由 finish 按 c.Status 提交
-		return nil
+func (c *Ctx) Send(v any) (err error) {
+	if v == nil {
+		return
+	}
+
+	// error 交给链：handler 把它返回，最终由 ErrorHandler 写出。
+	if err, _ = v.(error); err != nil {
+		return
+	}
+
+	// Result 在状态码判定之前拆包：错误先交回链，数据才轮到状态码决定要不要写。
+	if r, ok := v.(interface{ Split() (any, error) }); ok {
+		// Split 是值接收者，nil 指针直接调用会 panic，先认出零值。
+		if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
+			return
+		}
+		if v, err = r.Split(); err != nil || v == nil {
+			return
+		}
 	}
 
 	// 101 是唯一作为最终响应的 1xx；其余 1xx 只是中间响应，body 属于后续最终状态，不能跳。
 	// 204/304 按 HTTP 不允许 body；跳过编码，避免 net/http 的 ErrBodyNotAllowed 被当成框架错误。
 	switch c.W.StatusCode() {
 	case http.StatusSwitchingProtocols, http.StatusNoContent, http.StatusNotModified:
-		return nil
+		return
 	}
 
 	if r, ok := v.(render.Formatted); ok {

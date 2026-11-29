@@ -25,9 +25,9 @@ type bindSources struct {
 func TestBindPathQueryHeader(t *testing.T) {
 	var got bindSources
 	r := New()
-	r.Get("/items/{id}", func(c *Ctx, in bindSources) (struct{}, error) {
+	r.Get("/items/{id}", func(c *Ctx, in bindSources) error {
 		got = in
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/items/42?page=3&active=true&ratio=0.5&count=7&limit=9", nil)
@@ -49,9 +49,9 @@ func TestBindPathQueryHeader(t *testing.T) {
 func TestBindMissingSourceKeepsZero(t *testing.T) {
 	var got bindSources
 	r := New()
-	r.Get("/items/{id}", func(c *Ctx, in bindSources) (struct{}, error) {
+	r.Get("/items/{id}", func(c *Ctx, in bindSources) error {
 		got = in
-		return struct{}{}, nil
+		return nil
 	})
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/items/7", nil))
@@ -69,9 +69,9 @@ func TestBindJSONContentTypeWithParams(t *testing.T) {
 		t.Run(ct, func(t *testing.T) {
 			var got bodyIn
 			r := New()
-			r.Post("/users", func(c *Ctx, in bodyIn) (struct{}, error) {
+			r.Post("/users", func(c *Ctx, in bodyIn) error {
 				got = in
-				return struct{}{}, nil
+				return nil
 			})
 
 			req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`{"name":"alice"}`))
@@ -93,9 +93,9 @@ func TestBindLocationOverridesBody(t *testing.T) {
 	t.Run("location last", func(t *testing.T) {
 		var got in
 		r := New()
-		r.Post("/items/{id}", func(c *Ctx, v in) (struct{}, error) {
+		r.Post("/items/{id}", func(c *Ctx, v in) error {
 			got = v
-			return struct{}{}, nil
+			return nil
 		})
 
 		req := httptest.NewRequest(http.MethodPost, "/items/7", strings.NewReader(`{"id":999}`))
@@ -110,9 +110,9 @@ func TestBindLocationOverridesBody(t *testing.T) {
 	t.Run("path fills key omitted by body", func(t *testing.T) {
 		var got in
 		r := New()
-		r.Post("/items/{id}", func(c *Ctx, v in) (struct{}, error) {
+		r.Post("/items/{id}", func(c *Ctx, v in) error {
 			got = v
-			return struct{}{}, nil
+			return nil
 		})
 
 		req := httptest.NewRequest(http.MethodPost, "/items/7", strings.NewReader(`{}`))
@@ -132,9 +132,9 @@ func TestBindPointerIN(t *testing.T) {
 
 	var got *in
 	r := New()
-	r.Post("/ptr", func(c *Ctx, v *in) (struct{}, error) {
+	r.Post("/ptr", func(c *Ctx, v *in) error {
 		got = v
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/ptr", strings.NewReader(`{"name":"bob"}`))
@@ -153,9 +153,9 @@ func TestBindPointerINWithEmptyBodyIsAllocated(t *testing.T) {
 
 	var got *in
 	r := New()
-	r.Post("/ptr", func(c *Ctx, v *in) (struct{}, error) {
+	r.Post("/ptr", func(c *Ctx, v *in) error {
 		got = v
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/ptr", nil)
@@ -181,9 +181,9 @@ func TestBindBodyDecoderReceivesPointer(t *testing.T) {
 		target = reflect.TypeOf(v)
 		return nil
 	}}}})
-	r.Post("/ptr", func(c *Ctx, v *in) (struct{}, error) {
+	r.Post("/ptr", func(c *Ctx, v *in) error {
 		got = v
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/ptr", strings.NewReader(`null`))
@@ -205,9 +205,9 @@ func TestBindPointerINWithNullBodyIsAllocated(t *testing.T) {
 
 	var got *in
 	r := New()
-	r.Post("/ptr", func(c *Ctx, v *in) (struct{}, error) {
+	r.Post("/ptr", func(c *Ctx, v *in) error {
 		got = v
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/ptr", strings.NewReader(`null`))
@@ -225,19 +225,19 @@ func TestBindPointerINWithNullBodyIsAllocated(t *testing.T) {
 
 func TestBindNonStructIN(t *testing.T) {
 	r := New()
-	r.Post("/sum", func(_ *Ctx, in []int) (int, error) {
+	r.Post("/sum", func(_ *Ctx, in []int) int {
 		n := 0
 		for _, v := range in {
 			n += v
 		}
-		return n, nil
+		return n
 	})
-	r.Post("/ptr", func(_ *Ctx, in *[]int) (int, error) {
+	r.Post("/ptr", func(_ *Ctx, in *[]int) int {
 		n := 0
 		for _, v := range *in {
 			n += v
 		}
-		return n, nil
+		return n
 	})
 
 	for _, path := range []string{"/sum", "/ptr"} {
@@ -257,8 +257,8 @@ func TestBindNonStructIN(t *testing.T) {
 
 func TestBindNonStructINRequiresJSONContentType(t *testing.T) {
 	r := New()
-	r.Post("/echo", func(_ *Ctx, in string) (string, error) {
-		return in, nil
+	r.Post("/echo", func(_ *Ctx, in string) string {
+		return in
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/echo", strings.NewReader(`"hi"`))
@@ -274,9 +274,9 @@ func TestBindNonStructINRequiresJSONContentType(t *testing.T) {
 func TestBindEmptyBodyKeepsZero(t *testing.T) {
 	var got bodyIn
 	r := New()
-	r.Post("/empty", func(c *Ctx, in bodyIn) (struct{}, error) {
+	r.Post("/empty", func(c *Ctx, in bodyIn) error {
 		got = in
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/empty", nil)
@@ -299,8 +299,8 @@ func TestBindNestedStructBody(t *testing.T) {
 	}
 
 	r := New()
-	r.Post("/nested", func(c *Ctx, v in) (string, error) {
-		return v.Profile.Name + "|" + strings.Join(v.Tags, ","), nil
+	r.Post("/nested", func(c *Ctx, v in) string {
+		return v.Profile.Name + "|" + strings.Join(v.Tags, ",")
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/nested", strings.NewReader(`{"profile":{"name":"alice"},"tags":["a","b"]}`))
@@ -322,9 +322,9 @@ type formIn struct {
 func TestBindFormGETUsesQuery(t *testing.T) {
 	var got formIn
 	r := New()
-	r.Get("/form", func(c *Ctx, in formIn) (struct{}, error) {
+	r.Get("/form", func(c *Ctx, in formIn) error {
 		got = in
-		return struct{}{}, nil
+		return nil
 	})
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/form?name=alice&page=2&q=url", nil))
@@ -337,9 +337,9 @@ func TestBindFormGETUsesQuery(t *testing.T) {
 func TestBindFormPOSTUsesBody(t *testing.T) {
 	var got formIn
 	r := New()
-	r.Post("/form", func(c *Ctx, in formIn) (struct{}, error) {
+	r.Post("/form", func(c *Ctx, in formIn) error {
 		got = in
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/form?q=url", strings.NewReader("name=alice&page=3"))
@@ -354,9 +354,9 @@ func TestBindFormPOSTUsesBody(t *testing.T) {
 func TestBindFormQueryOverridesBody(t *testing.T) {
 	var got formIn
 	r := New()
-	r.Post("/form", func(c *Ctx, in formIn) (struct{}, error) {
+	r.Post("/form", func(c *Ctx, in formIn) error {
 		got = in
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/form?name=query", strings.NewReader("name=body"))
@@ -371,9 +371,9 @@ func TestBindFormQueryOverridesBody(t *testing.T) {
 func TestBindFormQueryFallback(t *testing.T) {
 	var got formIn
 	r := New()
-	r.Post("/form", func(c *Ctx, in formIn) (struct{}, error) {
+	r.Post("/form", func(c *Ctx, in formIn) error {
 		got = in
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/form?name=alice", strings.NewReader("page=3"))
@@ -389,10 +389,10 @@ func TestBindFormContentTypeMismatchIsIgnored(t *testing.T) {
 	var got formIn
 	served := false
 	r := New()
-	r.Post("/form", func(c *Ctx, in formIn) (struct{}, error) {
+	r.Post("/form", func(c *Ctx, in formIn) error {
 		got = in
 		served = true
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/form", strings.NewReader(`{"name":"json"}`))
@@ -416,9 +416,9 @@ func TestBindPathInputStillDecodesBody(t *testing.T) {
 
 	var got in
 	r := New()
-	r.Post("/items/{id}", func(c *Ctx, v in) (string, error) {
+	r.Post("/items/{id}", func(c *Ctx, v in) string {
 		got = v
-		return v.Name, nil
+		return v.Name
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/items/7", strings.NewReader(`{"name":"alice"}`))
@@ -440,8 +440,8 @@ func TestBindConversionErrorGoesThroughErrorHandler(t *testing.T) {
 		seen = err
 		return err
 	}})
-	r.Get("/list", func(c *Ctx, in bindSources) (struct{}, error) {
-		return struct{}{}, nil
+	r.Get("/list", func(c *Ctx, in bindSources) error {
+		return nil
 	})
 
 	rec := httptest.NewRecorder()
@@ -466,7 +466,7 @@ func TestBindSourceOrder(t *testing.T) {
 			ID int `path:"id" form:"id"`
 		}
 		r := New()
-		r.Get("/p/{id}", func(c *Ctx, v in) (int, error) { return v.ID, nil })
+		r.Get("/p/{id}", func(c *Ctx, v in) int { return v.ID })
 
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/p/7?id=9", nil))
@@ -481,7 +481,7 @@ func TestBindSourceOrder(t *testing.T) {
 			ID int `path:"id" form:"id"`
 		}
 		r := New()
-		r.Get("/p/{id}", func(c *Ctx, v in) (int, error) { return v.ID, nil })
+		r.Get("/p/{id}", func(c *Ctx, v in) int { return v.ID })
 
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/p/7", nil))
@@ -496,7 +496,7 @@ func TestBindSourceOrder(t *testing.T) {
 			ID int `header:"X-Id" form:"id"`
 		}
 		r := New()
-		r.Get("/h", func(c *Ctx, v in) (int, error) { return v.ID, nil })
+		r.Get("/h", func(c *Ctx, v in) int { return v.ID })
 
 		req := httptest.NewRequest(http.MethodGet, "/h?id=9", nil)
 		req.Header.Set("X-Id", "7")
@@ -513,7 +513,7 @@ func TestBindSourceOrder(t *testing.T) {
 			Name string `form:"name"`
 		}
 		r := New()
-		r.Post("/q", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
 
 		req := httptest.NewRequest(http.MethodPost, "/q?name=query", strings.NewReader("name=form"))
 		req.Header.Set("Content-Type", MIMEFormUrlencoded)
@@ -530,7 +530,7 @@ func TestBindSourceOrder(t *testing.T) {
 			Name string `form:"name"`
 		}
 		r := New()
-		r.Post("/q", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
 
 		req := httptest.NewRequest(http.MethodPost, "/q", strings.NewReader("name=form"))
 		req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
@@ -547,7 +547,7 @@ func TestBindSourceOrder(t *testing.T) {
 			Name []string `form:"name"`
 		}
 		r := New()
-		r.Post("/q", func(c *Ctx, v in) ([]string, error) { return v.Name, nil })
+		r.Post("/q", func(c *Ctx, v in) []string { return v.Name })
 
 		req := httptest.NewRequest(http.MethodPost, "/q?name=q", strings.NewReader("name=a&name=b"))
 		req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
@@ -564,7 +564,7 @@ func TestBindSourceOrder(t *testing.T) {
 			Name string `form:"name"`
 		}
 		r := New()
-		r.Post("/q", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
 
 		req := httptest.NewRequest(http.MethodPost, "/q?name=", strings.NewReader("name=form"))
 		req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
@@ -581,7 +581,7 @@ func TestBindSourceOrder(t *testing.T) {
 			Name string `form:"name"`
 		}
 		r := New()
-		r.Post("/q", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
 
 		req := httptest.NewRequest(http.MethodPost, "/q?name=query", strings.NewReader("x=1"))
 		req.Header.Set("Content-Type", MIMEFormUrlencoded)
@@ -598,7 +598,7 @@ func TestBindSourceOrder(t *testing.T) {
 			Name string `form:"name" json:"name"`
 		}
 		r := New()
-		r.Post("/f", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+		r.Post("/f", func(c *Ctx, v in) string { return v.Name })
 
 		req := httptest.NewRequest(http.MethodPost, "/f?name=query", strings.NewReader(`{"name":"json"}`))
 		req.Header.Set(HeaderContentType, MIMEJSON)
@@ -621,9 +621,9 @@ func TestBindSkipsUnexportedAndEmptyTags(t *testing.T) {
 
 	var got in
 	r := New()
-	r.Post("/items/{id}", func(c *Ctx, v in) (struct{}, error) {
+	r.Post("/items/{id}", func(c *Ctx, v in) error {
 		got = v
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/items/7?Empty=9", strings.NewReader(`{"name":"alice"}`))
@@ -648,7 +648,7 @@ func TestBindCacheIsPerInputType(t *testing.T) {
 	var gotName string
 
 	r := New()
-	r.Use(He(func(c *Ctx, _ struct{}) error {
+	r.Use(func(c *Ctx, _ struct{}) error {
 		var id idIn
 		if err := c.Bind(&id); err != nil {
 			return err
@@ -656,14 +656,14 @@ func TestBindCacheIsPerInputType(t *testing.T) {
 		c.R.Header.Set("X-Id", "5")
 		c.R.Header.Set("X-Name", "fresh")
 		return c.Next()
-	}))
-	r.Get("/multi", func(c *Ctx, in nameIn) (struct{}, error) {
+	})
+	r.Get("/multi", func(c *Ctx, in nameIn) error {
 		var again idIn
 		if err := c.Bind(&again); err != nil {
-			return struct{}{}, err
+			return err
 		}
 		gotID, gotName = again.ID, in.Name
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/multi", nil)
@@ -689,7 +689,7 @@ func TestBindCachesOnlyBeforeLastHandler(t *testing.T) {
 	t.Run("middleware freezes", func(t *testing.T) {
 		var second int
 		r := New()
-		r.Use(He(func(c *Ctx, _ struct{}) error {
+		r.Use(func(c *Ctx, _ struct{}) error {
 			var first in
 			if err := c.Bind(&first); err != nil {
 				return err
@@ -702,8 +702,8 @@ func TestBindCachesOnlyBeforeLastHandler(t *testing.T) {
 			}
 			second = again.ID
 			return c.Next()
-		}))
-		r.Get("/cached", func(c *Ctx, v in) (int, error) { return v.ID, nil })
+		})
+		r.Get("/cached", func(c *Ctx, v in) int { return v.ID })
 
 		req := httptest.NewRequest(http.MethodGet, "/cached", nil)
 		req.Header.Set("X-Id", "9")
@@ -720,14 +720,14 @@ func TestBindCachesOnlyBeforeLastHandler(t *testing.T) {
 
 	t.Run("handler rebinds", func(t *testing.T) {
 		r := New()
-		r.Get("/rebind", func(c *Ctx, v in) (int, error) {
+		r.Get("/rebind", func(c *Ctx, v in) (res Result[int]) {
 			c.R.Header.Set("X-Id", "7")
 
 			var again in
 			if err := c.Bind(&again); err != nil {
-				return 0, err
+				return *res.With(0, err)
 			}
-			return v.ID*10 + again.ID, nil
+			return *res.Data(v.ID*10 + again.ID)
 		})
 
 		req := httptest.NewRequest(http.MethodGet, "/rebind", nil)
@@ -746,7 +746,7 @@ func TestConcurrentFirstRequest(t *testing.T) {
 	}
 
 	r := New()
-	r.Get("/c", func(c *Ctx, v in) (int, error) { return v.ID, nil })
+	r.Get("/c", func(c *Ctx, v in) int { return v.ID })
 
 	const n = 16
 	var wg sync.WaitGroup
@@ -770,7 +770,7 @@ func TestBindExplicitEmptyClearsValue(t *testing.T) {
 	}
 
 	r := New()
-	r.Get("/x", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+	r.Get("/x", func(c *Ctx, v in) string { return v.Name })
 
 	// 显式空值：后写来源的清零语义不变，空 header 覆盖 query。
 	req := httptest.NewRequest(http.MethodGet, "/x?name=abc", nil)
@@ -795,7 +795,7 @@ func TestBindParseFormError(t *testing.T) {
 	}
 
 	r := New()
-	r.Post("/f", func(c *Ctx, v in) (int, error) { return v.Page, nil })
+	r.Post("/f", func(c *Ctx, v in) int { return v.Page })
 
 	req := httptest.NewRequest(http.MethodPost, "/f", strings.NewReader("a=%zz"))
 	req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
@@ -812,7 +812,7 @@ func TestBindFormParseQueryError(t *testing.T) {
 	}
 
 	r := New()
-	r.Post("/f", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+	r.Post("/f", func(c *Ctx, v in) string { return v.Name })
 
 	req := httptest.NewRequest(http.MethodPost, "/f?x=%zz", strings.NewReader("name=alice"))
 	req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
@@ -831,7 +831,7 @@ func TestBindHeaderOnlySkipsQueryParse(t *testing.T) {
 	}
 
 	r := New()
-	r.Get("/h", func(c *Ctx, v in) (string, error) { return v.User, nil })
+	r.Get("/h", func(c *Ctx, v in) string { return v.User })
 
 	req := httptest.NewRequest(http.MethodGet, "/h?bad=%zz", nil)
 	req.Header.Set("X-User", "u")
@@ -849,7 +849,7 @@ func TestBindQueryParseError(t *testing.T) {
 	}
 
 	r := New()
-	r.Get("/f", func(c *Ctx, v in) (int, error) { return v.Page, nil })
+	r.Get("/f", func(c *Ctx, v in) int { return v.Page })
 
 	req := httptest.NewRequest(http.MethodGet, "/f?page=%zz", nil)
 	rec := httptest.NewRecorder()
@@ -867,10 +867,10 @@ func TestBindCookieOnlyPOSTLeavesBody(t *testing.T) {
 
 	r := New()
 	var got, gotSID string
-	r.Post("/c", func(c *Ctx, v in) (struct{}, error) {
+	r.Post("/c", func(c *Ctx, v in) error {
 		b, err := c.Body()
 		got, gotSID = string(b), v.SID
-		return struct{}{}, err
+		return err
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/c", strings.NewReader("raw=body"))
@@ -891,7 +891,7 @@ func TestBindSliceValues(t *testing.T) {
 	}
 
 	r := New()
-	r.Get("/s", func(c *Ctx, v in) (in, error) { return v, nil })
+	r.Get("/s", func(c *Ctx, v in) in { return v })
 
 	cases := []struct{ name, url, want string }{
 		{"all", "/s?tag=a&tag=b&id=1&id=2", `{"Tags":["a","b"],"IDs":[1,2]}`},
@@ -915,7 +915,7 @@ func TestBindSliceHeaderValues(t *testing.T) {
 	}
 
 	r := New()
-	r.Get("/h", func(c *Ctx, v in) ([]string, error) { return v.Tags, nil })
+	r.Get("/h", func(c *Ctx, v in) []string { return v.Tags })
 
 	req := httptest.NewRequest(http.MethodGet, "/h", nil)
 	req.Header.Add("X-Tag", "a")
@@ -933,7 +933,7 @@ func TestBindArrayValues(t *testing.T) {
 	}
 
 	r := New()
-	r.Get("/a", func(c *Ctx, v in) ([2]int, error) { return v.Pair, nil })
+	r.Get("/a", func(c *Ctx, v in) [2]int { return v.Pair })
 
 	cases := []struct{ name, url, want string }{
 		{"exact", "/a?p=1&p=2", `[1,2]`},
@@ -959,7 +959,7 @@ func TestBindArrayMultiSourceClearsTail(t *testing.T) {
 	}
 
 	r := New()
-	r.Get("/a", func(c *Ctx, v in) ([2]int, error) { return v.Pair, nil })
+	r.Get("/a", func(c *Ctx, v in) [2]int { return v.Pair })
 
 	req := httptest.NewRequest(http.MethodGet, "/a?p=1&p=2", nil)
 	req.Header.Set("X-P", "9")
@@ -976,7 +976,7 @@ func TestBindSliceBody(t *testing.T) {
 	}
 
 	r := New()
-	r.Post("/b", func(c *Ctx, v in) ([]string, error) { return v.Tags, nil })
+	r.Post("/b", func(c *Ctx, v in) []string { return v.Tags })
 
 	req := httptest.NewRequest(http.MethodPost, "/b", strings.NewReader(`{"tags":["a","b"]}`))
 	req.Header.Set(HeaderContentType, MIMEJSON)
@@ -993,7 +993,7 @@ func TestBindSliceConversionError(t *testing.T) {
 	}
 
 	r := New()
-	r.Get("/e", func(c *Ctx, v in) (in, error) { return v, nil })
+	r.Get("/e", func(c *Ctx, v in) in { return v })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/e?id=1&id=x", nil))
@@ -1010,7 +1010,7 @@ func TestDuplicateBindingSharesValue(t *testing.T) {
 	}
 
 	r := New()
-	r.Get("/dup", func(c *Ctx, v in) (int, error) { return v.A*10 + v.B, nil })
+	r.Get("/dup", func(c *Ctx, v in) int { return v.A*10 + v.B })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dup?page=1", nil))
@@ -1028,9 +1028,9 @@ func TestBindMultipartFileAndValue(t *testing.T) {
 
 	var got in
 	r := New()
-	r.Post("/upload", func(c *Ctx, i in) (struct{}, error) {
+	r.Post("/upload", func(c *Ctx, i in) error {
 		got = i
-		return struct{}{}, nil
+		return nil
 	})
 
 	var b bytes.Buffer
@@ -1071,8 +1071,8 @@ func TestBindMultipartMalformed400(t *testing.T) {
 	}
 
 	r := New()
-	r.Post("/upload", func(c *Ctx, i in) (struct{}, error) {
-		return struct{}{}, nil
+	r.Post("/upload", func(c *Ctx, i in) error {
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader("not multipart"))

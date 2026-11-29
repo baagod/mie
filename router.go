@@ -21,10 +21,10 @@ type Router struct {
 }
 
 // Use 追加中间件，只影响之后注册的路由。
-// 中间件是 HandlerFunc[IN, any]：必须调用 c.Next() 推进链；返回 nil 表示不写 body。
+// 中间件是 HandlerFunc[IN, OUT]：必须调用 c.Next() 推进链；返回 nil 表示不写 body。
 // 同层中间件的 IN 必须相同；带 IN 的 Use 之后本层注册的每条路由（含无输入路由）IN 必须与之一致，否则 panic。
 // 子组是新的注册面，不继承这条约束。
-func (r *Router) Use[IN any](m HandlerFunc[IN, any]) *Router {
+func (r *Router) Use[IN, OUT any](m HandlerFunc[IN, OUT]) *Router {
 	if m == nil {
 		panic("mie: Use requires a non-nil middleware")
 	}

@@ -5,7 +5,7 @@
 ## 1. 目标
 
 - 类型化：路由声明输入/输出类型，编译期可检查。
-- 默认处理器 `func(c *Ctx, in IN) (OUT, error)`；无输入写 `struct{}`；无输出用 `He`。
+- 默认处理器 `func(c *Ctx, in IN) OUT`；无输入写 `struct{}`；不写 body 写 `OUT = error` 并返回 nil；只报错写 `error`；数据+错误写 `*Result[T]`（`return res.With(...)`）或 `Result[T]`（`return *res.With(...)`）。
 - 位置来源只认显式 tag；body 交给 Content-Type 对应的解码器（默认 JSON）。
 - 外部处理器统一适配成 `Handler`（`func(c *Ctx) error`）后入链。
 
@@ -19,6 +19,7 @@
 - 中间件声明的 `IN` 在注册时（启动期）与本层之后注册的每条路由的 `IN` 比对（含无输入路由），不一致 panic；子组是新的注册面，不继承这条约束。
 - 路由与中间件的 `IN` 在注册时校验：字段类型非法 panic；`IN` 本身只能是 `T` 或 `*T`，`**T` 是声明错误。
 - 只写五个动词就够：`ServeMux` 让 `GET` 隐式匹配 `HEAD`（405 的 `Allow` 头本身就是 `GET, HEAD`），不需要 `Head`；未注册的 `OPTIONS` 返回 405 且带 `Allow`，会落进 `NoMatchHandler`，CORS 预检在那里接管。其余方法（`PROPFIND` 这类）用 `Handle` 注册。
+- 处理器形状 `HandlerFunc[IN, OUT any] func(c *Ctx, in IN) OUT`；中间件同形（`Use[IN, OUT any]`，推荐 `OUT = error`）。`OUT` 必须是类型参数，不能写成 `func(c *Ctx, in IN) any`：Go 函数类型不协变，`func(...) string` 赋不进去，推断失效。
 
 ## 3. 输入（IN 绑定与单值读取）
 
@@ -45,14 +46,14 @@
 multipart 的大小分布太宽（头像 2 MB、视频 2 GB），给不出全局默认值，`MaxBodyBytes` 不管它。上传路由自己用中间件限制：
 
 ```go
-r.Use(He(func(c *Ctx, _ struct{}) error {
+r.Use(func(c *Ctx, _ struct{}) error {
     const maxBody = 8 << 20
     if c.R.ContentLength > maxBody { // 先判长度：直接 413，不用读完 body
         return Status413RequestEntityTooLarge()
     }
     c.R.Body = http.MaxBytesReader(c.W, c.R.Body, maxBody)
     return c.Next()
-}))
+})
 ```
 
 超限时 `Bind` 与 `c.Body()` 返回 413，`c.Form` 按缺失返回零值。`ContentLength` 那行不能省：只靠 `MaxBytesReader` 时，若上限正好切在 multipart 的 part 头中间，标准库先报 `malformed MIME header`，客户端拿到的是 400 加一句内部解析文案；`Transfer-Encoding: chunked`（长度未知）的请求仍有这个边界。
@@ -61,16 +62,64 @@ r.Use(He(func(c *Ctx, _ struct{}) error {
 
 ## 4. 输出与错误
 
-- error 非 nil 时忽略 OUT；OUT 为 nil（接口无值）不写 body（中间件 `return nil, nil` 即放行），状态取 `c.Status`，未设置则 200；类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`。
-- 204/304 按 HTTP 不允许 body：用 `He`（或让 OUT 为 nil）只设状态/头；返回非 nil OUT 时 `Send` 跳过编码，不写 body，也不触发 `net/http` 的 `ErrBodyNotAllowed`。
-- 处理器自己写过响应（直接 `c.Send`/`c.W.Write`）后又返回非 nil 的 OUT，body 会写两遍：框架在处理器返回后照常渲染 OUT。两种写法二选一；`He` 的 OUT 恒为 nil，天然没有这个问题。
-- 输出：`render.Formatted` 只声明格式（`Format() (media, value)`），框架必须用该格式的编码器编码，缺了报错（`render.JSON(v)`/`render.XML(v)` 是忽略 `Accept` 的捷径）。`Format()` 返回的媒体必须是 `Config.Codecs` 提供的媒体之一：这里只做精确匹配，vendor 类型（如 `application/vnd.api+json`）不会走 `Accept` 的后缀回退，会直接报没有编码器。
+### 4.1 OUT 形状
+
+| OUT 静态类型 | 语义 | 典型写法 |
+|---|---|---|
+| `error` | 非 nil 走错误通道；nil 不写 body | `return Status400BadRequest()` / `return c.Send(user)` |
+| `Result[T]` / `*Result[T]` | 拆成 `(data, err)`：err 非 nil 走错误通道，否则按 data 渲染；`*Result` 的零值是 nil，表示不写 body | 指针：`return res.With(db.Find(in.ID))`；值：`return *res.With(db.Find(in.ID))` |
+| `struct{}` | 普通值，编码成 `{}` | `return struct{}{}` |
+| 其他 `T` | 数据，交给 `Send` 编码 | `return "hello " + in.Name` |
+
+- 无 body 的写法有两种：`OUT = error` 且返回 nil；或 `OUT = *Result[T]` 且返回零值 nil。
+- `struct{}` 不是「不写 body」：要空 body 用 `error`。
+- `nil` 接口值（如 `OUT = any` 且返回 nil）不写 body；类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`——只有 `*Result` 例外，零值被 `isNil` 认成无 body。
+
+### 4.2 `Result[T]`
+
+```go
+type Result[T any] struct{ data T; err error }
+
+func (r Result[T]) Split() (any, error)                 // 值接收者；未导出协议，锁在包内
+func (r *Result[T]) With(data T, err error) *Result[T]  // nil 自愈：返回新指针
+func (r *Result[T]) Data(data T) *Result[T]
+func (r *Result[T]) Error(err error) *Result[T]
+func (r *Result[T]) Err() error
+func (r *Result[T]) isNil() bool                        // 指针接收者，只给 Send 认零值
+```
+
+- `With` 的两个参数正好接 `(v, err)`：`return res.With(db.Find(c, in.ID))`。
+- 构造方法全指针且 nil 自愈：`var res *Result[T]` 上 `res.With(...)` 直接拿到新指针，不必先初始化。
+- `Split` 必须值接收者：这样 `Result[T]` 值与 `*Result[T]` 都满足拆包接口。换成指针接收者后值不再满足，`Send` 会把它当普通结构体编码（JSON v2 直接报 “no exported fields” 500）。
+- `isNil` 必须指针接收者，且只能与 `Split` 组成二层判断：`Split` 被 nil 指针调用会 panic，而值接收者又看不见 nil。
+- `Result` 不实现 `error`：接口值不能赋给结构体类型，且实现后数据会被错误通道截走。
+- 二选一：自己写 body 用 `OUT = error` + `return c.Send(...)`；数据+错误用 `Result`，处理器里不调 `Send`。写了 body 又返回非 error 值会让 body 写两遍（见 4.3）。
+- 拆包放在 `Send` 而不是 `handler`：`Send` 已是「这个值是什么」的唯一判定点，`handler` 只做 Bind + Send。
+
+### 4.3 `Send` 判定顺序
+
+1. `v == nil` → 不写 body。
+2. `v.(error)` → 交回链，由 `ErrorHandler` 写。运行期识别，`*mie.Error`、自定义错误都命中；**数据值若实现 `error` 会被截走**。
+3. `Split()` → 拆 `Result`：先用 `isNil` 认零值指针（不写 body），再拆出 `(data, err)`；err 非 nil 交回链，data 继续，拆出 nil 同样不写 body。
+4. 101/204/304 → 跳过编码（101 是唯一作为最终响应的 1xx；其余 1xx 有后续 body）。排在 error 与 `Split` 之后，所以错误不会被 204/304 吞掉。
+5. `render.Formatted` → 用声明的格式编码，缺编码器报错。
+6. 处理器设了 `Content-Type` 以它为准，否则按 `Accept` 协商；无法满足 406 + `Vary: Accept`。
+
+- 普通值一次接口断言（`error`），未命中即编码；命中 `Result` 时再两次（`Split`、`isNil`）。`handler` 只在注册期算一次 `noInput`。
+- 处理器自己写过 body 又返回非 nil OUT：body 写两遍，属于违约，不加守卫。
+
+### 4.4 编码细节
+
+- `render.Formatted` 只声明格式（`Format() (media, value)`），框架必须用该格式的编码器编码，缺了报错（`render.JSON(v)`/`render.XML(v)` 是忽略 `Accept` 的捷径）。`Format()` 返回的媒体必须是 `Config.Codecs` 提供的媒体之一：只做精确匹配，vendor 类型（如 `application/vnd.api+json`）不走 `Accept` 的后缀回退，直接报没有编码器。
 - 裸值：处理器事先设了 `Content-Type` 时以它为准、不协商；否则按 `Accept` 选格式。只有 string 与 `[]byte` 有天然类型（`text/plain`、嗅探结果），天然类型能覆盖请求时优先；其余裸值没有天然类型，按 `Config.Codecs.Order` 选（未配时即 JSON）。`Accept` 里的 `+json`/`+xml` 后缀按同 top-level 的基类型匹配（`application/vnd.api+json` → `application/json`），响应仍写基类型而非 vendor 类型。有编码器就编码，没有编码器时 string/`[]byte` 按原字节写、其余报错。
-- 媒体集合：`Config.Codecs` 是固定的媒体表（`JSON`、`XML`、`TOML`、`YAML`、`MsgPack`、`Protobuf`、`CBOR`、`BSON`），填 `Encode` 即能产出、填 `Decode` 即能接收 body，两者独立；字段为零值即不提供该媒体。`New` 给 `JSON`、`XML` 各补内置编码与解码，其余保持零值。`Config.Codecs.Order` 决定通配请求（`type/*`、`*/*`、缺失 `Accept`）的优先级：列出的媒体按给定顺序在前，其余按声明序（JSON、XML、TOML、YAML、MsgPack、Protobuf、CBOR、BSON）追加；未实现的媒体即使列在 `Order` 里也不参与协商，引用未知媒体或重复媒体时 `New` panic。注意 string/`[]byte` 的天然类型仍优先于 `Order`；其余裸值把非 JSON 格式排到前面后，`Accept: */*` 也会落到该格式（例如结构体命中 XML 编码器后可能编码失败）。`New` 把媒体展开成有序列表供 `render.Formatted` 与 `Accept` 协商共用，`Content-Type` 取协商出的媒体类型。无法满足时 406，响应带 `Vary: Accept`。
+- 媒体集合：`Config.Codecs` 是固定的媒体表（`JSON`、`XML`、`TOML`、`YAML`、`MsgPack`、`Protobuf`、`CBOR`、`BSON`），填 `Encode` 即能产出、填 `Decode` 即能接收 body，两者独立；字段为零值即不提供该媒体。`New` 给 `JSON`、`XML` 各补内置编码与解码，其余保持零值。`Config.Codecs.Order` 决定通配请求（`type/*`、`*/*`、缺失 `Accept`）的优先级：列出的媒体按给定顺序在前，其余按声明序（JSON、XML、TOML、YAML、MsgPack、Protobuf、CBOR、BSON）追加；未实现的媒体即使列在 `Order` 里也不参与协商，引用未知媒体或重复媒体时 `New` panic。注意 string/`[]byte` 的天然类型仍优先于 `Order`；其余裸值把非 JSON 格式排到前面后，`Accept: */*` 也会落到该格式（例如结构体命中 XML 编码器后可能编码失败）。`New` 把媒体展开成有序列表供 `render.Formatted` 与 `Accept` 协商共用，`Content-Type` 取协商出的媒体类型。
+
+### 4.5 错误出口
+
 - handler error、bind error 都交给 `Config.ErrorHandler`，最终由 `writeError` 写响应（唯一错误出口）。
 - bind 错误：来源绑定与解码失败 400；不支持的 `Content-Type` 415；`http.MaxBytesReader` 超限由 `Ctx.Body()` 映射 413；其它读取错误（连接中断等）500。
 - panic 走 `Config.RecoverHandler`。
-- 响应已提交（状态或 body 已写出）后再返回错误属于 handler 违约：状态码与 `Content-Type` 不再改变，错误文本原样追加到 body 末尾，访问日志记 Error；框架不转义、不保证该路径的安全性，调用方必须保证提交后不再返回 error。
+- 响应已提交（状态或 body 已写出）后再返回错误属于 handler 违约：状态码与 `Content-Type` 不再改变，错误文本原样追加到 body 末尾，访问日志记 Error；框架不转义、不保证该路径的安全性。
 - 错误响应未提交时，错误体固定为 `text/plain; charset=utf-8` + `nosniff`；调用方设置的 `Content-Type` 会被覆盖，避免错误文本按 HTML/JSON 等类型解释。
 
 ## 5. 应用上下文（TypedRouter）

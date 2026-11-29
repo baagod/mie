@@ -42,7 +42,7 @@ func TestAccessLogWritesRecord(t *testing.T) {
 		name    string
 		pattern string
 		path    string
-		handler HandlerFunc[struct{}, struct{}]
+		handler HandlerFunc[struct{}, error]
 		want    []string
 		notWant []string
 	}{
@@ -50,8 +50,8 @@ func TestAccessLogWritesRecord(t *testing.T) {
 			name:    "handler error",
 			pattern: "/teapot",
 			path:    "/teapot",
-			handler: func(*Ctx, struct{}) (struct{}, error) {
-				return struct{}{}, NewError(http.StatusTeapot, "short and stout")
+			handler: func(*Ctx, struct{}) error {
+				return NewError(http.StatusTeapot, "short and stout")
 			},
 			want: []string{
 				"level=WARN", "msg=access", "status=418", "path=/teapot", "pattern=/teapot",
@@ -63,10 +63,10 @@ func TestAccessLogWritesRecord(t *testing.T) {
 			name:    "error after commit",
 			pattern: "/late",
 			path:    "/late",
-			handler: func(c *Ctx, _ struct{}) (struct{}, error) {
+			handler: func(c *Ctx, _ struct{}) error {
 				c.W.WriteHeader(http.StatusCreated)
 				_, _ = c.W.WriteString("created")
-				return struct{}{}, errors.New("late failure")
+				return errors.New("late failure")
 			},
 			want: []string{"level=ERROR", "msg=access", "status=201", `error="late failure"`, "traceid=trace-1"},
 		},
@@ -82,9 +82,9 @@ func TestAccessLogWritesRecord(t *testing.T) {
 			name:    "business 404",
 			pattern: "/user/{id}",
 			path:    "/user/42",
-			handler: func(c *Ctx, _ struct{}) (struct{}, error) {
+			handler: func(c *Ctx, _ struct{}) error {
 				c.Status(http.StatusNotFound)
-				return struct{}{}, nil
+				return nil
 			},
 			want: []string{"level=INFO", "msg=access", "status=404", "pattern=/user/{id}", "traceid=trace-1"},
 		},
@@ -92,7 +92,7 @@ func TestAccessLogWritesRecord(t *testing.T) {
 			name:    "panic",
 			pattern: "/panic",
 			path:    "/panic",
-			handler: func(*Ctx, struct{}) (struct{}, error) { panic("boom") },
+			handler: func(*Ctx, struct{}) error { panic("boom") },
 			want: []string{
 				"level=ERROR", "msg=access", "status=500", "latency=", "traceid=trace-1", "ip=192.0.2.1",
 			},
@@ -103,10 +103,10 @@ func TestAccessLogWritesRecord(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			l, buf := testLogger()
 			r := New(Config{Logger: l})
-			r.Use(He(func(c *Ctx, _ struct{}) error {
+			r.Use(func(c *Ctx, _ struct{}) error {
 				c.SetTraceID("trace-1")
 				return c.Next()
-			}))
+			})
 			if tc.pattern != "" {
 				r.Get(tc.pattern, tc.handler)
 			}
@@ -135,7 +135,7 @@ func TestAccessLogSilentOnRouteMiss(t *testing.T) {
 	l := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	r := New(Config{Logger: l})
-	r.Get("/only-get", func(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil })
+	r.Get("/only-get", func(*Ctx, struct{}) error { return nil })
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/missing", nil))
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/only-get", nil))
@@ -149,9 +149,9 @@ func TestAccessLogSilentOnRouteMiss(t *testing.T) {
 func TestAccessLogMeasuresLatency(t *testing.T) {
 	l, buf := testLogger()
 	r := New(Config{Logger: l})
-	r.Get("/slow", func(*Ctx, struct{}) (struct{}, error) {
+	r.Get("/slow", func(*Ctx, struct{}) error {
 		time.Sleep(2 * time.Millisecond)
-		return struct{}{}, nil
+		return nil
 	})
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/slow", nil))
@@ -196,7 +196,7 @@ func (h enrichHandler) WithGroup(name string) slog.Handler {
 func TestHandlerCanReadCtx(t *testing.T) {
 	var buf bytes.Buffer
 	r := New(Config{Logger: slog.New(enrichHandler{slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: LevelTrace})})})
-	r.Get("/users/{id}", func(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil })
+	r.Get("/users/{id}", func(*Ctx, struct{}) error { return nil })
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/users/42", nil))
 
@@ -225,8 +225,8 @@ func TestLoggerOverridesDefault(t *testing.T) {
 	l, buf := testLogger()
 
 	r := New(Config{Logger: l})
-	r.Get("/teapot", func(*Ctx, struct{}) (struct{}, error) {
-		return struct{}{}, NewError(http.StatusTeapot, "short and stout")
+	r.Get("/teapot", func(*Ctx, struct{}) error {
+		return NewError(http.StatusTeapot, "short and stout")
 	})
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/teapot", nil))
@@ -243,7 +243,7 @@ func TestLoggerOverridesDefault(t *testing.T) {
 func TestAccessLogCoversCanonicalRedirect(t *testing.T) {
 	l, buf := testLogger()
 	r := New(Config{Logger: l})
-	r.Get("/x/", func(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil })
+	r.Get("/x/", func(*Ctx, struct{}) error { return nil })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
@@ -263,7 +263,7 @@ func TestAccessLogCoversCanonicalRedirect(t *testing.T) {
 func TestAccessLogWrittenOnceForHandledRoute(t *testing.T) {
 	l, buf := testLogger()
 	r := New(Config{Logger: l})
-	r.Get("/ok", func(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil })
+	r.Get("/ok", func(*Ctx, struct{}) error { return nil })
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ok", nil))
 
@@ -279,11 +279,11 @@ func TestLoggerReceivesFrameworkLogs(t *testing.T) {
 	l, buf := testLogger()
 
 	r := New(Config{Logger: l})
-	r.Get("/panic", func(*Ctx, struct{}) (struct{}, error) { panic("boom") })
-	r.Get("/late", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/panic", func(*Ctx, struct{}) error { panic("boom") })
+	r.Get("/late", func(c *Ctx, _ struct{}) error {
 		c.W.WriteHeader(http.StatusCreated)
 		_, _ = c.W.WriteString("created")
-		return struct{}{}, errors.New("late failure")
+		return errors.New("late failure")
 	})
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/panic", nil))

@@ -10,7 +10,7 @@ type typedCtxKey[C any] struct{}
 
 // TypedHandler 是 typed 面的处理器形状：第一个参数是应用上下文 C，IN 由请求绑定，OUT 渲染为响应。
 // 与 HandlerFunc 只差第一个参数由 *Ctx 换成 C，这两种处理器不能互相替换。
-type TypedHandler[C, IN, OUT any] func(C, IN) (OUT, error)
+type TypedHandler[C, IN, OUT any] func(C, IN) OUT
 
 // TypedRouter 是带应用上下文的注册面：处理器的第一个参数是 C，而不是 *Ctx。
 // 它是 Router 的快照，Use 与 Group 只影响自身。
@@ -41,11 +41,11 @@ func (r *Router) WithContext[C mieCtxCarrier](factory func(*Ctx) *C) *TypedRoute
 // Use 追加中间件，只影响之后注册的路由。
 // 两种形状：func(*Ctx, IN) 直接进链，不构造 C；func(P, IN) 在本位置构造 C 后调用。
 // 其余形状在注册期 panic。
-func (r *TypedRouter[C]) Use[P, IN any](m func(P, IN) (any, error)) *TypedRouter[C] {
+func (r *TypedRouter[C]) Use[P, IN, OUT any](m func(P, IN) OUT) *TypedRouter[C] {
 	switch h := any(m).(type) {
-	case func(*Ctx, IN) (any, error):
+	case func(*Ctx, IN) OUT:
 		r.r.Use(h)
-	case func(C, IN) (any, error):
+	case func(C, IN) OUT:
 		r.r.Use(typedHandler(r.factory, h))
 	default:
 		panic("mie: Use: want a middleware on *Ctx or " + reflect.TypeFor[C]().String())
@@ -95,7 +95,7 @@ func typedHandler[C any, IN, OUT any](factory func(*Ctx) C, h TypedHandler[C, IN
 	if h == nil {
 		panic("mie: TypedHandler must not be nil")
 	}
-	return func(c *Ctx, in IN) (OUT, error) {
+	return func(c *Ctx, in IN) OUT {
 		if tc, ok := c.store[typedCtxKey[C]{}]; ok {
 			return h(tc.(C), in)
 		}

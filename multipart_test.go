@@ -39,8 +39,8 @@ func TestServeHTTPRemovesMultipartTempFiles(t *testing.T) {
 	fh := req.MultipartForm.File["file"][0]
 
 	r := New()
-	r.Post[struct{}, struct{}]("/upload", func(c *Ctx, _ struct{}) (struct{}, error) {
-		return struct{}{}, nil
+	r.Post[struct{}, error]("/upload", func(c *Ctx, _ struct{}) error {
+		return nil
 	})
 	r.ServeHTTP(httptest.NewRecorder(), req)
 
@@ -51,8 +51,8 @@ func TestServeHTTPRemovesMultipartTempFiles(t *testing.T) {
 
 func TestServeHTTPWithoutMultipartDoesNotPanic(t *testing.T) {
 	r := New()
-	r.Get[struct{}, struct{}]("/", func(c *Ctx, _ struct{}) (struct{}, error) {
-		return struct{}{}, nil
+	r.Get[struct{}, error]("/", func(c *Ctx, _ struct{}) error {
+		return nil
 	})
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 }
@@ -61,14 +61,14 @@ func TestServeHTTPWithoutMultipartDoesNotPanic(t *testing.T) {
 func TestServeHTTPCleansMultipart(t *testing.T) {
 	var fh *multipart.FileHeader
 	r := New()
-	r.Handle(http.MethodPost, "/upload", He(func(c *Ctx, _ struct{}) error {
+	r.Handle(http.MethodPost, "/upload", func(c *Ctx, _ struct{}) error {
 		// 0 让标准库把小文件也写到磁盘临时文件，便于观察清理。
 		if err := c.R.ParseMultipartForm(0); err != nil {
 			return err
 		}
 		fh = c.R.MultipartForm.File["f"][0]
 		return nil
-	}))
+	})
 
 	var b bytes.Buffer
 	w := multipart.NewWriter(&b)

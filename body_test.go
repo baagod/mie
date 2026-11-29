@@ -17,9 +17,9 @@ type bodyIn struct {
 func TestBindBodyOnlyExplicitJSONFields(t *testing.T) {
 	var got bodyIn
 	r := New()
-	r.Post("/users", func(c *Ctx, in bodyIn) (struct{}, error) {
+	r.Post("/users", func(c *Ctx, in bodyIn) error {
 		got = in
-		return struct{}{}, nil
+		return nil
 	})
 
 	// 只有 CT 明确是 JSON 才解 body；键名精确匹配：Extra 写字段，extra/unknown 忽略。
@@ -50,9 +50,9 @@ func TestBindBodyOnlyExplicitJSONFields(t *testing.T) {
 func TestBindBodyKeyIsCaseSensitive(t *testing.T) {
 	var got bodyIn
 	r := New()
-	r.Post("/users", func(c *Ctx, in bodyIn) (struct{}, error) {
+	r.Post("/users", func(c *Ctx, in bodyIn) error {
 		got = in
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`{"Name":"alice"}`))
@@ -67,9 +67,9 @@ func TestBindBodyKeyIsCaseSensitive(t *testing.T) {
 func TestEmptyStructInputSkipsBody(t *testing.T) {
 	served := false
 	r := New()
-	r.Post("/noin", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Post("/noin", func(c *Ctx, _ struct{}) error {
 		served = true
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/noin", strings.NewReader("not json"))
@@ -77,17 +77,17 @@ func TestEmptyStructInputSkipsBody(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK || !served || rec.Body.String() != "{}" {
-		t.Fatalf("status=%d served=%v body=%q, want 200、handler 执行、body {}", rec.Code, served, rec.Body.String())
+	if rec.Code != http.StatusOK || !served || rec.Body.Len() != 0 {
+		t.Fatalf("status=%d served=%v body=%q, want 200、handler 执行、空 body", rec.Code, served, rec.Body.String())
 	}
 }
 
 func TestBindBodyNonObjectAndNull(t *testing.T) {
 	var got bodyIn
 	r := New()
-	r.Post("/users", func(c *Ctx, in bodyIn) (struct{}, error) {
+	r.Post("/users", func(c *Ctx, in bodyIn) error {
 		got = in
-		return struct{}{}, nil
+		return nil
 	})
 
 	// 数组不是对象：解进 map 失败，仍然是 400。
@@ -112,12 +112,12 @@ func TestBindBodyNonObjectAndNull(t *testing.T) {
 
 func TestBindBodyTooLargeByMiddleware(t *testing.T) {
 	r := New()
-	r.Use(He(func(c *Ctx, _ struct{}) error {
+	r.Use(func(c *Ctx, _ struct{}) error {
 		c.R.Body = http.MaxBytesReader(c.W, c.R.Body, 8)
 		return c.Next()
-	}))
-	r.Post("/users", func(c *Ctx, in bodyIn) (struct{}, error) {
-		return struct{}{}, nil
+	})
+	r.Post("/users", func(c *Ctx, in bodyIn) error {
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`{"name":"0123456789"}`))
@@ -145,8 +145,8 @@ func TestMaxBodyBytesRejects(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			r := New(Config{MaxBodyBytes: 8})
-			r.Post("/users", func(ctx *Ctx, in formIn) (struct{}, error) {
-				return struct{}{}, nil
+			r.Post("/users", func(ctx *Ctx, in formIn) error {
+				return nil
 			})
 
 			req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(c.body))
@@ -171,8 +171,8 @@ func TestMaxBodyBytesDefaultIs1MiB(t *testing.T) {
 	}
 
 	r := New()
-	r.Post("/users", func(c *Ctx, in bodyIn) (struct{}, error) {
-		return struct{}{}, nil
+	r.Post("/users", func(c *Ctx, in bodyIn) error {
+		return nil
 	})
 
 	body := `{"name":"` + strings.Repeat("a", 1<<20) + `"}`
@@ -188,8 +188,8 @@ func TestMaxBodyBytesDefaultIs1MiB(t *testing.T) {
 
 func TestMaxBodyBytesDisabled(t *testing.T) {
 	r := New(Config{MaxBodyBytes: -1})
-	r.Post("/echo", func(c *Ctx, in bodyIn) (struct{}, error) {
-		return struct{}{}, nil
+	r.Post("/echo", func(c *Ctx, in bodyIn) error {
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/echo", strings.NewReader(`{"name":"0123456789"}`))
@@ -204,9 +204,9 @@ func TestMaxBodyBytesDisabled(t *testing.T) {
 
 func TestMaxBodyBytesSkipsMultipart(t *testing.T) {
 	r := New(Config{MaxBodyBytes: 8})
-	r.Post("/upload", func(c *Ctx, _ struct{}) (int, error) {
+	r.Post("/upload", func(c *Ctx, _ struct{}) (res Result[int]) {
 		b, err := c.Body()
-		return len(b), err
+		return *res.With(len(b), err)
 	})
 
 	body := "--x\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n" + strings.Repeat("a", 64) + "\r\n--x--\r\n"
@@ -226,8 +226,8 @@ func (bodyErrorReader) Read([]byte) (int, error) { return 0, errors.New("read fa
 
 func TestBindBodyReadErrorIs500(t *testing.T) {
 	r := New()
-	r.Post("/users", func(c *Ctx, in bodyIn) (struct{}, error) {
-		return struct{}{}, nil
+	r.Post("/users", func(c *Ctx, in bodyIn) error {
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/users", bodyErrorReader{})
@@ -242,16 +242,16 @@ func TestBindBodyReadErrorIs500(t *testing.T) {
 
 func TestBodyIsCached(t *testing.T) {
 	r := New()
-	r.Post("/echo", func(c *Ctx, _ struct{}) (string, error) {
+	r.Post("/echo", func(c *Ctx, _ struct{}) (res Result[string]) {
 		first, err := c.Body()
 		if err != nil {
-			return "", err
+			return *res.With("", err)
 		}
 		second, err := c.Body()
 		if err != nil {
-			return "", err
+			return *res.With("", err)
 		}
-		return string(first) + "|" + string(second), nil
+		return *res.Data(string(first) + "|" + string(second))
 	})
 
 	rec := httptest.NewRecorder()
@@ -270,10 +270,10 @@ func TestBodyErrorIsCached(t *testing.T) {
 	r := New(Config{MaxBodyBytes: 4})
 
 	var first, second error
-	r.Post("/echo", func(c *Ctx, _ struct{}) (string, error) {
+	r.Post("/echo", func(c *Ctx, _ struct{}) (res Result[string]) {
 		_, first = c.Body()
 		_, second = c.Body()
-		return "", first
+		return *res.With("", first)
 	})
 
 	rec := httptest.NewRecorder()
@@ -291,9 +291,9 @@ func TestBodyReadsPayloadAbovePreallocLimit(t *testing.T) {
 	payload := strings.Repeat("a", preallocBody+1)
 
 	r := New()
-	r.Post("/echo", func(c *Ctx, _ struct{}) (string, error) {
+	r.Post("/echo", func(c *Ctx, _ struct{}) (res Result[string]) {
 		b, err := c.Body()
-		return string(b), err
+		return *res.With(string(b), err)
 	})
 
 	rec := httptest.NewRecorder()
@@ -311,9 +311,9 @@ func TestBodyReadsPastDeclaredLength(t *testing.T) {
 	const body = "hello world"
 
 	r := New()
-	r.Post("/echo", func(c *Ctx, _ struct{}) (string, error) {
+	r.Post("/echo", func(c *Ctx, _ struct{}) (res Result[string]) {
 		b, err := c.Body()
-		return string(b), err
+		return *res.With(string(b), err)
 	})
 
 	// 模拟解压类中间件：改写后的 body 比声明长度更长，不能被截断。
@@ -336,9 +336,9 @@ func (truncatedBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func TestBodyTruncatedConnectionIs500(t *testing.T) {
 	r := New()
-	r.Post("/echo", func(c *Ctx, _ struct{}) (int, error) {
+	r.Post("/echo", func(c *Ctx, _ struct{}) (res Result[int]) {
 		b, err := c.Body()
-		return len(b), err
+		return *res.With(len(b), err)
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/echo", truncatedBody{})
@@ -356,10 +356,10 @@ func TestBodyPreallocatesDeclaredLength(t *testing.T) {
 
 	r := New()
 	var capacity int
-	r.Post("/echo", func(c *Ctx, _ struct{}) (int, error) {
+	r.Post("/echo", func(c *Ctx, _ struct{}) (res Result[int]) {
 		b, err := c.Body()
 		capacity = cap(b)
-		return len(b), err
+		return *res.With(len(b), err)
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/echo", strings.NewReader(body))
@@ -377,10 +377,10 @@ func TestBodyPreallocatesDeclaredLength(t *testing.T) {
 func TestBodyPreallocationIgnoresOversizedDeclaredLength(t *testing.T) {
 	r := New()
 	var capacity int
-	r.Post("/echo", func(c *Ctx, _ struct{}) (string, error) {
+	r.Post("/echo", func(c *Ctx, _ struct{}) (res Result[string]) {
 		b, err := c.Body()
 		capacity = cap(b)
-		return string(b), err
+		return *res.With(string(b), err)
 	})
 
 	// 声明远大于实际：读多少由 EOF 决定，不能按谎报的长度向堆要大块内存。
@@ -422,7 +422,7 @@ func TestBindBodyByContentType(t *testing.T) {
 	}
 
 	r := New()
-	h := func(c *Ctx, v in) (string, error) { return v.Name, nil }
+	h := func(c *Ctx, v in) string { return v.Name }
 	r.Post("/p", h)
 	r.Put("/p", h)
 	r.Patch("/p", h)
@@ -459,7 +459,7 @@ func TestBindBodyUnregisteredContentTypeIsUnsupported(t *testing.T) {
 	}
 
 	r := New()
-	r.Post("/p", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+	r.Post("/p", func(c *Ctx, v in) string { return v.Name })
 
 	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("alice"))
 	req.Header.Set(HeaderContentType, MIMETextPlainUTF8)
@@ -479,7 +479,7 @@ func TestBindBodyUnconfiguredMediaIsUnsupported(t *testing.T) {
 	}
 
 	r := New()
-	r.Post("/p", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+	r.Post("/p", func(c *Ctx, v in) string { return v.Name })
 
 	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("x"))
 	req.Header.Set(HeaderContentType, MIMECBOR)
@@ -499,7 +499,7 @@ func TestBindBodyDecodesXMLByDefault(t *testing.T) {
 	}
 
 	r := New()
-	r.Post("/p", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+	r.Post("/p", func(c *Ctx, v in) string { return v.Name })
 
 	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("<in><Name>alice</Name></in>"))
 	req.Header.Set(HeaderContentType, MIMEXML)
@@ -519,7 +519,7 @@ func TestBindBodySkipsMultipart(t *testing.T) {
 	}
 
 	r := New()
-	r.Post("/p", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+	r.Post("/p", func(c *Ctx, v in) string { return v.Name })
 
 	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("--x--"))
 	req.Header.Set(HeaderContentType, MIMEMultipartForm+"; boundary=x")
@@ -539,7 +539,7 @@ func TestBindBodyMissingContentTypeIsUnsupported(t *testing.T) {
 	}
 
 	r := New()
-	r.Post("/p", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+	r.Post("/p", func(c *Ctx, v in) string { return v.Name })
 
 	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader(`{"name":"alice"}`))
 	rec := httptest.NewRecorder()
@@ -553,7 +553,7 @@ func TestBindBodyMissingContentTypeIsUnsupported(t *testing.T) {
 // chunked 请求的 ContentLength 是 -1，零字节 body 不能被当成非法 JSON。
 func TestBindBodyEmptyChunkedIsIgnored(t *testing.T) {
 	r := New()
-	r.Post("/p", func(c *Ctx, v bodyIn) (struct{}, error) { return struct{}{}, nil })
+	r.Post("/p", func(c *Ctx, v bodyIn) error { return nil })
 
 	cases := []struct {
 		name string
@@ -590,7 +590,7 @@ func TestBindBodyStructuredSuffixUsesBaseDecoder(t *testing.T) {
 		return nil
 	}
 	r := New(Config{Codecs: Codecs{XML: Codec{Decode: decode}}})
-	r.Post("/s", func(c *Ctx, v in) (string, error) { return v.Name, nil })
+	r.Post("/s", func(c *Ctx, v in) string { return v.Name })
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/s", strings.NewReader("alice"))
@@ -612,7 +612,7 @@ func TestBindBodyUsesConfiguredDecoder(t *testing.T) {
 			return nil
 		},
 	}}})
-	r.Post("/decode", func(c *Ctx, in string) (string, error) { return in, nil })
+	r.Post("/decode", func(c *Ctx, in string) string { return in })
 
 	req := httptest.NewRequest(http.MethodPost, "/decode", strings.NewReader("raw"))
 	req.Header.Set(HeaderContentType, MIMEMsgPack)
@@ -628,13 +628,13 @@ func TestBindBodyUsesConfiguredDecoder(t *testing.T) {
 func TestBindSeesContentTypeRewrittenByMiddleware(t *testing.T) {
 	l, _ := testLogger()
 	r := New(Config{Logger: l})
-	r.Use(He(func(c *Ctx, _ struct{}) error {
+	r.Use(func(c *Ctx, _ struct{}) error {
 		if strings.HasPrefix(c.HeaderGet(HeaderContentType), "text/plain") {
 			c.R.Header.Set(HeaderContentType, "application/json")
 		}
 		return c.Next()
-	}))
-	r.Post("/rewrite", func(c *Ctx, in *bodyIn) (string, error) { return in.Name, nil })
+	})
+	r.Post("/rewrite", func(c *Ctx, in *bodyIn) string { return in.Name })
 
 	req := httptest.NewRequest(http.MethodPost, "/rewrite", strings.NewReader(`{"name":"x"}`))
 	req.Header.Set(HeaderContentType, "text/plain")

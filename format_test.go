@@ -15,9 +15,9 @@ import (
 
 func TestSendJSON(t *testing.T) {
 	r := New()
-	r.Handle(http.MethodGet, "/user", He(func(c *Ctx, _ struct{}) error {
+	r.Handle(http.MethodGet, "/user", func(c *Ctx, _ struct{}) error {
 		return c.Send(map[string]string{"name": "alice"})
-	}))
+	})
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/user", nil))
@@ -35,10 +35,10 @@ func TestSendJSON(t *testing.T) {
 
 func TestSendCommitsPresetStatus(t *testing.T) {
 	r := New()
-	r.Handle(http.MethodGet, "/created", He(func(c *Ctx, _ struct{}) error {
+	r.Handle(http.MethodGet, "/created", func(c *Ctx, _ struct{}) error {
 		c.Status(http.StatusCreated)
 		return c.Send(map[string]int{"id": 1})
-	}))
+	})
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/created", nil))
@@ -67,9 +67,9 @@ func TestSendAfterInformationalWritesBodyWithFinalStatus(t *testing.T) {
 
 func TestSendJSONMarshalError(t *testing.T) {
 	r := New()
-	r.Handle(http.MethodGet, "/bad", He(func(c *Ctx, _ struct{}) error {
+	r.Handle(http.MethodGet, "/bad", func(c *Ctx, _ struct{}) error {
 		return c.Send(make(chan int))
-	}))
+	})
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/bad", nil))
@@ -97,8 +97,8 @@ type xmlUser struct{ Name string }
 // 自定义渲染器只声明格式：框架用该格式的编码器编码，Accept 被忽略，也不设 Vary。
 func TestSendFormattedDeclaresFormat(t *testing.T) {
 	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) (render.Formatted, error) {
-		return customFormatted{media: MIMEXML, value: xmlUser{Name: "bob"}}, nil
+	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
+		return customFormatted{media: MIMEXML, value: xmlUser{Name: "bob"}}
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
@@ -123,8 +123,8 @@ func TestSendFormattedDeclaresFormat(t *testing.T) {
 // 声明的格式没有编码器、值也不是字节：这是代码写错了，报错而不是悄悄换个格式。
 func TestSendFormattedWithoutEncoderFails(t *testing.T) {
 	r := New()
-	r.Get("/raw", func(c *Ctx, _ struct{}) (render.Formatted, error) {
-		return customFormatted{media: "application/x-unknown", value: struct{ A int }{1}}, nil
+	r.Get("/raw", func(c *Ctx, _ struct{}) render.Formatted {
+		return customFormatted{media: "application/x-unknown", value: struct{ A int }{1}}
 	})
 
 	rec := httptest.NewRecorder()
@@ -146,8 +146,8 @@ func TestSendFormattedBytesWithoutEncoderFails(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := New()
-			r.Get("/raw", func(c *Ctx, _ struct{}) (render.Formatted, error) {
-				return customFormatted{media: "text/csv", value: value}, nil
+			r.Get("/raw", func(c *Ctx, _ struct{}) render.Formatted {
+				return customFormatted{media: "text/csv", value: value}
 			})
 
 			rec := httptest.NewRecorder()
@@ -185,9 +185,9 @@ func (w *failOnceWriter) Write(p []byte) (int, error) {
 
 func TestSendWriteErrorIsNotSwallowed(t *testing.T) {
 	r := New()
-	r.Handle(http.MethodGet, "/broken", He(func(c *Ctx, _ struct{}) error {
+	r.Handle(http.MethodGet, "/broken", func(c *Ctx, _ struct{}) error {
 		return c.Send(map[string]string{"name": "alice"})
-	}))
+	})
 
 	w := &failOnceWriter{h: make(http.Header)}
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/broken", nil))
@@ -199,7 +199,7 @@ func TestSendWriteErrorIsNotSwallowed(t *testing.T) {
 
 func TestSendStringWritesText(t *testing.T) {
 	r := New()
-	r.Get("/text", func(c *Ctx, _ struct{}) (string, error) { return "ok", nil })
+	r.Get("/text", func(c *Ctx, _ struct{}) string { return "ok" })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/text", nil))
@@ -218,7 +218,7 @@ func TestSendStringWritesText(t *testing.T) {
 func TestSendBytesWritesRaw(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")
 	r := New()
-	r.Get("/img", func(c *Ctx, _ struct{}) ([]byte, error) { return png, nil })
+	r.Get("/img", func(c *Ctx, _ struct{}) []byte { return png })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/img", nil))
@@ -237,7 +237,7 @@ func TestSendBytesWritesRaw(t *testing.T) {
 func TestSendNegotiatesStructByAccept(t *testing.T) {
 	type user struct{ Name string }
 	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) (user, error) { return user{Name: "alice"}, nil })
+	r.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
 
 	cases := []struct {
 		name   string
@@ -285,10 +285,10 @@ func TestSendBareValueFollowsOrder(t *testing.T) {
 	type user struct{ Name string }
 
 	ordered := New(Config{Codecs: Codecs{Order: []string{render.MediaXML, render.MediaJSON}}})
-	ordered.Get("/user", func(c *Ctx, _ struct{}) (user, error) { return user{Name: "alice"}, nil })
+	ordered.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
 
 	plain := New()
-	plain.Get("/user", func(c *Ctx, _ struct{}) (user, error) { return user{Name: "alice"}, nil })
+	plain.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
 
 	cases := []struct {
 		name   string
@@ -329,7 +329,7 @@ func TestSendStructuredSuffixAccept(t *testing.T) {
 	type user struct{ Name string }
 
 	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) (user, error) { return user{Name: "alice"}, nil })
+	r.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
 
 	cases := []struct {
 		accept string
@@ -365,10 +365,10 @@ func TestSendBytesFeedAccept(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")
 	pdf := []byte("%PDF-1.7\nraw-bytes")
 	r := New()
-	r.Get("/png", func(c *Ctx, _ struct{}) ([]byte, error) { return png, nil })
-	r.Get("/pdf", func(c *Ctx, _ struct{}) ([]byte, error) { return pdf, nil })
-	r.Get("/b", func(c *Ctx, _ struct{}) ([]byte, error) { return []byte("hello"), nil })
-	r.Get("/s", func(c *Ctx, _ struct{}) (string, error) { return "ok", nil })
+	r.Get("/png", func(c *Ctx, _ struct{}) []byte { return png })
+	r.Get("/pdf", func(c *Ctx, _ struct{}) []byte { return pdf })
+	r.Get("/b", func(c *Ctx, _ struct{}) []byte { return []byte("hello") })
+	r.Get("/s", func(c *Ctx, _ struct{}) string { return "ok" })
 
 	cases := []struct {
 		name     string
@@ -413,9 +413,9 @@ func TestSendBytesFeedAccept(t *testing.T) {
 
 func TestSendKeepsExistingVary(t *testing.T) {
 	r := New()
-	r.Get("/text", func(c *Ctx, _ struct{}) (string, error) {
+	r.Get("/text", func(c *Ctx, _ struct{}) string {
 		c.Header(HeaderVary, "Accept-Encoding")
-		return "ok", nil
+		return "ok"
 	})
 
 	rec := httptest.NewRecorder()
@@ -430,8 +430,8 @@ func xmlEncoder(any) ([]byte, error) { return []byte("<user>bob</user>"), nil }
 
 func TestSendUsesConfiguredEncoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{XML: Codec{Encode: xmlEncoder}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) (map[string]string, error) {
-		return map[string]string{"name": "bob"}, nil
+	r.Get("/user", func(c *Ctx, _ struct{}) map[string]string {
+		return map[string]string{"name": "bob"}
 	})
 
 	tests := []struct {
@@ -470,8 +470,8 @@ func TestSendConfiguredMedia(t *testing.T) {
 	r := New(Config{Codecs: Codecs{MsgPack: Codec{Encode: func(any) ([]byte, error) {
 		return []byte("msgpack"), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) (map[string]string, error) {
-		return map[string]string{"name": "bob"}, nil
+	r.Get("/user", func(c *Ctx, _ struct{}) map[string]string {
+		return map[string]string{"name": "bob"}
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
@@ -495,8 +495,8 @@ func TestSendFormattedUsesConfiguredEncoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{MsgPack: Codec{Encode: func(any) ([]byte, error) {
 		return []byte("msgpack"), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) (render.Formatted, error) {
-		return customFormatted{media: MIMEMsgPack, value: map[string]string{"name": "bob"}}, nil
+	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
+		return customFormatted{media: MIMEMsgPack, value: map[string]string{"name": "bob"}}
 	})
 
 	rec := httptest.NewRecorder()
@@ -521,7 +521,7 @@ func TestCodecsOrderControlsPriority(t *testing.T) {
 		Order:   []string{render.MediaMsgPack, render.MediaTOML},
 	}})
 	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")
-	r.Get("/png", func(c *Ctx, _ struct{}) ([]byte, error) { return png, nil })
+	r.Get("/png", func(c *Ctx, _ struct{}) []byte { return png })
 
 	req := httptest.NewRequest(http.MethodGet, "/png", nil)
 	req.Header.Set(HeaderAccept, MIMEAppAny)
@@ -592,8 +592,8 @@ func TestSendEncoderOverridesBuiltinJSON(t *testing.T) {
 	r := New(Config{Codecs: Codecs{JSON: Codec{Encode: func(any) ([]byte, error) {
 		return []byte(`{"custom":true}`), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) (map[string]string, error) {
-		return map[string]string{"name": "bob"}, nil
+	r.Get("/user", func(c *Ctx, _ struct{}) map[string]string {
+		return map[string]string{"name": "bob"}
 	})
 
 	rec := httptest.NewRecorder()
@@ -609,8 +609,8 @@ func TestSendEncoderOverridesBuiltinJSON(t *testing.T) {
 
 func TestSendUnregisteredFormatIs406(t *testing.T) {
 	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) (map[string]string, error) {
-		return map[string]string{"name": "bob"}, nil
+	r.Get("/user", func(c *Ctx, _ struct{}) map[string]string {
+		return map[string]string{"name": "bob"}
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
@@ -625,8 +625,8 @@ func TestSendUnregisteredFormatIs406(t *testing.T) {
 
 func TestJSONForcesJSON(t *testing.T) {
 	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) (render.Formatted, error) {
-		return render.JSON(map[string]string{"name": "bob"}), nil
+	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
+		return render.JSON(map[string]string{"name": "bob"})
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
@@ -652,8 +652,8 @@ func TestJSONUsesConfiguredEncoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{JSON: Codec{Encode: func(any) ([]byte, error) {
 		return []byte(`custom`), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) (render.Formatted, error) {
-		return render.JSON(struct{}{}), nil
+	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
+		return render.JSON(struct{}{})
 	})
 
 	rec := httptest.NewRecorder()
@@ -669,8 +669,8 @@ func TestJSONUsesConfiguredEncoder(t *testing.T) {
 
 func TestXMLForcesXML(t *testing.T) {
 	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) (render.Formatted, error) {
-		return render.XML(xmlUser{Name: "bob"}), nil
+	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
+		return render.XML(xmlUser{Name: "bob"})
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
@@ -690,8 +690,8 @@ func TestXMLUsesConfiguredEncoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{XML: Codec{Encode: func(any) ([]byte, error) {
 		return []byte("<custom/>"), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) (render.Formatted, error) {
-		return render.XML(xmlUser{Name: "bob"}), nil
+	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
+		return render.XML(xmlUser{Name: "bob"})
 	})
 
 	rec := httptest.NewRecorder()
@@ -709,7 +709,7 @@ func TestXMLUsesConfiguredEncoder(t *testing.T) {
 func TestSendBytesOutsideFamilyGetJSON(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")
 	r := New()
-	r.Get("/png", func(c *Ctx, _ struct{}) ([]byte, error) { return png, nil })
+	r.Get("/png", func(c *Ctx, _ struct{}) []byte { return png })
 
 	req := httptest.NewRequest(http.MethodGet, "/png", nil)
 	req.Header.Set("Accept", MIMEAppAny)
@@ -781,9 +781,9 @@ func TestSendRespectsPresetContentType(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := New()
-			r.Get("/x", He(func(c *Ctx, _ struct{}) error {
+			r.Get("/x", func(c *Ctx, _ struct{}) error {
 				return tc.send(c)
-			}))
+			})
 
 			req := httptest.NewRequest(http.MethodGet, "/x", nil)
 			if tc.accept != "" {
@@ -812,9 +812,9 @@ func TestSendRespectsPresetContentType(t *testing.T) {
 // 预设的格式没有编码器、值也不能原样写：报错，不换成别的格式。
 func TestSendPresetContentTypeWithoutEncoderFails(t *testing.T) {
 	r := New()
-	r.Get("/html", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/html", func(c *Ctx, _ struct{}) error {
 		c.Type(MIMETextHTMLUTF8)
-		return struct{}{}, c.Send(struct{ A int }{1})
+		return c.Send(struct{ A int }{1})
 	})
 
 	rec := httptest.NewRecorder()
@@ -833,7 +833,7 @@ func TestNewKeepsDefaultJSONWhenOnlyXMLConfigured(t *testing.T) {
 	r := New(Config{Codecs: Codecs{XML: Codec{Encode: func(any) ([]byte, error) {
 		return []byte("<x/>"), nil
 	}}}})
-	r.Get("/u", func(c *Ctx, _ struct{}) (xmlUser, error) { return xmlUser{Name: "bob"}, nil })
+	r.Get("/u", func(c *Ctx, _ struct{}) xmlUser { return xmlUser{Name: "bob"} })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/u", nil))

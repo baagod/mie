@@ -17,9 +17,9 @@ import (
 // 锁定：Header/Type 返回 Ctx，可以链式调用。
 func TestHeaderAndTypeChain(t *testing.T) {
 	r := New()
-	r.Get("/chain", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/chain", func(c *Ctx, _ struct{}) error {
 		c.Type("application/json").Header("X-Test", "1")
-		return struct{}{}, nil
+		return nil
 	})
 
 	rec := httptest.NewRecorder()
@@ -49,7 +49,7 @@ func TestCanonHeaderRequiresCanonicalKey(t *testing.T) {
 // 锁定：ContentType() 返回原始请求头，ContentType(true) 返回解析后的媒体类型。
 func TestContentTypeRawAndParsed(t *testing.T) {
 	r := New()
-	r.Get("/ct", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/ct", func(c *Ctx, _ struct{}) error {
 		if got := c.ContentType(); got != "application/json; charset=utf-8" {
 			t.Errorf("ContentType() = %q, want 原始请求头", got)
 		}
@@ -57,7 +57,7 @@ func TestContentTypeRawAndParsed(t *testing.T) {
 			t.Errorf("ContentType(true) = %q, want %q", got, MIMEJSON)
 		}
 
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/ct", nil)
@@ -134,9 +134,9 @@ func TestCodecLookupSkipsUnconfiguredMedia(t *testing.T) {
 func TestTraceIDGeneratedWithoutResponseHeader(t *testing.T) {
 	r := New()
 	var id string
-	r.Get("/trace", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/trace", func(c *Ctx, _ struct{}) error {
 		id = c.TraceID()
-		return struct{}{}, nil
+		return nil
 	})
 
 	rec := httptest.NewRecorder()
@@ -154,9 +154,9 @@ func TestTraceIDGeneratedWithoutResponseHeader(t *testing.T) {
 func TestTraceIDIgnoresRequestHeader(t *testing.T) {
 	r := New()
 	var id string
-	r.Get("/trace", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/trace", func(c *Ctx, _ struct{}) error {
 		id = c.TraceID()
-		return struct{}{}, nil
+		return nil
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/trace", nil)
@@ -176,10 +176,10 @@ func TestTraceIDIgnoresRequestHeader(t *testing.T) {
 func TestSetTraceID(t *testing.T) {
 	r := New()
 	var id string
-	r.Get("/trace", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/trace", func(c *Ctx, _ struct{}) error {
 		c.SetTraceID("my-format:42")
 		id = c.TraceID()
-		return struct{}{}, nil
+		return nil
 	})
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/trace", nil))
@@ -193,7 +193,7 @@ func TestSetTraceID(t *testing.T) {
 func TestTraceIDStableWithinRequest(t *testing.T) {
 	r := New()
 	var first, second string
-	r.Get("/trace", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/trace", func(c *Ctx, _ struct{}) error {
 		if c.traceid != "" {
 			t.Fatalf("traceid 应在首次读取时才生成，进入处理器时 = %q", c.traceid)
 		}
@@ -201,7 +201,7 @@ func TestTraceIDStableWithinRequest(t *testing.T) {
 		first = c.TraceID()
 		second = c.TraceID()
 
-		return struct{}{}, nil
+		return nil
 	})
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/trace", nil))
@@ -322,9 +322,9 @@ func TestCtxFormArrayParseFailure(t *testing.T) {
 func TestCtxPathAndPattern(t *testing.T) {
 	r := New()
 	var path, pattern string
-	r.Get("/user/{id}", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/user/{id}", func(c *Ctx, _ struct{}) error {
 		path, pattern = c.Path(), c.Pattern()
-		return struct{}{}, nil
+		return nil
 	})
 
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
@@ -507,7 +507,7 @@ func TestBindPathOnlySkipsMultipartBody(t *testing.T) {
 	req.Header.Set(HeaderContentType, w.FormDataContentType())
 
 	r := New()
-	r.Post("/u/{id}", func(c *Ctx, v in) (string, error) { return v.ID, nil })
+	r.Post("/u/{id}", func(c *Ctx, v in) string { return v.ID })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -580,10 +580,10 @@ func TestMediaHeaderMapsBuiltinMedia(t *testing.T) {
 func TestTypeReusesSharedMediaSlice(t *testing.T) {
 	var header http.Header
 	r := New()
-	r.Get("/shared", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/shared", func(c *Ctx, _ struct{}) error {
 		c.Type(MIMEJSON)
 		header = c.W.Header()
-		return struct{}{}, nil
+		return nil
 	})
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/shared", nil))
@@ -597,8 +597,8 @@ func TestTypeReusesSharedMediaSlice(t *testing.T) {
 // 否则每个需要协商的响应多付一次 16B 分配。
 func TestSendReusesSharedVary(t *testing.T) {
 	r := New()
-	r.Get("/vary", func(c *Ctx, _ struct{}) (string, error) {
-		return "ok", nil
+	r.Get("/vary", func(c *Ctx, _ struct{}) string {
+		return "ok"
 	})
 
 	rec := httptest.NewRecorder()

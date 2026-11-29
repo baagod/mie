@@ -82,10 +82,10 @@ func TestRunListenServesAndAppliesConfig(t *testing.T) {
 		s.ReadHeaderTimeout = 0
 		cfg <- s
 	}})
-	a.Handle(http.MethodGet, "/ping", He(func(c *Ctx, _ struct{}) error {
+	a.Handle(http.MethodGet, "/ping", func(c *Ctx, _ struct{}) error {
 		_, _ = c.W.WriteString("pong")
 		return nil
-	}))
+	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

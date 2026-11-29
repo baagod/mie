@@ -7,18 +7,18 @@ import (
 	"testing"
 )
 
-func TestHeAdapter(t *testing.T) {
+func TestErrorOnlyHandler(t *testing.T) {
 	type in struct {
 		ID int `path:"id"`
 	}
 
 	r := New()
-	r.Delete("/he/{id}", He(func(c *Ctx, v in) error {
+	r.Delete("/he/{id}", func(c *Ctx, v in) error {
 		if v.ID == 0 {
 			return NewError(http.StatusBadRequest, "bad id")
 		}
 		return nil
-	}))
+	})
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/he/0", nil))
@@ -33,15 +33,15 @@ func TestHeAdapter(t *testing.T) {
 	}
 }
 
-func TestHoAdapter(t *testing.T) {
+func TestDataOnlyHandler(t *testing.T) {
 	type in struct {
 		ID int `path:"id"`
 	}
 
 	r := New()
-	r.Get("/ho/{id}", Ho(func(c *Ctx, v in) int {
+	r.Get("/ho/{id}", func(c *Ctx, v in) int {
 		return v.ID * 2
-	}))
+	})
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ho/7", nil))
@@ -52,10 +52,10 @@ func TestHoAdapter(t *testing.T) {
 
 func TestOUTRules(t *testing.T) {
 	r := New()
-	r.Get("/zero", func(c *Ctx, _ struct{}) (int, error) { return 0, nil })
-	r.Get("/nil", func(c *Ctx, _ struct{}) (*int, error) { return nil, nil })
-	r.Get("/none", func(c *Ctx, _ struct{}) (struct{}, error) { return struct{}{}, nil })
-	r.Get("/bad", func(c *Ctx, _ struct{}) (chan int, error) { return make(chan int), nil })
+	r.Get("/zero", func(c *Ctx, _ struct{}) int { return 0 })
+	r.Get("/nil", func(c *Ctx, _ struct{}) *int { return nil })
+	r.Get("/none", func(c *Ctx, _ struct{}) struct{} { return struct{}{} })
+	r.Get("/bad", func(c *Ctx, _ struct{}) chan int { return make(chan int) })
 
 	cases := []struct {
 		path   string
@@ -91,15 +91,15 @@ func TestOUTRules(t *testing.T) {
 func TestMiddlewareRunsAroundHandler(t *testing.T) {
 	var steps []string
 	r := New()
-	r.Use(He(func(c *Ctx, _ struct{}) error {
+	r.Use(func(c *Ctx, _ struct{}) error {
 		steps = append(steps, "before")
 		err := c.Next()
 		steps = append(steps, "after")
 		return err
-	}))
-	r.Get("/m", func(c *Ctx, _ struct{}) (struct{}, error) {
+	})
+	r.Get("/m", func(c *Ctx, _ struct{}) error {
 		steps = append(steps, "handler")
-		return struct{}{}, nil
+		return nil
 	})
 
 	rec := httptest.NewRecorder()
@@ -111,17 +111,17 @@ func TestMiddlewareRunsAroundHandler(t *testing.T) {
 	if want := []string{"before", "handler", "after"}; !slices.Equal(steps, want) {
 		t.Fatalf("steps = %v, want %v", steps, want)
 	}
-	if got := rec.Body.String(); got != "{}" {
-		t.Fatalf("body = %q, want %q（中间件不额外写 body）", got, "{}")
+	if got := rec.Body.String(); got != "" {
+		t.Fatalf("body = %q, want 空（OUT=error 不写 body）", got)
 	}
 }
 
-func TestHeAsNoInputHandler(t *testing.T) {
+func TestNoInputHandlerWritesNoBody(t *testing.T) {
 	r := New()
-	r.Get("/health", He(func(c *Ctx, _ struct{}) error {
+	r.Get("/health", func(c *Ctx, _ struct{}) error {
 		c.Status(http.StatusNoContent)
 		return nil
-	}))
+	})
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
@@ -134,6 +134,37 @@ func TestHeAsNoInputHandler(t *testing.T) {
 	}
 }
 
+func TestErrorBeatsNoBodyStatus(t *testing.T) {
+	r := New()
+	r.Get("/x", func(c *Ctx, _ struct{}) error {
+		c.Status(http.StatusNoContent)
+		return Status500InternalServerError()
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+
+	if rec.Code != http.StatusInternalServerError || rec.Body.String() != "Internal Server Error" {
+		t.Fatalf("status=%d body=%q, want 500 Internal Server Error", rec.Code, rec.Body.String())
+	}
+}
+
+// Result 里的 error 也必须先于 204/304 判定，否则 data 与 err 一起被静默丢弃。
+func TestResultErrorBeatsNoBodyStatus(t *testing.T) {
+	r := New()
+	r.Get("/x", func(c *Ctx, _ struct{}) (res Result[string]) {
+		c.Status(http.StatusNoContent)
+		return *res.With("dropped", Status500InternalServerError())
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+
+	if rec.Code != http.StatusInternalServerError || rec.Body.String() != "Internal Server Error" {
+		t.Fatalf("status=%d body=%q, want 500 Internal Server Error", rec.Code, rec.Body.String())
+	}
+}
+
 func TestRegisterRejectsUnbindableInput(t *testing.T) {
 	type bad struct {
 		Items map[string]int `form:"items"`
@@ -142,13 +173,52 @@ func TestRegisterRejectsUnbindableInput(t *testing.T) {
 	// 字段类型非法是服务端声明错误：注册时 panic，避免每个请求都拿到 400。
 	t.Run("value", func(t *testing.T) {
 		mustPanicWith(t, "unsupported binding type map[string]int", func() {
-			New().Get("/lazy", func(c *Ctx, v bad) (struct{}, error) { return struct{}{}, nil })
+			New().Get("/lazy", func(c *Ctx, v bad) error { return nil })
 		})
 	})
 
 	t.Run("pointer", func(t *testing.T) {
 		mustPanicWith(t, "unsupported binding type map[string]int", func() {
-			New().Get("/lazy", func(c *Ctx, v *bad) (struct{}, error) { return struct{}{}, nil })
+			New().Get("/lazy", func(c *Ctx, v *bad) error { return nil })
 		})
 	})
+}
+
+func TestResultCarriesDataAndError(t *testing.T) {
+	r := New()
+	r.Get("/data", func(c *Ctx, _ struct{}) (res Result[string]) {
+		return *res.Data("ok")
+	})
+	r.Get("/err", func(c *Ctx, _ struct{}) (res Result[string]) {
+		return *res.Error(NewError(http.StatusTeapot, "nope"))
+	})
+	r.Get("/both", func(c *Ctx, _ struct{}) (res Result[string]) {
+		return *res.With("ignored", NewError(http.StatusBadRequest, "bad"))
+	})
+	r.Get("/ptr", func(c *Ctx, _ struct{}) (res *Result[string]) {
+		return res.With("ptr", nil)
+	})
+	r.Get("/nil", func(c *Ctx, _ struct{}) (res *Result[string]) {
+		return res
+	})
+
+	cases := []struct {
+		path   string
+		status int
+		body   string
+	}{
+		{"/data", http.StatusOK, "ok"},
+		{"/err", http.StatusTeapot, "nope"},
+		{"/both", http.StatusBadRequest, "bad"},
+		{"/ptr", http.StatusOK, "ptr"},
+		{"/nil", http.StatusOK, ""},
+	}
+
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != tc.status || rec.Body.String() != tc.body {
+			t.Fatalf("%s: status=%d body=%q, want %d %q", tc.path, rec.Code, rec.Body.String(), tc.status, tc.body)
+		}
+	}
 }

@@ -20,7 +20,7 @@ func TestCtxReuseResetsState(t *testing.T) {
 	requests := 0
 	var firstTrace string
 	seen := make(map[*Ctx]struct{})
-	r.Get("/pool", He(func(c *Ctx, _ struct{}) error {
+	r.Get("/pool", func(c *Ctx, _ struct{}) error {
 		requests++
 		seen[c] = struct{}{}
 		if requests == 1 {
@@ -40,7 +40,7 @@ func TestCtxReuseResetsState(t *testing.T) {
 			t.Errorf("status = %d, want 200", got)
 		}
 		return c.Send("two")
-	}))
+	})
 
 	for i := 0; i < 50; i++ {
 		want := "two"
@@ -65,12 +65,12 @@ func TestCtxReuseResetsState(t *testing.T) {
 func TestCtxReuseAfterPanic(t *testing.T) {
 	r := New(Config{RecoverHandler: func(*Ctx, *Panic) error { return Status500InternalServerError() }})
 
-	r.Get("/panics", He(func(c *Ctx, _ struct{}) error {
+	r.Get("/panics", func(c *Ctx, _ struct{}) error {
 		c.Set("leak", "x")
 		c.Status(http.StatusCreated)
 		panic("boom")
-	}))
-	r.Get("/clean", He(func(c *Ctx, _ struct{}) error {
+	})
+	r.Get("/clean", func(c *Ctx, _ struct{}) error {
 		if v := c.Get[string]("leak"); v != "" {
 			t.Errorf("store leaked after panic: %q", v)
 		}
@@ -78,7 +78,7 @@ func TestCtxReuseAfterPanic(t *testing.T) {
 			t.Errorf("status after panic = %d, want 200", got)
 		}
 		return c.Send("ok")
-	}))
+	})
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panics", nil))
@@ -97,10 +97,10 @@ func TestCtxReuseAfterAbort(t *testing.T) {
 	r := New()
 
 	var seen []*Ctx
-	r.Get("/abort", He(func(c *Ctx, _ struct{}) error {
+	r.Get("/abort", func(c *Ctx, _ struct{}) error {
 		seen = append(seen, c)
 		panic(http.ErrAbortHandler)
-	}))
+	})
 
 	for range 20 {
 		func() {
@@ -125,10 +125,10 @@ func TestCtxReuseAfterAbort(t *testing.T) {
 
 func TestRouteParam(t *testing.T) {
 	r := New()
-	r.Handle(http.MethodGet, "/users/{id}", He(func(c *Ctx, _ struct{}) error {
+	r.Handle(http.MethodGet, "/users/{id}", func(c *Ctx, _ struct{}) error {
 		_, _ = c.W.WriteString("user:" + c.Param("id"))
 		return nil
-	}))
+	})
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/users/42", nil))
@@ -144,7 +144,7 @@ func TestRouteParam(t *testing.T) {
 func TestUnmatchedPathSkipsErrorHandler(t *testing.T) {
 	called := false
 	r := New(Config{ErrorHandler: func(_ *Ctx, err error) error { called = true; return err }})
-	r.Get("/health", func(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil })
+	r.Get("/health", func(*Ctx, struct{}) error { return nil })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", nil))
@@ -169,7 +169,7 @@ func TestNoMatchHandler(t *testing.T) {
 		_, _ = c.W.WriteString("hooked")
 		return nil
 	}})
-	r.Get("/health", func(*Ctx, struct{}) (struct{}, error) { served++; return struct{}{}, nil })
+	r.Get("/health", func(*Ctx, struct{}) error { served++; return nil })
 
 	for _, target := range []struct{ method, path string }{
 		{http.MethodPost, "/health"},
@@ -218,7 +218,7 @@ func TestNoMatchHandlerReturnsError(t *testing.T) {
 
 func TestNoMatchHandlerWritesNothing(t *testing.T) {
 	r := New(Config{NoMatchHandler: func(*Ctx) error { return nil }})
-	r.Get("/health", func(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil })
+	r.Get("/health", func(*Ctx, struct{}) error { return nil })
 
 	// 405：保留 Allow，body 为空。
 	rec := httptest.NewRecorder()
@@ -259,7 +259,7 @@ func TestNoMatchHandlerStatusOnly(t *testing.T) {
 		c.Status(http.StatusNoContent)
 		return nil
 	}})
-	r.Get("/health", func(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil })
+	r.Get("/health", func(*Ctx, struct{}) error { return nil })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/health", nil))
@@ -278,7 +278,7 @@ func TestNoMatchHandlerAccessLog(t *testing.T) {
 		NoMatchHandler: func(*Ctx) error { return nil },
 		Logger:         lg,
 	})
-	r.Get("/health", func(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil })
+	r.Get("/health", func(*Ctx, struct{}) error { return nil })
 
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/health"},
@@ -306,7 +306,7 @@ func TestNoMatchHandlerPanicWrites500(t *testing.T) {
 		NoMatchHandler: func(*Ctx) error { panic("hook boom") },
 		Logger:         lg,
 	})
-	r.Get("/health", func(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil })
+	r.Get("/health", func(*Ctx, struct{}) error { return nil })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/health", nil))
@@ -325,7 +325,7 @@ func TestNoMatchHandlerMayRewriteStatus(t *testing.T) {
 		_, _ = c.W.WriteString("ok")
 		return nil
 	}})
-	r.Get("/health", func(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil })
+	r.Get("/health", func(*Ctx, struct{}) error { return nil })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/health", nil))
@@ -363,7 +363,7 @@ func TestNoMatchHandlerSeesStatus(t *testing.T) {
 		_, _ = c.W.WriteString("hooked")
 		return nil
 	}})
-	r.Get("/health", func(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil })
+	r.Get("/health", func(*Ctx, struct{}) error { return nil })
 
 	// 路径存在、方法不对：405，Allow 头保留。
 	rec := httptest.NewRecorder()
@@ -399,8 +399,8 @@ func TestNoMatchHandlerIgnoresBusiness404(t *testing.T) {
 		calls++
 		return nil
 	}})
-	r.Get("/missing", func(*Ctx, struct{}) (struct{}, error) {
-		return struct{}{}, NewError(http.StatusNotFound, "account gone")
+	r.Get("/missing", func(*Ctx, struct{}) error {
+		return NewError(http.StatusNotFound, "account gone")
 	})
 
 	rec := httptest.NewRecorder()
@@ -420,15 +420,15 @@ func TestNoMatchHandlerIgnoresManual404(t *testing.T) {
 		calls++
 		return nil
 	}})
-	r.Handle(http.MethodGet, "/manual", He(func(c *Ctx, _ struct{}) error {
+	r.Handle(http.MethodGet, "/manual", func(c *Ctx, _ struct{}) error {
 		c.W.WriteHeader(http.StatusNotFound)
 		_, _ = c.W.WriteString("manual 404")
 		return nil
-	}))
-	r.Handle(http.MethodGet, "/teapot", He(func(c *Ctx, _ struct{}) error {
+	})
+	r.Handle(http.MethodGet, "/teapot", func(c *Ctx, _ struct{}) error {
 		http.Error(c.W, "nope", http.StatusMethodNotAllowed)
 		return nil
-	}))
+	})
 
 	for _, tc := range []struct {
 		path   string
@@ -452,8 +452,8 @@ func TestNoMatchHandlerIgnoresManual404(t *testing.T) {
 
 func TestDefaultErrorHandlerWritesResponse(t *testing.T) {
 	r := New()
-	r.Get("/teapot", func(*Ctx, struct{}) (struct{}, error) {
-		return struct{}{}, NewError(http.StatusTeapot, "short and stout")
+	r.Get("/teapot", func(*Ctx, struct{}) error {
+		return NewError(http.StatusTeapot, "short and stout")
 	})
 
 	rec := httptest.NewRecorder()
@@ -475,8 +475,8 @@ func TestDefaultErrorHandlerWritesResponse(t *testing.T) {
 
 func TestDefaultErrorHandlerUnknownError(t *testing.T) {
 	r := New()
-	r.Get("/boom", func(*Ctx, struct{}) (struct{}, error) {
-		return struct{}{}, errors.New("db down")
+	r.Get("/boom", func(*Ctx, struct{}) error {
+		return errors.New("db down")
 	})
 
 	rec := httptest.NewRecorder()
@@ -492,10 +492,10 @@ func TestDefaultErrorHandlerUnknownError(t *testing.T) {
 
 func TestWriteErrorKeepsWrittenResponse(t *testing.T) {
 	r := New()
-	r.Get("/partial", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/partial", func(c *Ctx, _ struct{}) error {
 		c.W.WriteHeader(http.StatusCreated)
 		_, _ = c.W.WriteString("created")
-		return struct{}{}, errors.New("late failure")
+		return errors.New("late failure")
 	})
 
 	rec := httptest.NewRecorder()
@@ -513,9 +513,9 @@ func TestSendSkipsBodyForStatusesWithoutBody(t *testing.T) {
 	for _, status := range []int{http.StatusSwitchingProtocols, http.StatusNoContent, http.StatusNotModified} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			r := New()
-			r.Get("/no-content", func(c *Ctx, _ struct{}) (struct{}, error) {
+			r.Get("/no-content", func(c *Ctx, _ struct{}) error {
 				c.Status(status)
-				return struct{}{}, nil
+				return nil
 			})
 
 			rec := httptest.NewRecorder()
@@ -534,9 +534,9 @@ func TestSendSkipsBodyForStatusesWithoutBody(t *testing.T) {
 // 用户声明 text/plain 但没设 nosniff 时，框架补上。
 func TestWriteErrorAddsNosniffToUserTextPlain(t *testing.T) {
 	r := New()
-	r.Get("/plain", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/plain", func(c *Ctx, _ struct{}) error {
 		c.Header(HeaderContentType, "text/plain; charset=utf-8")
-		return struct{}{}, NewError(http.StatusBadRequest, "bad input")
+		return NewError(http.StatusBadRequest, "bad input")
 	})
 
 	rec := httptest.NewRecorder()
@@ -550,8 +550,8 @@ func TestWriteErrorAddsNosniffToUserTextPlain(t *testing.T) {
 // 锁定契约：ErrorHandler 返回 nil 表示已自行处理，框架不再写任何响应。
 func TestErrorHandlerNilLeavesResponseUntouched(t *testing.T) {
 	r := New(Config{ErrorHandler: func(*Ctx, error) error { return nil }})
-	r.Get("/handled", func(*Ctx, struct{}) (struct{}, error) {
-		return struct{}{}, errors.New("handled elsewhere")
+	r.Get("/handled", func(*Ctx, struct{}) error {
+		return errors.New("handled elsewhere")
 	})
 
 	rec := httptest.NewRecorder()
@@ -569,8 +569,8 @@ func TestErrorHandlerNilLeavesResponseUntouched(t *testing.T) {
 func TestCanceledRequestWritesNoBody(t *testing.T) {
 	l, buf := testLogger()
 	r := New(Config{Logger: l})
-	r.Get("/canceled", func(*Ctx, struct{}) (struct{}, error) {
-		return struct{}{}, context.Canceled
+	r.Get("/canceled", func(*Ctx, struct{}) error {
+		return context.Canceled
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/canceled", nil)
@@ -596,8 +596,8 @@ func TestCanceledRequestWritesNoBody(t *testing.T) {
 func TestCanceledRealErrorKeepsStatus(t *testing.T) {
 	l, buf := testLogger()
 	r := New(Config{Logger: l})
-	r.Get("/failed", func(*Ctx, struct{}) (struct{}, error) {
-		return struct{}{}, NewError(http.StatusServiceUnavailable, "db down")
+	r.Get("/failed", func(*Ctx, struct{}) error {
+		return NewError(http.StatusServiceUnavailable, "db down")
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/failed", nil)
@@ -624,11 +624,11 @@ func TestCanceledErrorSkipsErrorHandler(t *testing.T) {
 		calls++
 		return err
 	}})
-	r.Get("/canceled", func(*Ctx, struct{}) (struct{}, error) {
-		return struct{}{}, context.Canceled
+	r.Get("/canceled", func(*Ctx, struct{}) error {
+		return context.Canceled
 	})
-	r.Get("/failed", func(*Ctx, struct{}) (struct{}, error) {
-		return struct{}{}, errors.New("boom")
+	r.Get("/failed", func(*Ctx, struct{}) error {
+		return errors.New("boom")
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/canceled", nil)
@@ -649,9 +649,9 @@ func TestCanceledErrorSkipsErrorHandler(t *testing.T) {
 
 func TestWriteErrorOverridesContentType(t *testing.T) {
 	r := New()
-	r.Get("/html", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/html", func(c *Ctx, _ struct{}) error {
 		c.Header(HeaderContentType, MIMETextHTMLUTF8)
-		return struct{}{}, NewError(http.StatusBadRequest, "<script>alert(1)</script>")
+		return NewError(http.StatusBadRequest, "<script>alert(1)</script>")
 	})
 
 	rec := httptest.NewRecorder()
@@ -673,7 +673,7 @@ func TestWriteErrorOverridesContentType(t *testing.T) {
 
 func TestPanicWritesDefault500(t *testing.T) {
 	r := New()
-	r.Get("/panic", func(*Ctx, struct{}) (struct{}, error) { panic("boom") })
+	r.Get("/panic", func(*Ctx, struct{}) error { panic("boom") })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panic", nil))
@@ -697,7 +697,7 @@ func TestPanicRecordsRequestContentType(t *testing.T) {
 			return nil
 		},
 	})
-	r.Post("/panic", func(*Ctx, struct{}) (struct{}, error) { panic("boom") })
+	r.Post("/panic", func(*Ctx, struct{}) error { panic("boom") })
 
 	req := httptest.NewRequest(http.MethodPost, "/panic", strings.NewReader(`{}`))
 	req.Header.Set(HeaderContentType, MIMEJSON)
@@ -715,7 +715,7 @@ func TestPanicRecordsRequestContentType(t *testing.T) {
 func TestPanicAfterWriteAbortsResponse(t *testing.T) {
 	l, buf := testLogger()
 	r := New(Config{Logger: l})
-	r.Get("/half", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/half", func(c *Ctx, _ struct{}) error {
 		_, _ = c.W.WriteString("half")
 		panic("boom")
 	})
@@ -742,7 +742,7 @@ func TestPanicRecoverHandlerPanicStillLogs(t *testing.T) {
 		Logger:         l,
 		RecoverHandler: func(*Ctx, *Panic) error { panic("recover handler boom") },
 	})
-	r.Get("/boom", func(*Ctx, struct{}) (struct{}, error) { panic("boom") })
+	r.Get("/boom", func(*Ctx, struct{}) error { panic("boom") })
 
 	s := httptest.NewServer(r)
 	defer s.Close()
@@ -783,18 +783,18 @@ func (h *accessRecordHandler) WithGroup(string) slog.Handler      { return h }
 func TestWriteErrorAfterHijackLeavesConnectionAlone(t *testing.T) {
 	h := &accessRecordHandler{access: make(chan slog.Record, 1)}
 	r := New(Config{Logger: slog.New(h)})
-	r.Get("/hijack", func(c *Ctx, _ struct{}) (struct{}, error) {
+	r.Get("/hijack", func(c *Ctx, _ struct{}) error {
 		conn, _, err := c.W.Hijack()
 		if err != nil {
 			t.Errorf("Hijack: %v", err)
-			return struct{}{}, err
+			return err
 		}
 		defer conn.Close()
 
 		if _, err := conn.Write([]byte("hijacked\n")); err != nil {
 			t.Errorf("write hijacked connection: %v", err)
 		}
-		return struct{}{}, NewError(http.StatusBadRequest, "late")
+		return NewError(http.StatusBadRequest, "late")
 	})
 
 	s := httptest.NewTestServer(t, r)
@@ -882,9 +882,9 @@ func TestPanicJSONKeepsInvalidUTF8(t *testing.T) {
 // 直接调 ServeHTTP 时必须归一，否则 c.Body() 会在 io.ReadAll 里空指针 panic。
 func TestServeHTTPNormalizesNilRequestBody(t *testing.T) {
 	r := New()
-	r.Post("/x", func(c *Ctx, _ struct{}) (int, error) {
+	r.Post("/x", func(c *Ctx, _ struct{}) int {
 		b, _ := c.Body()
-		return len(b), nil
+		return len(b)
 	})
 
 	req, err := http.NewRequest(http.MethodPost, "/x", nil)

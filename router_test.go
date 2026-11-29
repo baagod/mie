@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func routerOK(*Ctx, struct{}) (struct{}, error) { return struct{}{}, nil }
+func routerOK(*Ctx, struct{}) error { return nil }
 
 func TestGroupPrefix(t *testing.T) {
 	cases := []struct {
@@ -130,12 +130,12 @@ func TestUseTypedMiddleware(t *testing.T) {
 
 	r := New()
 	api := r.Group("/api")
-	api.Use(func(c *Ctx, in routerInput) (any, error) {
+	api.Use(func(c *Ctx, in routerInput) error {
 		seen = in.Name
-		return nil, c.Next()
+		return c.Next()
 	})
-	api.Get("/users", func(c *Ctx, in routerInput) (routerInput, error) {
-		return in, nil
+	api.Get("/users", func(c *Ctx, in routerInput) routerInput {
+		return in
 	})
 
 	rec := httptest.NewRecorder()
@@ -155,11 +155,11 @@ func TestUseTypedMiddleware(t *testing.T) {
 // 指针 IN 在整条链上共享同一个对象：中间件写入的字段处理器能看到。
 func TestUsePointerInputShared(t *testing.T) {
 	r := New()
-	r.Use(func(c *Ctx, in *routerInput) (any, error) {
+	r.Use(func(c *Ctx, in *routerInput) error {
 		in.Name = "rewritten"
-		return nil, c.Next()
+		return c.Next()
 	})
-	r.Get("/ptr", func(c *Ctx, in *routerInput) (string, error) { return in.Name, nil })
+	r.Get("/ptr", func(c *Ctx, in *routerInput) string { return in.Name })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ptr?name=bob", nil))
@@ -172,11 +172,11 @@ func TestUsePointerInputShared(t *testing.T) {
 // 值 IN 是快照：中间件改自己的参数不会传下去，处理器仍看到首次绑定的值。
 func TestUseValueInputIsSnapshot(t *testing.T) {
 	r := New()
-	r.Use(func(c *Ctx, in routerInput) (any, error) {
+	r.Use(func(c *Ctx, in routerInput) error {
 		in.Name = "rewritten"
-		return nil, c.Next()
+		return c.Next()
 	})
-	r.Get("/val", func(c *Ctx, in routerInput) (string, error) { return in.Name, nil })
+	r.Get("/val", func(c *Ctx, in routerInput) string { return in.Name })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/val?name=bob", nil))
@@ -189,8 +189,8 @@ func TestUseValueInputIsSnapshot(t *testing.T) {
 // 组前缀带不带尾斜杠，决定组根是精确路径还是子树；两者可以同时注册。
 func TestGroupRootTrailingSlash(t *testing.T) {
 	r := New()
-	r.Group("/api").Get("", func(*Ctx, struct{}) (string, error) { return "exact", nil })
-	r.Group("/api/").Get("", func(*Ctx, struct{}) (string, error) { return "subtree", nil })
+	r.Group("/api").Get("", func(*Ctx, struct{}) string { return "exact" })
+	r.Group("/api/").Get("", func(*Ctx, struct{}) string { return "subtree" })
 
 	cases := []struct{ path, body string }{
 		{"/api", "exact"},
@@ -210,19 +210,19 @@ func TestGroupRootTrailingSlash(t *testing.T) {
 
 func TestUseInputMismatchPanics(t *testing.T) {
 	r := New()
-	r.Use(func(c *Ctx, _ routerInput) (any, error) { return nil, c.Next() })
+	r.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
 
 	mustPanicWith(t, "does not match middleware input", func() {
-		r.Get("/users", func(_ *Ctx, in otherInput) (otherInput, error) { return in, nil })
+		r.Get("/users", func(_ *Ctx, in otherInput) otherInput { return in })
 	})
 }
 
 func TestUseInputConflictPanics(t *testing.T) {
 	r := New()
-	r.Use(func(c *Ctx, _ routerInput) (any, error) { return nil, c.Next() })
+	r.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
 
 	mustPanicWith(t, "conflicts with", func() {
-		r.Use(func(c *Ctx, _ otherInput) (any, error) { return nil, c.Next() })
+		r.Use(func(c *Ctx, _ otherInput) error { return c.Next() })
 	})
 }
 
@@ -233,7 +233,7 @@ func TestRouteDoublePointerInputPanics(t *testing.T) {
 	}
 
 	mustPanicWith(t, "pointer to a pointer", func() {
-		New().Post[**in, struct{}]("/x", func(*Ctx, **in) (struct{}, error) { return struct{}{}, nil })
+		New().Post[**in, error]("/x", func(*Ctx, **in) error { return nil })
 	})
 }
 
@@ -244,7 +244,7 @@ func TestNilHandlerPanicsAtRegistration(t *testing.T) {
 		reg  func(a *App)
 		want string
 	}{
-		{"router-use", func(a *App) { a.Use[struct{}](nil) }, "Use requires a non-nil middleware"},
+		{"router-use", func(a *App) { a.Use[struct{}, error](nil) }, "Use requires a non-nil middleware"},
 		{"router-route", func(a *App) { a.Get[struct{}, string]("/nil", nil) }, "HandlerFunc must not be nil"},
 		{"typed-route", func(a *App) {
 			a.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} }).
@@ -277,9 +277,9 @@ func TestRegisteredRouteKeepsChain(t *testing.T) {
 
 	r := New()
 	r.Use(recording(&calls, "a")).Use(recording(&calls, "b")).Use(recording(&calls, "c"))
-	r.Get("/x", func(*Ctx, struct{}) (string, error) {
+	r.Get("/x", func(*Ctx, struct{}) string {
 		calls = append(calls, "handler")
-		return "ok", nil
+		return "ok"
 	})
 	r.Use(recording(&calls, "d"))
 
@@ -315,12 +315,12 @@ func TestGroupDoesNotInheritMiddlewareInput(t *testing.T) {
 	var seen string
 
 	r := New()
-	r.Use(func(c *Ctx, in routerInput) (any, error) {
+	r.Use(func(c *Ctx, in routerInput) error {
 		seen = in.Name
-		return nil, c.Next()
+		return c.Next()
 	})
 
-	r.Group("/api").Get("/x", func(_ *Ctx, in otherInput) (otherInput, error) { return in, nil })
+	r.Group("/api").Get("/x", func(_ *Ctx, in otherInput) otherInput { return in })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/x?id=7&name=bob", nil))
@@ -349,16 +349,16 @@ func TestRootEmptyPattern(t *testing.T) {
 	}
 }
 
-func recording(calls *[]string, name string) HandlerFunc[struct{}, any] {
-	return func(c *Ctx, _ struct{}) (any, error) {
+func recording(calls *[]string, name string) HandlerFunc[struct{}, error] {
+	return func(c *Ctx, _ struct{}) error {
 		*calls = append(*calls, name)
-		return nil, c.Next()
+		return c.Next()
 	}
 }
 
-func counting(hits *int) HandlerFunc[struct{}, any] {
-	return func(c *Ctx, _ struct{}) (any, error) {
+func counting(hits *int) HandlerFunc[struct{}, error] {
+	return func(c *Ctx, _ struct{}) error {
 		*hits = *hits + 1
-		return nil, c.Next()
+		return c.Next()
 	}
 }

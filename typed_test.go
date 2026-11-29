@@ -19,8 +19,8 @@ func TestWithContextFactoryRunsOnce(t *testing.T) {
 		runs++
 		return &typedApp{Ctx: c}
 	})
-	app.Use(func(a *typedApp, _ struct{}) (any, error) { return nil, a.Next() })
-	app.Get("/once", func(a *typedApp, _ struct{}) (string, error) { return "ok", nil })
+	app.Use(func(a *typedApp, _ struct{}) error { return a.Next() })
+	app.Get("/once", func(a *typedApp, _ struct{}) string { return "ok" })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/once", nil))
@@ -36,11 +36,11 @@ func TestWithContextFactoryRunsOnce(t *testing.T) {
 func TestTypedMiddlewareSharesPointer(t *testing.T) {
 	r := New()
 	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
-	app.Use(func(a *typedApp, _ struct{}) (any, error) {
+	app.Use(func(a *typedApp, _ struct{}) error {
 		a.User = "alice"
-		return nil, a.Next()
+		return a.Next()
 	})
-	app.Get("/me", func(a *typedApp, _ struct{}) (string, error) { return a.User, nil })
+	app.Get("/me", func(a *typedApp, _ struct{}) string { return a.User })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/me", nil))
@@ -59,20 +59,20 @@ func TestTypedRouterUsePlainMiddleware(t *testing.T) {
 		order = append(order, "factory")
 		return &typedApp{Ctx: c, User: c.Get[string]("user")}
 	})
-	app.Use(func(c *Ctx, _ struct{}) (any, error) {
+	app.Use(func(c *Ctx, _ struct{}) error {
 		order = append(order, "plain")
 		c.Set("user", "alice")
-		return nil, c.Next()
+		return c.Next()
 	})
-	app.Use(HandlerFunc[struct{}, any](func(c *Ctx, _ struct{}) (any, error) {
+	app.Use(HandlerFunc[struct{}, error](func(c *Ctx, _ struct{}) error {
 		order = append(order, "named")
-		return nil, c.Next()
+		return c.Next()
 	}))
-	app.Use(func(a *typedApp, _ struct{}) (any, error) {
+	app.Use(func(a *typedApp, _ struct{}) error {
 		order = append(order, "typed")
-		return nil, a.Next()
+		return a.Next()
 	})
-	app.Get("/mixed", func(a *typedApp, _ struct{}) (string, error) { return a.User, nil })
+	app.Get("/mixed", func(a *typedApp, _ struct{}) string { return a.User })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mixed", nil))
@@ -92,7 +92,7 @@ func TestTypedRouterUseRejectsForeignContext(t *testing.T) {
 	app := New().WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
 
 	mustPanicWith(t, "*Ctx or *mie.typedApp", func() {
-		app.Use(func(x int, _ struct{}) (any, error) { return nil, nil })
+		app.Use(func(x int, _ struct{}) error { return nil })
 	})
 }
 
@@ -100,7 +100,7 @@ func TestTypedRouterUseRequiresMiddleware(t *testing.T) {
 	app := New().WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
 
 	mustPanicWith(t, "mie: TypedHandler must not be nil", func() {
-		app.Use[*typedApp, struct{}](nil)
+		app.Use[*typedApp, struct{}, error](nil)
 	})
 }
 
@@ -111,11 +111,11 @@ func TestTypedHandlerCachesContextPerRequest(t *testing.T) {
 		runs++
 		return &typedApp{Ctx: c}
 	})
-	app.Use(func(a *typedApp, _ struct{}) (any, error) {
+	app.Use(func(a *typedApp, _ struct{}) error {
 		a.User = "alice"
-		return nil, a.Next()
+		return a.Next()
 	})
-	app.Get("/app", func(a *typedApp, _ struct{}) (string, error) { return a.User, nil })
+	app.Get("/app", func(a *typedApp, _ struct{}) string { return a.User })
 
 	for range 2 {
 		rec := httptest.NewRecorder()
@@ -134,7 +134,7 @@ func TestTypedHandlerCachesContextPerRequest(t *testing.T) {
 func TestTypedRouterUseInputConflict(t *testing.T) {
 	r := New()
 	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
-	app.Use(func(a *typedApp, in routerInput) (any, error) { return nil, a.Next() })
+	app.Use(func(a *typedApp, in routerInput) error { return a.Next() })
 
 	defer func() {
 		if recover() == nil {
@@ -142,13 +142,13 @@ func TestTypedRouterUseInputConflict(t *testing.T) {
 		}
 	}()
 
-	app.Get("/x", func(a *typedApp, _ struct{}) (string, error) { return "", nil })
+	app.Get("/x", func(a *typedApp, _ struct{}) string { return "" })
 }
 
 func TestTypedRouterGroupKeepsFactory(t *testing.T) {
 	r := New()
 	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c, User: "bob"} })
-	app.Group("/api").Get("/me", func(a *typedApp, _ struct{}) (string, error) { return a.User, nil })
+	app.Group("/api").Get("/me", func(a *typedApp, _ struct{}) string { return a.User })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/me", nil))
@@ -161,9 +161,9 @@ func TestTypedRouterGroupKeepsFactory(t *testing.T) {
 func TestTypedRouterPerRequestIsolation(t *testing.T) {
 	r := New()
 	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
-	app.Get("/n", func(a *typedApp, _ struct{}) (string, error) {
+	app.Get("/n", func(a *typedApp, _ struct{}) string {
 		a.User += "x"
-		return a.User, nil
+		return a.User
 	})
 
 	for i := range 2 {
@@ -178,9 +178,9 @@ func TestTypedRouterPerRequestIsolation(t *testing.T) {
 
 func TestTypedRouterCoexistsWithPlain(t *testing.T) {
 	r := New()
-	r.Get("/plain", func(c *Ctx, _ struct{}) (string, error) { return "p", nil })
+	r.Get("/plain", func(c *Ctx, _ struct{}) string { return "p" })
 	r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} }).
-		Get("/typed", func(a *typedApp, _ struct{}) (string, error) { return "t", nil })
+		Get("/typed", func(a *typedApp, _ struct{}) string { return "t" })
 
 	cases := []struct{ path, body string }{
 		{"/plain", "p"},
@@ -200,12 +200,12 @@ func TestTypedRouterCoexistsWithPlain(t *testing.T) {
 func TestTypedMiddlewareBindsInput(t *testing.T) {
 	r := New()
 	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
-	app.Use(func(a *typedApp, in routerInput) (any, error) {
+	app.Use(func(a *typedApp, in routerInput) error {
 		a.User = in.Name
-		return nil, a.Next()
+		return a.Next()
 	})
-	app.Get("/in", func(a *typedApp, in routerInput) (string, error) {
-		return a.User + "/" + in.Name, nil
+	app.Get("/in", func(a *typedApp, in routerInput) string {
+		return a.User + "/" + in.Name
 	})
 
 	rec := httptest.NewRecorder()
@@ -245,7 +245,7 @@ func TestWithContextFactoryNilPanics(t *testing.T) {
 		return nil
 	}})
 	r.WithContext(func(*Ctx) *typedApp { return nil }).
-		Get[struct{}, string]("/nil", func(*typedApp, struct{}) (string, error) { return "x", nil })
+		Get[struct{}, string]("/nil", func(*typedApp, struct{}) string { return "x" })
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/nil", nil))
 
@@ -264,12 +264,12 @@ func TestWithContextRejectsCopiedCtx(t *testing.T) {
 	}{
 		{"nil-ctx", func(r *App) {
 			r.WithContext(func(*Ctx) *typedApp { return &typedApp{} }).
-				Get[struct{}, string]("/x", func(*typedApp, struct{}) (string, error) { return "x", nil })
+				Get[struct{}, string]("/x", func(*typedApp, struct{}) string { return "x" })
 		}},
 		{"nested-value", func(r *App) {
 			r.WithContext(func(*Ctx) *typedValueNested {
 				return &typedValueNested{typedValueInner: &typedValueInner{}}
-			}).Get[struct{}, string]("/x", func(*typedValueNested, struct{}) (string, error) { return "x", nil })
+			}).Get[struct{}, string]("/x", func(*typedValueNested, struct{}) string { return "x" })
 		}},
 	}
 
@@ -297,8 +297,8 @@ func TestWithContextAcceptsNestedPointerEmbed(t *testing.T) {
 	app := r.WithContext(func(c *Ctx) *typedNestedApp {
 		return &typedNestedApp{typedBase: typedBase{Ctx: c}}
 	})
-	app.Use(func(a *typedNestedApp, _ struct{}) (any, error) { return nil, a.Next() })
-	app.Get("/nested", func(a *typedNestedApp, _ struct{}) (string, error) { return "nested", nil })
+	app.Use(func(a *typedNestedApp, _ struct{}) error { return a.Next() })
+	app.Get("/nested", func(a *typedNestedApp, _ struct{}) string { return "nested" })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nested", nil))
@@ -310,16 +310,16 @@ func TestWithContextAcceptsNestedPointerEmbed(t *testing.T) {
 
 func TestTypedRouterInheritsParentMiddleware(t *testing.T) {
 	r := New()
-	r.Use(func(c *Ctx, _ struct{}) (any, error) {
+	r.Use(func(c *Ctx, _ struct{}) error {
 		c.Set("mw", true)
-		return nil, c.Next()
+		return c.Next()
 	})
 	r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} }).
-		Get("/p", func(a *typedApp, _ struct{}) (string, error) {
+		Get("/p", func(a *typedApp, _ struct{}) string {
 			if a.Get[bool]("mw") {
-				return "seen", nil
+				return "seen"
 			}
-			return "missed", nil
+			return "missed"
 		})
 
 	rec := httptest.NewRecorder()
@@ -335,13 +335,13 @@ func TestTypedRouterDoesNotInheritParentInput(t *testing.T) {
 	var seen string
 
 	r := New()
-	r.Use(func(c *Ctx, in routerInput) (any, error) {
+	r.Use(func(c *Ctx, in routerInput) error {
 		seen = in.Name
-		return nil, c.Next()
+		return c.Next()
 	})
 
 	r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} }).
-		Get("/x", func(_ *typedApp, in otherInput) (otherInput, error) { return in, nil })
+		Get("/x", func(_ *typedApp, in otherInput) otherInput { return in })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x?id=7&name=bob", nil))
@@ -360,11 +360,11 @@ func TestTypedRouterDoesNotInheritParentInput(t *testing.T) {
 func TestTypedRouterHandleCustomMethod(t *testing.T) {
 	r := New()
 	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
-	app.Use(func(a *typedApp, _ struct{}) (any, error) {
+	app.Use(func(a *typedApp, _ struct{}) error {
 		a.User = "alice"
-		return nil, a.Next()
+		return a.Next()
 	})
-	app.Handle("PROPFIND", "/p", func(a *typedApp, _ struct{}) (string, error) { return a.User, nil })
+	app.Handle("PROPFIND", "/p", func(a *typedApp, _ struct{}) string { return a.User })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest("PROPFIND", "/p", nil))
@@ -378,12 +378,12 @@ func TestTypedRouterHandleCustomMethod(t *testing.T) {
 func TestTypedRouterVerbs(t *testing.T) {
 	r := New()
 	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
-	app.Use(func(a *typedApp, _ struct{}) (any, error) {
+	app.Use(func(a *typedApp, _ struct{}) error {
 		a.User = "alice"
-		return nil, a.Next()
+		return a.Next()
 	})
 
-	h := func(a *typedApp, _ struct{}) (string, error) { return a.User, nil }
+	h := func(a *typedApp, _ struct{}) string { return a.User }
 	app.Get("/verb", h)
 	app.Post("/verb", h)
 	app.Put("/verb", h)
