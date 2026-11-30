@@ -18,8 +18,8 @@ app := r.WithContext(func(c *mie.Ctx) *AppCtx {
     return &AppCtx{Ctx: c, DB: globalDB, User: c.Get[*User](userKey)}
 })
 
-app.Get("/me", func(c *AppCtx, _ struct{}) (User, error) {
-    return c.User, nil
+app.Get("/me", func(c *AppCtx, _ struct{}) *User {
+    return c.User
 })
 ```
 
@@ -34,7 +34,7 @@ app.Get("/me", func(c *AppCtx, _ struct{}) (User, error) {
 
 选中 **A**：与 `Router` 同形，只把第一个参数从 `*Ctx` 换成 `C`，无输入路由写 `func(c *AppCtx, struct{})`，`IN` 靠类型推断，不需要第二个方法名。
 
-落选 **B**（收窄 `OUT`，`Get`/`GetBind` 各一套）：方法数翻倍、`OUT` 退化成 `any`、`He` 适配器要再造一套；而 A 让 `He`/`handler` 原样复用，同一个处理器写法在两种 Router 上通用。
+落选 **B**（收窄 `OUT`，`Get`/`GetBind` 各一套）：方法数翻倍、`OUT` 退化成 `any`、`He` 适配器要再造一套；而 A 让 `handler` 原样复用，同一个处理器写法在两种 Router 上通用。
 
 ## 已确认的决定
 
