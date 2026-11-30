@@ -73,7 +73,7 @@ r.Use(func(c *Ctx, _ struct{}) error {
 
 - 无 body 的写法有两种：`OUT = error` 且返回 nil；或 `OUT = *Result[T]` 且返回零值 nil。
 - `struct{}` 不是「不写 body」：要空 body 用 `error`。
-- `nil` 接口值（如 `OUT = any` 且返回 nil）不写 body；类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`。例外有两个：`*Result` 零值被 `isNil` 认成无 body；声明 `OUT = error` 时，任意指针型错误的类型化 nil 由 `nilErr` 归一（handler 返回值、`With`/`Error` 入参、请求收尾 `finish` 三处），不写 body。作为数据返回的 `*Error` 不走归一，按普通值编码。
+- `nil` 接口值（如 `OUT = any` 且返回 nil）不写 body；类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`。例外有两个：`*Result` 零值被 `isNil` 认成无 body；声明 `OUT = error` 时，任意指针型错误的类型化 nil 由 `nilErr` 归一（`handler` 返回值与 `With`/`Error` 入参两处），不写 body。作为数据返回的 `*Error` 不走归一，按普通值编码。
 - `xtype.Is[OUT, error]` 是精确比较：`type MyErr = error`（别名）走错误通道，`type MyErr error`（定义类型）按数据处理。
 
 ### 4.2 `Result[T]`
@@ -109,6 +109,7 @@ func (r *Result[T]) isNil() bool                        // 指针接收者，只
 
 - 普通值零次接口断言；命中 `Result` 时两次（`Split`、`isNil`）。`handler` 只在注册期算一次 `noInput` 与 `isErr`。
 - 处理器自己写过 body 又返回非 nil OUT：body 写两遍，属于违约，不加守卫。
+- 钩子返回值契约：`ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 的返回值由用户写出，框架不替它归一；必须是 nil 或真实错误，typed nil 会在 `writeError` 解引用时 panic。
 
 ### 4.4 编码细节
 

@@ -22,14 +22,17 @@ const defaultMaxBodyBytes = 1 << 20
 // Config 零值可用，缺省项在 New 补齐。
 type Config struct {
 	// ErrorHandler 只处理用户链返回的错误；panic 与 404/405 各有独立出口。
+	// 入参保证是真实错误或 nil；返回值必须是 nil 或真实错误，不能返回 typed nil 指针。
 	ErrorHandler func(c *Ctx, err error) error
 
 	// RecoverHandler 把恢复到的 panic 转成错误，仍交给 writeError 写出。
 	// 缺省记日志并返回 500；响应已提交时不再写，框架直接中止连接。
+	// 返回值契约同 ErrorHandler。
 	RecoverHandler func(c *Ctx, p *Panic) error
 
 	// NoMatchHandler 在 net/http 写出 404/405 之前接管。
 	// 接管时 Content-Type 已是 text/plain，要别的类型自行覆盖；缺省保留 net/http 的 404/405。
+	// 返回值契约同 ErrorHandler。
 	NoMatchHandler func(c *Ctx) error
 
 	// Logger 是访问日志与框架日志的落点，默认开 LevelTrace。nil 时写 stderr。
@@ -62,11 +65,16 @@ func New(cfg ...Config) *App {
 	c := xslices.First(cfg)
 
 	if c.ErrorHandler == nil {
-		c.ErrorHandler = defaultErrorHandler
+		c.ErrorHandler = func(_ *Ctx, err error) error {
+			return err
+		}
 	}
 
 	if c.RecoverHandler == nil {
-		c.RecoverHandler = defaultRecoverHandler
+		c.RecoverHandler = func(c *Ctx, p *Panic) error {
+			c.LogError("PANIC RECOVERED", "detail", p.Text())
+			return Status500InternalServerError()
+		}
 	}
 
 	if c.Logger == nil {
@@ -123,8 +131,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	a.mux.ServeHTTP(c.W, c.R)
 
-	// 404/405 的钩子在 mux 内部执行，错误只能先存在 writer 上，这里取出来当本次的 err。
-	err := c.W.mux.noMatchErr
+	err := c.W.mux.noMatchErr // 404/405 的钩子在 mux 内部执行，在这里取出来当本次 err。
 
 	if c.chain = c.W.mux.chain; c.chain != nil {
 		if err = c.Next(); err != nil && !c.IsCanceled() {
@@ -245,14 +252,4 @@ func (a *App) handlePanic(c *Ctx, p any) {
 	}
 
 	c.finish(err)
-}
-
-// defaultErrorHandler 原样放行，响应由 writeError 写出。
-func defaultErrorHandler(_ *Ctx, err error) error {
-	return err
-}
-
-func defaultRecoverHandler(c *Ctx, info *Panic) error {
-	c.LogError("PANIC RECOVERED", "detail", info.Text())
-	return Status500InternalServerError()
 }

@@ -394,7 +394,6 @@ func (c *Ctx) Value(key any) any {
 // 取消引起的错误不写响应、记 499；其他错误照常写。handlePanic 的中止路径不经过 finish。
 func (c *Ctx) finish(err error) {
 	c.index = len(c.chain) // 请求终态：链不再推进
-	err = nilErr(err)
 
 	// 客户端已取消，而且服务器没出错，才记 499。
 	if c.IsCanceled() && (err == nil || errors.Is(err, context.Canceled)) {
@@ -430,7 +429,7 @@ func (c *Ctx) sendFormat(v any, media string, raw bool) error {
 }
 
 // writeError 写错误响应：未提交时固定 text/plain + nosniff，已提交时只追加文本、不改状态码。
-// err 必须已由 nilErr 归一（唯一调用点 finish 保证）。
+// err 必须是真实错误：typed nil 会让 err.Error() 解引用 panic，500 头写出后按 ErrAbortHandler 中止连接。
 func (c *Ctx) writeError(err error) {
 	if c.W.hijacked {
 		c.LogWarn("mie: error after hijack", "error", err)
