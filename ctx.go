@@ -257,8 +257,9 @@ func (c *Ctx) Send(v any) (err error) {
 	}
 
 	// error 交给链：handler 把它返回，最终由 ErrorHandler 写出。
+	// 装箱后的 typed nil 指针是“没有错误”，先归一再交链，否则 ErrorHandler 里可能对 nil 调方法。
 	if err, _ = v.(error); err != nil {
-		return
+		return nilErr(err)
 	}
 
 	// Result 在状态码判定之前拆包：错误先交回链，数据才轮到状态码决定要不要写。
@@ -335,7 +336,6 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 	}
 
 	ct := c.ContentType(true)
-
 	if ct == MIMEFormUrlencoded || ct == MIMEMultipartForm {
 		return
 	}
@@ -445,10 +445,6 @@ func (c *Ctx) sendFormat(v any, media string, raw bool) error {
 // 已提交时状态码与 Content-Type 不再改变，错误文本追加到 body 末尾。
 // 调用前 err 必须已由 nilErr 归一：唯一调用点 finish 保证了这一点。
 func (c *Ctx) writeError(err error) {
-	if err == nil {
-		return
-	}
-
 	if c.W.hijacked {
 		c.LogWarn("mie: error after hijack", "error", err)
 		return

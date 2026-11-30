@@ -2,6 +2,12 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.5.1] - 2026-11-30
+
+### Fixed
+
+**自定义 `ErrorHandler` 收到 typed nil 时请求仍会变成 500。** 0.5.0 把归一放在 `finish` 与 `Result` 构造里，但 `Ctx.Send` 的 `v.(error)` 分支先把 typed nil 交回链，`App.ServeHTTP` 在 `finish` 之前调用 `ErrorHandler`；`ErrorHandler` 里对 `err` 调 `Error()` 就解引用 nil，被 `handlePanic` 接住变成 500。`Send` 现在对 `error` 值先做同样的归一，typed nil 不进入 `ErrorHandler`，响应恢复成 200 空 body。`%w` 包装过的仍按真实错误链处理。
+
 ## [0.5.0] - 2026-11-30
 
 **破坏性变更：处理器签名改为单返回值 `func(c *Ctx, in IN) OUT`；`He`、`Ho` 与 `(OUT, error)` 双返回一起删除。** 迁移按四条走：

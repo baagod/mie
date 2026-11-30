@@ -99,7 +99,7 @@ func (r *Result[T]) isNil() bool                        // 指针接收者，只
 ### 4.3 `Send` 判定顺序
 
 1. `v == nil` → 不写 body。
-2. `v.(error)` → 交回链，由 `ErrorHandler` 写。运行期识别，`*mie.Error`、自定义错误都命中；**数据值若实现 `error` 会被截走**。类型化 nil 指针在 `finish` 与 `With`/`Error` 里归一成 nil，不调用 `Error()`，也不写 body；`%w` 包装过的不算，它是一条真实错误链，按错误处理。
+2. `v.(error)` → 交回链，由 `ErrorHandler` 写。运行期识别，`*mie.Error`、自定义错误都命中；**数据值若实现 `error` 会被截走**。类型化 nil 指针在这一步、`finish` 与 `With`/`Error` 里归一成 nil，不调用 `Error()`，也不写 body；`%w` 包装过的不算，它是一条真实错误链，按错误处理。
 3. `Split()` → 拆 `Result`：先用 `isNil` 认零值指针（不写 body），再拆出 `(data, err)`；err 非 nil 交回链，data 继续，拆出 nil 同样不写 body。
 4. 101/204/304 → 跳过编码（101 是唯一作为最终响应的 1xx；其余 1xx 有后续 body）。排在 error 与 `Split` 之后，所以错误不会被 204/304 吞掉。
 5. `render.Formatted` → 用声明的格式编码，缺编码器报错。
