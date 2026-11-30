@@ -11,6 +11,8 @@ type HandlerFunc[IN, OUT any] func(c *Ctx, in IN) OUT
 // handler 把 HandlerFunc 适配成链元素 Handler：绑定输入、调用处理器、渲染输出。
 func handler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 	noInput := xtype.Is[IN, struct{}]()
+	isErr := xtype.Is[OUT, error]()
+
 	return func(c *Ctx) error {
 		var in IN
 		if !noInput {
@@ -18,6 +20,13 @@ func handler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 				return err
 			}
 		}
+
+		if isErr {
+			// OUT 精确为 error：把值交回链，nil 与 typed nil 在交链前归零。
+			err, _ := any(h(c, in)).(error)
+			return nilErr(err)
+		}
+
 		return c.Send(h(c, in))
 	}
 }

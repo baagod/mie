@@ -19,9 +19,7 @@ import (
 	"github.com/baagod/mie/internal/bind"
 )
 
-// preallocBody 是按 Content-Length 预分配容量的上限：不超过它时按声明值预分配再读到 EOF，
-// 超过时退回 io.ReadAll 的渐进增长。上限同时限制放大倍数：声明长度由客户端决定，
-// 停滞连接不发送 body 也会先占住这份内存，取值须远小于默认的 MaxBodyBytes。
+// preallocBody 是 Content-Length 预分配的上限，超过就渐进读取：长度由客户端决定，不能据此预占大块内存。
 const preallocBody = 4 << 10
 
 type (
@@ -247,19 +245,11 @@ func (c *Ctx) StatusCode() int {
 	return c.W.StatusCode()
 }
 
-// Send 输出 v：nil 表示没有 body，只提交状态码；类型化 nil 指针交给编码器，JSON 下写出 null（`*Result` 的 nil 与 `*Error` 的 nil 除外，它们表示不写 body）。
-// render.Formatted 显式声明格式，必须有对应编码器；处理器事先设了 Content-Type 时以它为准；
-// 裸值按 Accept 从已注册格式里选（默认 JSON，可用 Codecs.Order 改），没有编码器时 string/[]byte 按原字节写出。
-// 无法满足时 406；提交由请求收尾负责，返回的错误交给 ErrorHandler。
+// Send 输出 v：nil 只提交状态码、不写 body，`*Result` 零值同样不写；类型化 nil 指针交给编码器（JSON 下是 null）。
+// 格式按 Formatted、已设 Content-Type、Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
 func (c *Ctx) Send(v any) (err error) {
 	if v == nil {
 		return
-	}
-
-	// error 交给链：handler 把它返回，最终由 ErrorHandler 写出。
-	// 装箱后的 typed nil 指针是“没有错误”，先归一再交链，否则 ErrorHandler 里可能对 nil 调方法。
-	if err, _ = v.(error); err != nil {
-		return nilErr(err)
 	}
 
 	// Result 在状态码判定之前拆包：错误先交回链，数据才轮到状态码决定要不要写。
@@ -302,9 +292,8 @@ func (c *Ctx) Send(v any) (err error) {
 	return c.sendFormat(v, media, true)
 }
 
-// Bind 绑定 IN：先按 Content-Type 解码 body（权重最低），再由位置来源覆盖。结果只在链上还有后续环节时缓存
-// （中间件），处理器是最后一环，它再 Bind 读当前请求，中间件写过的缓存它仍读到。缓存按 IN 类型存一份：
-// 值存副本，中间件改自己的参数不会传下去；指针存指针，整条链共享同一对象。失败时 in 可能已被部分写入，以 err 为准。
+// Bind 绑定 IN：body 按 Content-Type 解码（权重最低），再被位置来源覆盖。
+// 中间件的结果按 IN 类型缓存给后续环节（值存副本、指针共享）；失败时 in 可能已被部分写入。
 func (c *Ctx) Bind[IN any](in *IN) (err error) {
 	if v, ok := c.store[bindKey[IN]{}]; ok {
 		*in = v.(IN)
@@ -440,10 +429,8 @@ func (c *Ctx) sendFormat(v any, media string, raw bool) error {
 	return errors.New("mie: no encoder for " + media)
 }
 
-// writeError 是所有错误响应的唯一出口。
-// 未提交时错误体固定为 text/plain + nosniff，避免错误文本按调用方设置的 HTML/JSON 等类型解释；
-// 已提交时状态码与 Content-Type 不再改变，错误文本追加到 body 末尾。
-// 调用前 err 必须已由 nilErr 归一：唯一调用点 finish 保证了这一点。
+// writeError 写错误响应：未提交时固定 text/plain + nosniff，已提交时只追加文本、不改状态码。
+// err 必须已由 nilErr 归一（唯一调用点 finish 保证）。
 func (c *Ctx) writeError(err error) {
 	if c.W.hijacked {
 		c.LogWarn("mie: error after hijack", "error", err)

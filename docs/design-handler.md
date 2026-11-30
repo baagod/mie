@@ -69,11 +69,12 @@ r.Use(func(c *Ctx, _ struct{}) error {
 | `error` | 非 nil 走错误通道；nil 与 `*Error` 的类型化 nil 都不写 body | `return Status400BadRequest()` / `return c.Send(user)` |
 | `Result[T]` / `*Result[T]` | 拆成 `(data, err)`：err 非 nil 走错误通道，否则按 data 渲染；`*Result` 的零值是 nil，表示不写 body | 指针：`return res.With(db.Find(in.ID))`；值：`return *res.With(db.Find(in.ID))` |
 | `struct{}` | 普通值，编码成 `{}` | `return struct{}{}` |
-| 其他 `T` | 数据，交给 `Send` 编码 | `return "hello " + in.Name` |
+| 其他 `T` | 数据，交给 `Send` 编码；实现了 `error` 的具体类型（如 `*Error`）也在这里，误写会得到 200 而不是错误响应 | `return "hello " + in.Name` |
 
 - 无 body 的写法有两种：`OUT = error` 且返回 nil；或 `OUT = *Result[T]` 且返回零值 nil。
 - `struct{}` 不是「不写 body」：要空 body 用 `error`。
-- `nil` 接口值（如 `OUT = any` 且返回 nil）不写 body；类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`。例外有两个：`*Result` 零值被 `isNil` 认成无 body；任意指针型错误的类型化 nil 在构造 `With`/`Error` 与请求收尾 `finish` 时归一成 nil，同样不写 body。
+- `nil` 接口值（如 `OUT = any` 且返回 nil）不写 body；类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`。例外有两个：`*Result` 零值被 `isNil` 认成无 body；声明 `OUT = error` 时，任意指针型错误的类型化 nil 由 `nilErr` 归一（handler 返回值、`With`/`Error` 入参、请求收尾 `finish` 三处），不写 body。作为数据返回的 `*Error` 不走归一，按普通值编码。
+- `xtype.Is[OUT, error]` 是精确比较：`type MyErr = error`（别名）走错误通道，`type MyErr error`（定义类型）按数据处理。
 
 ### 4.2 `Result[T]`
 
@@ -92,20 +93,21 @@ func (r *Result[T]) isNil() bool                        // 指针接收者，只
 - 构造方法全指针且 nil 自愈：`var res *Result[T]` 上 `res.With(...)` 直接拿到新指针，不必先初始化。
 - `Split` 必须值接收者：这样 `Result[T]` 值与 `*Result[T]` 都满足拆包接口。换成指针接收者后值不再满足，`Send` 会把它当普通结构体编码（JSON v2 直接报 “no exported fields” 500）。
 - `isNil` 必须指针接收者，且只能与 `Split` 组成二层判断：`Split` 被 nil 指针调用会 panic，而值接收者又看不见 nil。
-- `Result` 不实现 `error`：接口值不能赋给结构体类型，且实现后数据会被错误通道截走。
+- `Result` 不实现 `error`：接口值不能赋给结构体类型，`return res` 在 `OUT = error` 的函数里编译不过。
 - 二选一：自己写 body 用 `OUT = error` + `return c.Send(...)`；数据+错误用 `Result`，处理器里不调 `Send`。写了 body 又返回非 error 值会让 body 写两遍（见 4.3）。
-- 拆包放在 `Send` 而不是 `handler`：`Send` 已是「这个值是什么」的唯一判定点，`handler` 只做 Bind + Send。
+- 错误路由在 `handler` 注册期决定（看 `OUT` 是否精确为 `error`），`Send` 只负责数据与 `Result` 拆包：两处判断各自独立，`Send` 不再运行期猜「这个值算不算错误」。
 
 ### 4.3 `Send` 判定顺序
 
-1. `v == nil` → 不写 body。
-2. `v.(error)` → 交回链，由 `ErrorHandler` 写。运行期识别，`*mie.Error`、自定义错误都命中；**数据值若实现 `error` 会被截走**。类型化 nil 指针在这一步、`finish` 与 `With`/`Error` 里归一成 nil，不调用 `Error()`，也不写 body；`%w` 包装过的不算，它是一条真实错误链，按错误处理。
-3. `Split()` → 拆 `Result`：先用 `isNil` 认零值指针（不写 body），再拆出 `(data, err)`；err 非 nil 交回链，data 继续，拆出 nil 同样不写 body。
-4. 101/204/304 → 跳过编码（101 是唯一作为最终响应的 1xx；其余 1xx 有后续 body）。排在 error 与 `Split` 之后，所以错误不会被 204/304 吞掉。
-5. `render.Formatted` → 用声明的格式编码，缺编码器报错。
-6. 处理器设了 `Content-Type` 以它为准，否则按 `Accept` 协商；无法满足 406 + `Vary: Accept`。
+错误在进入 `Send` 之前已经分流：`handler` 按 `OUT` 的静态类型判断，声明为 `error` 的直接 `return nilErr(err)` 交回链，不经过这里。所以 `Send` 只处理数据。
 
-- 普通值一次接口断言（`error`），未命中即编码；命中 `Result` 时再两次（`Split`、`isNil`）。`handler` 只在注册期算一次 `noInput`。
+1. `v == nil` → 不写 body。
+2. `Split()` → 拆 `Result`：先用 `isNil` 认零值指针（不写 body），再拆出 `(data, err)`；err 非 nil 交回链，data 继续，拆出 nil 同样不写 body。
+3. 101/204/304 → 跳过编码（101 是唯一作为最终响应的 1xx；其余 1xx 有后续 body）。排在 `Split` 之后，所以 `Result` 里的错误不会被 204/304 吞掉。
+4. `render.Formatted` → 用声明的格式编码，缺编码器报错。
+5. 处理器设了 `Content-Type` 以它为准，否则按 `Accept` 协商；无法满足 406 + `Vary: Accept`。
+
+- 普通值零次接口断言；命中 `Result` 时两次（`Split`、`isNil`）。`handler` 只在注册期算一次 `noInput` 与 `isErr`。
 - 处理器自己写过 body 又返回非 nil OUT：body 写两遍，属于违约，不加守卫。
 
 ### 4.4 编码细节

@@ -2,6 +2,20 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.6.0] - 2026-11-30
+
+**破坏性变更：错误路由改由 `OUT` 的静态类型决定，只有精确声明为 `error` 才走错误通道。** 迁移三条：
+
+- 需要错误响应：`OUT` 写 `error`，`return err`。
+- 原来把 `*mie.Error` 当 `OUT` 的处理器：返回值现在按数据编码成 `200` + JSON，不再是错误响应；要保留错误语义就把 `OUT` 改成 `error` 再 `return e`。
+- `OUT = any` 且返回 `error` 值：同样按数据编码，不再交给 `ErrorHandler`。
+
+`type MyErr = error`（别名）仍走错误通道；`type MyErr error`（定义类型）按数据处理。
+
+### Changed
+
+**`Ctx.Send` 删掉运行期的 `v.(error)` 分支，错误判定移到 `handler` 注册期。** 注册时算一次 `xtype.Is[OUT, error]()`，`OUT` 精确为 `error` 时走 `return nilErr(err)`，其余值交给 `Send` 编码；`Send` 只处理数据与 `Result` 拆包，每请求少一次接口断言。`Result[T]` 的 `(data, err)` 行为不变。0.5.1 条目里“`Send` 对 `error` 值先做归一”的描述从本版起不适用——`Send` 不再收到错误值。
+
 ## [0.5.1] - 2026-11-30
 
 ### Fixed

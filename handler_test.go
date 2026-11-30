@@ -1,6 +1,7 @@
 package mie
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -225,11 +226,11 @@ func TestResultCarriesDataAndError(t *testing.T) {
 	}
 }
 
-// 类型化 nil 指针装箱后不是 nil 接口，必须在框架出口归零，否则 Error() 解引用 nil 会 panic。
+// 类型化 nil 指针装箱后不是 nil 接口，必须在 handler 返回时归零，否则自定义 ErrorHandler 里调 Error() 会解引用 nil。
 func TestTypedNilErrorIsNoError(t *testing.T) {
 	logger, buf := testLogger()
 	r := New(Config{Logger: logger})
-	r.Get("/framework", func(c *Ctx, _ struct{}) (e *Error) { return })
+	r.Get("/framework", func(c *Ctx, _ struct{}) error { return (*Error)(nil) })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/framework", nil))
@@ -367,7 +368,7 @@ func errorHandlerProbe() (func(*Ctx, error) error, func() error) {
 func TestTypedNilErrorNeverReachesErrorHandler(t *testing.T) {
 	handler, got := errorHandlerProbe()
 	r := New(Config{ErrorHandler: handler})
-	r.Get("/typed", func(c *Ctx, _ struct{}) *Error { return nil })
+	r.Get("/typed", func(c *Ctx, _ struct{}) error { return (*Error)(nil) })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/typed", nil))
@@ -393,5 +394,26 @@ func TestTypedNilMiddlewareErrorNeverReachesErrorHandler(t *testing.T) {
 	}
 	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
 		t.Fatalf("status=%d body=%q, want 200 empty", rec.Code, rec.Body.String())
+	}
+}
+
+func TestConcreteErrorTypeIsData(t *testing.T) {
+	r := New()
+	r.Get("/errdata", func(c *Ctx, _ struct{}) *Error {
+		return Status400BadRequest()
+	})
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/errdata", nil))
+
+	if w.Code != http.StatusOK || w.Header().Get(HeaderContentType) != MIMEJSON {
+		t.Fatalf("status=%d content-type=%q, want 200 %s", w.Code, w.Header().Get(HeaderContentType), MIMEJSON)
+	}
+	var got Error
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode body %q: %v", w.Body.String(), err)
+	}
+	if got.Status != Status400BadRequest().Status || got.Text == "" {
+		t.Fatalf("body=%q, want encoded *Error", w.Body.String())
 	}
 }
