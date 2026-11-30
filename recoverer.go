@@ -30,8 +30,8 @@ type Panic struct {
 	IP          string    `json:"ip"`
 	TraceID     string    `json:"traceid"`
 	Error       string    `json:"error"`
-	Value       any       `json:"-"` // Error 的原始值
-	Stacks      []Frame   `json:"stack"`
+	Value       any       `json:"-"`     // Error 的原始值
+	Stacks      []Frame   `json:"stack"` // 第一帧不参与过滤，可能是框架自身的帧
 }
 
 // Frame 是调用栈的一帧；Source 保存 panic 行附近的源码，文件读不到时为空。
@@ -86,29 +86,34 @@ func (p *Panic) JSON() string {
 	return string(b)
 }
 
-// captureFrames 从 recover 点向上收集业务帧；运行时、net/http、testing 与 mie 自身的帧不算。
+// captureFrames 从 recover 点向上收集帧：第一帧固定是崩点，不参与过滤（可能是框架自己的帧，
+// 例如 writeError 里的 nil 解引用），其余按 skipPanicFrame 过滤，总数不超过 maxPanicFrames。
 func captureFrames() []Frame {
 	pcs := make([]uintptr, 64)
 	n := runtime.Callers(3, pcs[:])
 	iter := runtime.CallersFrames(pcs[:n])
 	mieDir := packageDir()
 
+	after, crash := false, false
 	out := make([]Frame, 0, maxPanicFrames)
+
 	for len(out) < maxPanicFrames {
-		f, more := iter.Next()
+		f, _ := iter.Next()
 		if f.Function == "" {
 			break
 		}
-		if !skipPanicFrame(f.Function, f.File, mieDir) {
-			out = append(out, Frame{
-				File:   displayFile(f.File),
-				Line:   f.Line,
-				Func:   shortFunc(f.Function),
-				Source: readSource(f.File, f.Line),
-			})
-		}
-		if !more {
-			break
+		if strings.HasSuffix(f.Function, "runtime.gopanic") {
+			after = true
+		} else if after && !strings.HasPrefix(f.Function, "runtime.") {
+			if !crash || !skipPanicFrame(f.Function, f.File, mieDir) {
+				out = append(out, Frame{
+					File:   displayFile(f.File),
+					Line:   f.Line,
+					Func:   shortFunc(f.Function),
+					Source: readSource(f.File, f.Line),
+				})
+			}
+			crash = true
 		}
 	}
 
@@ -197,7 +202,6 @@ func readSource(file string, line int) []string {
 // writeSource 把一帧源码写入日志，panic 行前用 > 标记。
 func writeSource(b *strings.Builder, f Frame) {
 	start := sourceStart(f.Line)
-
 	for i, line := range f.Source {
 		n := start + i
 		line = strings.ReplaceAll(line, "\t", "    ")

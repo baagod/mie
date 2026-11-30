@@ -712,6 +712,54 @@ func TestPanicRecordsRequestContentType(t *testing.T) {
 	}
 }
 
+// 崩点必须占 Stacks 的第一帧：用户代码崩是处理器帧，框架内部崩也不再被目录过滤吞掉。
+func TestPanicStacksStartAtCrash(t *testing.T) {
+	t.Run("handler", func(t *testing.T) {
+		var got *Panic
+		r := New(Config{RecoverHandler: func(_ *Ctx, p *Panic) error { got = p; return nil }})
+		for range 3 {
+			r.Use(func(c *Ctx, _ struct{}) error { return c.Next() })
+		}
+		r.Get("/panic", func(*Ctx, struct{}) error { panic("boom") })
+
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/panic", nil))
+
+		if got == nil || len(got.Stacks) == 0 {
+			t.Fatal("没有抓到崩点")
+		}
+		if !strings.Contains(got.Stacks[0].Func, "TestPanicStacksStartAtCrash") {
+			t.Fatalf("Stacks[0] = %+v，want 处理器现场", got.Stacks[0])
+		}
+		if len(got.Stacks) != 3 {
+			t.Fatalf("Stacks = %d 帧，want 3（崩点 + 2 层调用方）", len(got.Stacks))
+		}
+		if !strings.Contains(got.Stacks[2].Func, "TestPanicStacksStartAtCrash") {
+			t.Fatalf("Stacks[2] = %+v，want 第二层中间件", got.Stacks[2])
+		}
+	})
+
+	t.Run("framework", func(t *testing.T) {
+		var got *Panic
+		r := New(Config{
+			ErrorHandler:   func(*Ctx, error) error { return (*Error)(nil) },
+			RecoverHandler: func(_ *Ctx, p *Panic) error { got = p; return nil },
+		})
+		r.Get("/boom", func(*Ctx, struct{}) error { return Status500InternalServerError() })
+
+		func() {
+			defer func() { _ = recover() }() // 500 头已写出，handlePanic 按 ErrAbortHandler 中止
+			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/boom", nil))
+		}()
+
+		if got == nil || len(got.Stacks) == 0 {
+			t.Fatal("框架内部 panic 没有崩点")
+		}
+		if f := got.Stacks[0].File; !strings.HasSuffix(f, "ctx.go") && !strings.HasSuffix(f, "error.go") {
+			t.Fatalf("Stacks[0] = %+v，want 框架帧", got.Stacks[0])
+		}
+	})
+}
+
 func TestPanicAfterWriteAbortsResponse(t *testing.T) {
 	l, buf := testLogger()
 	r := New(Config{Logger: l})
