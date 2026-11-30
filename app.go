@@ -234,9 +234,7 @@ func (a *App) handlePanic(c *Ctx, p any) {
 	}()
 
 	// 链已终止：游标推到链尾，恢复后再调 Next() 会直接报错。
-	c.index = len(c.chain)
-
-	if p == http.ErrAbortHandler {
+	if c.index = len(c.chain); p == http.ErrAbortHandler {
 		panic(p) // 调用方要求中止连接，不写响应。
 	}
 

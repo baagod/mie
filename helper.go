@@ -1,6 +1,9 @@
 package mie
 
-import "net/http"
+import (
+	"net/http"
+	"reflect"
+)
 
 // varyAccept 是 Accept 协商时写进 Vary 的共享值；同样只能整键替换，不能就地改。
 var varyAccept = []string{HeaderAccept}
@@ -60,4 +63,15 @@ func mediaHeader(media string) []string {
 		return mediaPlain
 	}
 	return []string{media}
+}
+
+// nilErr 把直接装箱的 typed nil 指针归一成 nil；包装过的错误不在此列，
+// 它是一条真实的错误链，包装动作本身就说明调用方认为它存在。
+func nilErr(err error) error {
+	if err != nil {
+		if v := reflect.ValueOf(err); v.Kind() == reflect.Pointer && v.IsNil() {
+			return nil
+		}
+	}
+	return err
 }

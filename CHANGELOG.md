@@ -2,6 +2,31 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.5.0] - 2026-11-30
+
+**破坏性变更：处理器签名改为单返回值 `func(c *Ctx, in IN) OUT`；`He`、`Ho` 与 `(OUT, error)` 双返回一起删除。** 迁移按四条走：
+
+- `OUT` 只要数据：`func(c *Ctx, in Greeting) string`，原来的 `return s, nil` 改成 `return s`。
+- `OUT` 只要错误：`func(c *Ctx, _ struct{}) error`，原来的 `return nil, err` 改成 `return err`；无错误返回 `nil`。
+- 数据与错误都要：`OUT = mie.Result[T]`，构造函数接住 `(T, error)`——`return res.With(db.Find(c, in.ID))`（`OUT` 为指针）或 `return *res.With(...)`（`OUT` 为值）；`Data`、`Error` 分别只改一半，`Err` 读回错误，`Split` 由框架拆包。`*Result` 的零值表示不写 body。
+- 中间件与 `TypedHandler` 同步去掉第二个返回值，`TypedRouter.Use` 的 `func(P, IN) (any, error)` 改成单返回值。
+
+### Changed
+
+**`OUT` 承担三种语义，判定集中在 `Send` 里按值的动态类型完成。** `OUT = error` 非 nil 走错误通道；`OUT = Result[T]` 或 `*Result[T]` 先拆成 `(data, err)` 再走同一条路；其他 `T` 直接交给 `Ctx.Send` 编码。`handler` 缩成“跳过 `Bind`（`IN = struct{}`）+ `Send`”两步，`He`、`Ho` 两个适配器删除，注册期与每请求都不再判断有没有第二个返回值。
+
+**`Ctx.Send` 的判定顺序固定为：nil → `v.(error)` → `Result.Split()`（先 `isNil` 认零值指针）→ 101/204/304 → `render.Formatted` → 编码。** 错误判定排在状态码之前，`c.Status(204)` 之后返回的错误仍会覆盖它；裸数据若实现 `error`，会被当成错误交回链，`Result` 拆出的 data 不再二次判定。
+
+**直接装箱的指针型 typed nil 归一成 nil。** `(*mie.Error)(nil)`、自定义 `*MyErr(nil)` 这类“接口非 nil、底层是指针 nil”的错误，在 `finish` 与 `Result.With`/`Error` 里归一：不写 body、不记 ERROR、不调 `Error()`。`%w` 包装过的仍按真实错误链处理，包装动作本身就说明调用方认为它存在。
+
+**`Next` 在链元素返回错误后立即关链。** 之后任何 `Next()` 返回 `mie: Next called after the end of the chain`；panic 恢复窗口同理，`handlePanic` 在调用 `RecoverHandler` 前把游标推到链尾，恢复代码里再调 `Next()` 不会让后面的处理器重跑。
+
+### Fixed
+
+**typed nil 错误曾让请求以 `ErrAbortHandler` 中止。** `func(c *Ctx, _ struct{}) (e *Error) { return }` 把 nil 指针装箱成非 nil 接口，`writeError` 里读 `e.Status`、`e.Error()` 解引用 nil；响应已提交后 panic 只能中止连接。归一到 `finish` 之后按无错误处理：200 空 body。
+
+**`Result` 里的 typed nil 曾静默丢掉数据。** `res.With("data", (*Error)(nil))` 在 `Send` 拆包处先撞上 `err != nil` 直接返回，data 被丢弃。`With`、`Error` 构造时归一，data 照常渲染。
+
 ## [0.4.0] - 2026-11-29
 
 **破坏性变更：上下文类型收紧为编译期约束、`Ctx` 与 `ResponseWriter` 改为池化复用、响应头值改为进程内共享切片、`Ctx.Bind` 的缓存只由中间件写。** 升级时逐项处理；完整说明见下面的分类条目。

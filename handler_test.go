@@ -1,9 +1,11 @@
 package mie
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -220,5 +222,132 @@ func TestResultCarriesDataAndError(t *testing.T) {
 		if rec.Code != tc.status || rec.Body.String() != tc.body {
 			t.Fatalf("%s: status=%d body=%q, want %d %q", tc.path, rec.Code, rec.Body.String(), tc.status, tc.body)
 		}
+	}
+}
+
+// 类型化 nil 指针装箱后不是 nil 接口，必须在框架出口归零，否则 Error() 解引用 nil 会 panic。
+func TestTypedNilErrorIsNoError(t *testing.T) {
+	logger, buf := testLogger()
+	r := New(Config{Logger: logger})
+	r.Get("/framework", func(c *Ctx, _ struct{}) (e *Error) { return })
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/framework", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "" {
+		t.Fatalf("status=%d body=%q, want 200 empty", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(buf.String(), "level=ERROR") {
+		t.Fatalf("typed nil error logged at ERROR: %s", buf.String())
+	}
+}
+
+// Result 里带 typed nil 错误时数据必须保留：错误不存在，就不该截断数据。
+func TestResultTypedNilErrorKeepsData(t *testing.T) {
+	r := New()
+	r.Get("/data", func(c *Ctx, _ struct{}) (res Result[string]) {
+		return *res.With("data", (*Error)(nil))
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/data", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "data" {
+		t.Fatalf("status=%d body=%q, want 200 \"data\"", rec.Code, rec.Body.String())
+	}
+}
+
+type nilPtrErr struct{}
+
+func (*nilPtrErr) Error() string { return "nil pointer" }
+
+// 非 *Error 的指针型 typed nil 由 reflect 分支兜底，不能让它变成错误响应。
+func TestCustomTypedNilErrorKeepsData(t *testing.T) {
+	r := New()
+	r.Get("/custom", func(c *Ctx, _ struct{}) (res Result[string]) {
+		var err *nilPtrErr
+		return *res.With("kept", err)
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/custom", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "kept" {
+		t.Fatalf("status=%d body=%q, want 200 \"kept\"", rec.Code, rec.Body.String())
+	}
+}
+
+// 中间件拿到错误后再调 Next，链必须已关闭：否则后面的元素会重跑并覆盖错误响应。
+func TestNextRejectsAfterElementError(t *testing.T) {
+	r := New()
+	ran := 0
+	r.Use(func(c *Ctx, _ struct{}) error {
+		first := c.Next()
+		second := c.Next()
+		if second == nil {
+			t.Fatalf("second Next after element error returned nil")
+		}
+		if !strings.Contains(second.Error(), "after the end of the chain") {
+			t.Fatalf("second Next error=%q, want chain-end rejection", second)
+		}
+		return first
+	})
+	r.Use(func(c *Ctx, _ struct{}) error {
+		return Status400BadRequest()
+	})
+	r.Get("/x", func(c *Ctx, _ struct{}) string {
+		ran++
+		return "handler-ran"
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	if ran != 0 {
+		t.Fatalf("handler ran %d times after error, want 0", ran)
+	}
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d, want 400", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "handler-ran") {
+		t.Fatalf("body=%q, error response overwritten", rec.Body.String())
+	}
+}
+
+// panic 恢复窗口里链必须已关闭：RecoverHandler 调 Next 不能把后面的元素跑起来。
+func TestNextRejectedInsideRecoverHandler(t *testing.T) {
+	ran := false
+	var nextErr error
+	r := New(Config{RecoverHandler: func(c *Ctx, _ *Panic) error {
+		nextErr = c.Next()
+		return nil
+	}})
+	r.Use(func(c *Ctx, _ struct{}) error { panic("boom") })
+	r.Get("/x", func(c *Ctx, _ struct{}) string {
+		ran = true
+		return "ran"
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	if nextErr == nil {
+		t.Fatal("Next inside RecoverHandler returned nil, chain resumed")
+	}
+	if ran {
+		t.Fatal("handler ran after panic")
+	}
+}
+
+// 包装过的 typed nil 是一条真实错误链：包装动作本身就说明调用方认为它存在，
+// 不能吞成 200，否则错误信息会静默消失。
+func TestWrappedTypedNilErrorIsAnError(t *testing.T) {
+	r := New()
+	r.Get("/wrapped", func(c *Ctx, _ struct{}) error {
+		return fmt.Errorf("ctx: %w", (*Error)(nil))
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/wrapped", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d, want 500", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "ctx:") {
+		t.Fatalf("body=%q, want wrapped message kept", rec.Body.String())
 	}
 }

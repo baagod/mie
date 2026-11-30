@@ -66,14 +66,14 @@ r.Use(func(c *Ctx, _ struct{}) error {
 
 | OUT 静态类型 | 语义 | 典型写法 |
 |---|---|---|
-| `error` | 非 nil 走错误通道；nil 不写 body | `return Status400BadRequest()` / `return c.Send(user)` |
+| `error` | 非 nil 走错误通道；nil 与 `*Error` 的类型化 nil 都不写 body | `return Status400BadRequest()` / `return c.Send(user)` |
 | `Result[T]` / `*Result[T]` | 拆成 `(data, err)`：err 非 nil 走错误通道，否则按 data 渲染；`*Result` 的零值是 nil，表示不写 body | 指针：`return res.With(db.Find(in.ID))`；值：`return *res.With(db.Find(in.ID))` |
 | `struct{}` | 普通值，编码成 `{}` | `return struct{}{}` |
 | 其他 `T` | 数据，交给 `Send` 编码 | `return "hello " + in.Name` |
 
 - 无 body 的写法有两种：`OUT = error` 且返回 nil；或 `OUT = *Result[T]` 且返回零值 nil。
 - `struct{}` 不是「不写 body」：要空 body 用 `error`。
-- `nil` 接口值（如 `OUT = any` 且返回 nil）不写 body；类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`——只有 `*Result` 例外，零值被 `isNil` 认成无 body。
+- `nil` 接口值（如 `OUT = any` 且返回 nil）不写 body；类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`。例外有两个：`*Result` 零值被 `isNil` 认成无 body；任意指针型错误的类型化 nil 在构造 `With`/`Error` 与请求收尾 `finish` 时归一成 nil，同样不写 body。
 
 ### 4.2 `Result[T]`
 
@@ -99,7 +99,7 @@ func (r *Result[T]) isNil() bool                        // 指针接收者，只
 ### 4.3 `Send` 判定顺序
 
 1. `v == nil` → 不写 body。
-2. `v.(error)` → 交回链，由 `ErrorHandler` 写。运行期识别，`*mie.Error`、自定义错误都命中；**数据值若实现 `error` 会被截走**。
+2. `v.(error)` → 交回链，由 `ErrorHandler` 写。运行期识别，`*mie.Error`、自定义错误都命中；**数据值若实现 `error` 会被截走**。类型化 nil 指针在 `finish` 与 `With`/`Error` 里归一成 nil，不调用 `Error()`，也不写 body；`%w` 包装过的不算，它是一条真实错误链，按错误处理。
 3. `Split()` → 拆 `Result`：先用 `isNil` 认零值指针（不写 body），再拆出 `(data, err)`；err 非 nil 交回链，data 继续，拆出 nil 同样不写 body。
 4. 101/204/304 → 跳过编码（101 是唯一作为最终响应的 1xx；其余 1xx 有后续 body）。排在 error 与 `Split` 之后，所以错误不会被 204/304 吞掉。
 5. `render.Formatted` → 用声明的格式编码，缺编码器报错。

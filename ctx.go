@@ -247,7 +247,7 @@ func (c *Ctx) StatusCode() int {
 	return c.W.StatusCode()
 }
 
-// Send 输出 v：nil 表示没有 body，只提交状态码；类型化 nil 指针交给编码器，JSON 下写出 null（`*Result` 的 nil 除外，它表示不写 body）。
+// Send 输出 v：nil 表示没有 body，只提交状态码；类型化 nil 指针交给编码器，JSON 下写出 null（`*Result` 的 nil 与 `*Error` 的 nil 除外，它们表示不写 body）。
 // render.Formatted 显式声明格式，必须有对应编码器；处理器事先设了 Content-Type 时以它为准；
 // 裸值按 Accept 从已注册格式里选（默认 JSON，可用 Codecs.Order 改），没有编码器时 string/[]byte 按原字节写出。
 // 无法满足时 406；提交由请求收尾负责，返回的错误交给 ErrorHandler。
@@ -376,12 +376,15 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 }
 
 // Next 把游标推进到下一个链元素并调用它；越过链尾后再调用返回错误。
-func (c *Ctx) Next() error {
+func (c *Ctx) Next() (err error) {
 	c.index++
 	if c.index >= len(c.chain) {
 		return errors.New("mie: Next called after the end of the chain")
 	}
-	return c.chain[c.index](c)
+	if err = c.chain[c.index](c); err != nil {
+		c.index = len(c.chain) // 错误之后链不可恢复
+	}
+	return
 }
 
 // Deadline 转发请求 context 的截止时间。
@@ -401,6 +404,9 @@ func (c *Ctx) Value(key any) any {
 // finish 是请求的统一收尾：写错误响应、提交预设状态、记一条访问日志。
 // 取消引起的错误不写响应、记 499；其他错误照常写。handlePanic 的中止路径不经过 finish。
 func (c *Ctx) finish(err error) {
+	c.index = len(c.chain) // 请求终态：链不再推进
+	err = nilErr(err)
+
 	// 客户端已取消，而且服务器没出错，才记 499。
 	if c.IsCanceled() && (err == nil || errors.Is(err, context.Canceled)) {
 		c.Status(Status499ClientClosedRequest)
@@ -437,12 +443,13 @@ func (c *Ctx) sendFormat(v any, media string, raw bool) error {
 // writeError 是所有错误响应的唯一出口。
 // 未提交时错误体固定为 text/plain + nosniff，避免错误文本按调用方设置的 HTML/JSON 等类型解释；
 // 已提交时状态码与 Content-Type 不再改变，错误文本追加到 body 末尾。
+// 调用前 err 必须已由 nilErr 归一：唯一调用点 finish 保证了这一点。
 func (c *Ctx) writeError(err error) {
 	if err == nil {
 		return
 	}
 
-	if c.index = len(c.chain); c.W.hijacked {
+	if c.W.hijacked {
 		c.LogWarn("mie: error after hijack", "error", err)
 		return
 	}

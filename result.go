@@ -8,7 +8,7 @@ type Result[T any] struct {
 
 // With 同时设置数据与错误，用于接住 (T, error) 多返回值。
 func (r *Result[T]) With(data T, err error) *Result[T] {
-	if r == nil {
+	if err = nilErr(err); r == nil {
 		return &Result[T]{data, err}
 	}
 	r.data, r.err = data, err
@@ -26,7 +26,7 @@ func (r *Result[T]) Data(data T) *Result[T] {
 
 // Error 只设置错误，已有数据保持不变。
 func (r *Result[T]) Error(err error) *Result[T] {
-	if r == nil {
+	if err = nilErr(err); r == nil {
 		return &Result[T]{err: err}
 	}
 	r.err = err
