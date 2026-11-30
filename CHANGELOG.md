@@ -2,6 +2,16 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.6.1] - 2026-11-30
+
+### Changed
+
+**钩子的返回值不再由框架归一：自定义 `ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 必须返回 `nil` 或真实错误，不能返回 typed nil 指针。** 0.6.0 把这套归一收回到 `handler` 出口——框架只为自己做的 `any(...).(error)` 转换负责，用户表达式的结果按契约处理。返回 `(*mie.Error)(nil)` 这类值时，`writeError` 会先写出 500 头，再在 `err.Error()` 解引用 nil，`handlePanic` 按 `ErrAbortHandler` 中止连接：客户端拿到 500 空 body，日志里也没有“哪个钩子违约”的信息。迁移：钩子内部自己判类型化 nil（`errors.AsType[*mie.Error]` 后看指针是否为 nil，或用 `reflect` 判任意指针型），判到就返回 `nil`，不要把 typed nil 交回框架。
+
+### Fixed
+
+**框架内部 panic 的 `Panic.Stacks` 不再为空，第一帧固定是崩点。** 之前 `captureFrames` 把 mie 目录的帧全部过滤，`writeError` 里的 nil 解引用这类框架自身崩溃会留下空数组。现在 `runtime.gopanic` 之后的第一帧豁免过滤、占 3 帧预算的第一格，其余帧照旧按目录过滤；崩点可能是 `ctx.go`、`error.go` 的框架帧。用户代码 panic 时输出不变，`Stacks` 仍最多 3 帧。
+
 ## [0.6.0] - 2026-11-30
 
 **破坏性变更：错误路由改由 `OUT` 的静态类型决定，只有精确声明为 `error` 才走错误通道。** 迁移三条：
