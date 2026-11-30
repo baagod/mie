@@ -92,7 +92,6 @@ func captureFrames() []Frame {
 	pcs := make([]uintptr, 64)
 	n := runtime.Callers(3, pcs[:])
 	iter := runtime.CallersFrames(pcs[:n])
-	mieDir := packageDir()
 
 	after, crash := false, false
 	out := make([]Frame, 0, maxPanicFrames)
@@ -121,23 +120,14 @@ func captureFrames() []Frame {
 }
 
 // skipPanicFrame 判断一帧是否属于运行时、net/http、测试或框架自身。
-func skipPanicFrame(fn, file, mieDir string) bool {
+func skipPanicFrame(fn, file, dir string) bool {
 	for _, prefix := range []string{"runtime.", "net/http.", "testing."} {
 		if strings.HasPrefix(fn, prefix) {
 			return true
 		}
 	}
 	// 同目录的非测试文件即 mie 自身；不按函数名判断，避免 rename 后失效。
-	return filepath.Dir(file) == mieDir && !strings.HasSuffix(file, "_test.go")
-}
-
-// packageDir 返回 mie 源码目录，用于识别框架自身的帧。
-func packageDir() string {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return ""
-	}
-	return filepath.Dir(file)
+	return filepath.Dir(file) == dir && !strings.HasSuffix(file, "_test.go")
 }
 
 // displayFile 尽量把绝对路径转成相对工作目录的路径。
@@ -213,6 +203,14 @@ func writeSource(b *strings.Builder, f Frame) {
 		_, _ = fmt.Fprintf(b, "%s%4d  %s\n", marker, n, line)
 	}
 }
+
+// mieDir 是 mie 源码目录，用于识别框架自身的帧。
+var mieDir = func() string {
+	if _, file, _, ok := runtime.Caller(0); ok {
+		return filepath.Dir(file)
+	}
+	return ""
+}()
 
 // label 输出一行对齐的 key: value。
 func label(b *strings.Builder, k, v string) {
