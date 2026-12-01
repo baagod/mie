@@ -2,19 +2,21 @@ package mie
 
 type splitter interface {
 	Split() (any, error)
+	Media() string
 	sealed()
 }
 
-// Result 同时携带响应数据与错误；零值即 “零值数据 + 无错误”。
+// Result 同时携带响应数据、错误与显式媒体；零值即「零值数据 + 无错误 + 按 Accept 协商」。
 type Result[T any] struct {
-	data T
-	err  error
+	data  T
+	media string
+	err   error
 }
 
 // With 同时设置数据与错误，用于接住 (T, error) 多返回值。
 func (r *Result[T]) With(data T, err error) *Result[T] {
 	if err = nilErr(err); r == nil {
-		return &Result[T]{data, err}
+		return &Result[T]{data: data, err: err}
 	}
 	r.data, r.err = data, err
 	return r
@@ -26,6 +28,15 @@ func (r *Result[T]) Data(data T) *Result[T] {
 		return &Result[T]{data: data}
 	}
 	r.data = data
+	return r
+}
+
+// As 声明显式媒体：Send 用它编码，忽略 Accept。
+func (r *Result[T]) As(media string) *Result[T] {
+	if r == nil {
+		return &Result[T]{media: media}
+	}
+	r.media = media
 	return r
 }
 
@@ -45,6 +56,10 @@ func (r *Result[T]) Err() error {
 	}
 	return r.err
 }
+
+// Media 返回显式媒体；空串表示未声明，交给 Content-Type/Accept 协商。
+// 值接收者让 Result[T] 值同样满足 splitter；nil 指针由 Send 的 isNil 守卫先拦下。
+func (r Result[T]) Media() string { return r.media }
 
 // Split 返回数据与错误；值接收者让 Result[T] 值满足 Send 里的 Split 断言。
 func (r Result[T]) Split() (any, error) {

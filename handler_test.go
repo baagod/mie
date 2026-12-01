@@ -168,6 +168,26 @@ func TestResultErrorBeatsNoBodyStatus(t *testing.T) {
 	}
 }
 
+// 显式媒体也服从 204/304：跳过编码，否则 sendFormat 撞上 ErrBodyNotAllowed 把错误文本写进 body。
+func TestDeclaredMediaSkipsBodyForNoBodyStatus(t *testing.T) {
+	for _, status := range []int{http.StatusNoContent, http.StatusNotModified} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			r := New()
+			r.Get("/x", func(c *Ctx, _ struct{}) *Result[map[string]string] {
+				c.Status(status)
+				return new(Result[map[string]string]).Data(map[string]string{"name": "bob"}).As(MIMEJSON)
+			})
+
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+
+			if rec.Code != status || rec.Body.Len() != 0 {
+				t.Fatalf("status/body = %d/%q, want %d with empty body", rec.Code, rec.Body.String(), status)
+			}
+		})
+	}
+}
+
 func TestRegisterRejectsUnbindableInput(t *testing.T) {
 	type bad struct {
 		Items map[string]int `form:"items"`

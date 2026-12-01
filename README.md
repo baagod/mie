@@ -93,7 +93,7 @@ r.Get("/page", func(c *mie.Ctx, _ struct{}) error {
 或使用 `render.<Format>()` 自动设置 `Content-Type` 后返回：
 
 ```go
-r.Get("/page", func(c *mie.Ctx, _ struct{}) mie.F[User] {
+r.Get("/page", func(c *mie.Ctx, _ struct{}) *mie.Result[User] {
     return render.JSON(User{Name: "mie"}) // 返回 JSON
 })
 ```

@@ -3,11 +3,11 @@ package render
 
 import "github.com/baagod/mie"
 
-func JSON[T any](v T) mie.F[T]     { return mie.F[T]{Media: mie.MIMEJSON, Value: v} }
-func XML[T any](v T) mie.F[T]      { return mie.F[T]{Media: mie.MIMEXML, Value: v} }
-func TOML[T any](v T) mie.F[T]     { return mie.F[T]{Media: mie.MIMETOML, Value: v} }
-func YAML[T any](v T) mie.F[T]     { return mie.F[T]{Media: mie.MIMEYAML, Value: v} }
-func MsgPack[T any](v T) mie.F[T]  { return mie.F[T]{Media: mie.MIMEMsgPack, Value: v} }
-func Protobuf[T any](v T) mie.F[T] { return mie.F[T]{Media: mie.MIMEProtobuf, Value: v} }
-func CBOR[T any](v T) mie.F[T]     { return mie.F[T]{Media: mie.MIMECBOR, Value: v} }
-func BSON[T any](v T) mie.F[T]     { return mie.F[T]{Media: mie.MIMEBSON, Value: v} }
+func JSON[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v).As(mie.MIMEJSON) }
+func XML[T any](v T) *mie.Result[T]      { return new(mie.Result[T]).Data(v).As(mie.MIMEXML) }
+func TOML[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v).As(mie.MIMETOML) }
+func YAML[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v).As(mie.MIMEYAML) }
+func MsgPack[T any](v T) *mie.Result[T]  { return new(mie.Result[T]).Data(v).As(mie.MIMEMsgPack) }
+func Protobuf[T any](v T) *mie.Result[T] { return new(mie.Result[T]).Data(v).As(mie.MIMEProtobuf) }
+func CBOR[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v).As(mie.MIMECBOR) }
+func BSON[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v).As(mie.MIMEBSON) }

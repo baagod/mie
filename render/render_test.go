@@ -10,7 +10,7 @@ func TestConstructors(t *testing.T) {
 	v := struct{ Name string }{Name: "bob"}
 	tests := []struct {
 		name  string
-		got   mie.F[struct{ Name string }]
+		got   *mie.Result[struct{ Name string }]
 		media string
 	}{
 		{"json", JSON(v), mie.MIMEJSON},
@@ -24,11 +24,15 @@ func TestConstructors(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		if tt.got.Media != tt.media {
-			t.Errorf("%s: media = %q, want %q", tt.name, tt.got.Media, tt.media)
+		if got := tt.got.Media(); got != tt.media {
+			t.Errorf("%s: media = %q, want %q", tt.name, got, tt.media)
 		}
-		if tt.got.Value != v {
-			t.Errorf("%s: value = %#v, want %#v", tt.name, tt.got.Value, v)
+		data, err := tt.got.Split()
+		if err != nil {
+			t.Errorf("%s: err = %v", tt.name, err)
+		}
+		if data != v {
+			t.Errorf("%s: value = %#v, want %#v", tt.name, data, v)
 		}
 	}
 }

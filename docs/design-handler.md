@@ -79,11 +79,13 @@ r.Use(func(c *Ctx, _ struct{}) error {
 ### 4.2 `Result[T]`
 
 ```go
-type Result[T any] struct{ data T; err error }
+type Result[T any] struct{ data T; media string; err error }
 
 func (r Result[T]) Split() (any, error)                 // 值接收者，满足 Send 里的 Split 断言
+func (r Result[T]) Media() string                       // 显式媒体；空串表示按 Content-Type/Accept 协商
 func (r *Result[T]) With(data T, err error) *Result[T]  // nil 自愈：返回新指针
 func (r *Result[T]) Data(data T) *Result[T]
+func (r *Result[T]) As(media string) *Result[T]         // 声明显式媒体，忽略 Accept
 func (r *Result[T]) Error(err error) *Result[T]
 func (r *Result[T]) Err() error
 ```
@@ -101,18 +103,18 @@ func (r *Result[T]) Err() error
 错误在进入 `Send` 之前已经分流：`handler` 按 `OUT` 的静态类型判断，声明为 `error` 的直接 `return nilErr(err)` 交回链，不经过这里。所以 `Send` 只处理数据。
 
 1. `v == nil`（`c.Send(nil)` 或 nil 接口值）→ 不写 body。
-2. `splitter`（`Split() (any, error)` 加未导出 `sealed()`）的载体（`Result`、`*Result`）→ 拆出 `(data, err)`；err 非 nil 交回链，data 继续，拆出 nil 同样不写 body。`sealed()` 让包外类型无法满足接口：只有 `Result` 会被拆包，撞名的 `Split()` 不算。nil 指针不写 body：`Split` 之前再用一次可选断言 `interface{ isNil() bool }`（只有指针接收者实现它），nil 指针在调用 `Split` 前被拦下，值载体没有这个方法、照常拆包。
+2. `splitter`（`Split() (any, error)`、`Media() string` 加未导出 `sealed()`）的载体（`Result`、`*Result`）→ 先拆出 `(data, err)`：err 非 nil 交回链，data 为 nil 不写 body；否则读 `Media()`（空串即未声明）。`sealed()` 让包外类型无法满足接口：只有 `Result` 会被拆包，撞名的 `Split()` 不算。nil 指针不写 body：`Split` 之前再用一次可选断言 `interface{ isNil() bool }`（只有指针接收者实现它），nil 指针在调用 `Split` 前被拦下，值载体没有这个方法、照常拆包。
 3. 101/204/304 → 跳过编码（101 是唯一作为最终响应的 1xx；其余 1xx 有后续 body）。排在 `Split` 之后，所以 `Result` 里的错误不会被 204/304 吞掉。
-4. 显式格式载体（`mie.F[...]`）→ 按方法集认未导出的 `format() (string, any)`：包外类型写不出这个方法，所以只有 `mie.F` 与匿名内嵌它的类型是显式格式，裸 `Format()` 同名类型不会进这条分支。命中后用它声明的格式编码，缺编码器报错；nil 指针同样不写 body（同上，`isNil` 可选断言拦下）。匿名内嵌时 `format()` 被提升到外层，编码的是内嵌的 F，外层自己的字段不参与。
+4. `Media()` 非空（`render.JSON(v)` 等构造器或 `res.As(media)` 设置）→ 用该媒体编码：忽略 `Accept`、覆盖已设的 `Content-Type`、不设 `Vary`；缺编码器报错。
 5. 处理器设了 `Content-Type` 以它为准，否则按 `Accept` 协商；无法满足 406 + `Vary: Accept`。
 
-- 普通值零次接口断言；命中 `Result` 时一次（`Split`），命中显式格式时一次（`Format`）。`handler` 只在注册期算一次 `noInput` 与 `isErr`。
+- 普通值零次接口断言；命中 `Result` 时一次（`Split` 与 `Media` 在同一个接口里）。`handler` 只在注册期算一次 `noInput` 与 `isErr`。
 - 处理器自己写过 body 又返回非 nil OUT：body 写两遍，属于违约，不加守卫。
 - 钩子返回值契约：`ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 的返回值由用户写出，框架不替它归一；必须是 nil 或真实错误，typed nil 会在 `writeError` 解引用时 panic。
 
 ### 4.4 编码细节
 
-- 显式格式由 `mie.F[...]` 承载（`render.JSON` 等构造器返回它）：`Media`、`Value` 是公开字段；显式格式靠未导出的 `format()` 识别：包外类型写不出该方法；匿名内嵌 `mie.F` 会被继承，编码的是内嵌的 F（`mie.F` 是泛型，没法直接断言具体实例，只能按方法认）。nil 指针由可选断言 `isNil()`（指针接收者）提前拦下。框架必须用该格式的编码器编码，缺了报错（`render.JSON`、`render.XML`、`render.TOML`、`render.YAML`、`render.MsgPack`、`render.Protobuf`、`render.CBOR`、`render.BSON` 是忽略 `Accept` 的捷径；媒体同样必须在 `Codecs` 里提供，只有 JSON、XML 默认内置）。`format()` 返回的媒体必须是 `Config.Codecs` 提供的媒体之一：只做精确匹配，vendor 类型（如 `application/vnd.api+json`）不走 `Accept` 的后缀回退，直接报没有编码器。
+- 显式格式由 `Result.As(media)` 声明（`render.JSON(v)` 等构造器就是 `new(Result[T]).Data(v).As(MIMEJSON)`）：`Media` 只是 `Result` 的一个字段，`Send` 拆包后按它编码，忽略 `Accept`。媒体必须是 `Config.Codecs` 提供的之一：只做精确匹配，vendor 类型（如 `application/vnd.api+json`）不走 `Accept` 的后缀回退，直接报没有编码器；JSON、XML 默认内置，其余需填 `Encode`。nil 指针由可选断言 `isNil()`（指针接收者）提前拦下。
 - 裸值：处理器事先设了 `Content-Type` 时以它为准、不协商；否则按 `Accept` 选格式。只有 string 与 `[]byte` 有天然类型（`text/plain`、嗅探结果），天然类型能覆盖请求时优先；其余裸值没有天然类型，按 `Config.Codecs.Order` 选（未配时即 JSON）。`Accept` 里的 `+json`/`+xml` 后缀按同 top-level 的基类型匹配（`application/vnd.api+json` → `application/json`），响应仍写基类型而非 vendor 类型。有编码器就编码，没有编码器时 string/`[]byte` 按原字节写、其余报错。
 - 媒体集合：`Config.Codecs` 是固定的媒体表（`JSON`、`XML`、`TOML`、`YAML`、`MsgPack`、`Protobuf`、`CBOR`、`BSON`），填 `Encode` 即能产出、填 `Decode` 即能接收 body，两者独立；字段为零值即不提供该媒体。`New` 给 `JSON`、`XML` 各补内置编码与解码，其余保持零值。`Config.Codecs.Order` 决定通配请求（`type/*`、`*/*`、缺失 `Accept`）的优先级：列出的媒体按给定顺序在前，其余按声明序（JSON、XML、TOML、YAML、MsgPack、Protobuf、CBOR、BSON）追加；未实现的媒体即使列在 `Order` 里也不参与协商，引用未知媒体或重复媒体时 `New` panic。注意 string/`[]byte` 的天然类型仍优先于 `Order`；其余裸值把非 JSON 格式排到前面后，`Accept: */*` 也会落到该格式（例如结构体命中 XML 编码器后可能编码失败）。`New` 把媒体展开成有序列表供显式格式与 `Accept` 协商共用，`Content-Type` 取协商出的媒体类型。
 

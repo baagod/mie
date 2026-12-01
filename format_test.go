@@ -84,16 +84,13 @@ func TestSendJSONMarshalError(t *testing.T) {
 	}
 }
 
-// formattedOut 是显式格式的形状，仅用于 OUT 声明；只有 mie.F（或匿名内嵌它的类型）能进入这条分支。
-type formattedOut = interface{ format() (string, any) }
-
 type xmlUser struct{ Name string }
 
 // 声明的格式没有编码器、值也不是字节：这是代码写错了，报错而不是悄悄换个格式。
 func TestSendFormattedWithoutEncoderFails(t *testing.T) {
 	r := New()
-	r.Get("/raw", func(c *Ctx, _ struct{}) formattedOut {
-		return F[struct{ A int }]{Media: "application/x-unknown", Value: struct{ A int }{1}}
+	r.Get("/raw", func(c *Ctx, _ struct{}) *Result[struct{ A int }] {
+		return new(Result[struct{ A int }]).Data(struct{ A int }{1}).As("application/x-unknown")
 	})
 
 	rec := httptest.NewRecorder()
@@ -115,8 +112,8 @@ func TestSendFormattedBytesWithoutEncoderFails(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := New()
-			r.Get("/raw", func(c *Ctx, _ struct{}) formattedOut {
-				return F[any]{Media: "text/csv", Value: value}
+			r.Get("/raw", func(c *Ctx, _ struct{}) *Result[any] {
+				return new(Result[any]).Data(value).As("text/csv")
 			})
 
 			rec := httptest.NewRecorder()
@@ -464,8 +461,8 @@ func TestSendFormattedUsesConfiguredEncoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{MsgPack: Codec{Encode: func(any) ([]byte, error) {
 		return []byte("msgpack"), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) formattedOut {
-		return F[map[string]string]{Media: MIMEMsgPack, Value: map[string]string{"name": "bob"}}
+	r.Get("/user", func(c *Ctx, _ struct{}) *Result[map[string]string] {
+		return new(Result[map[string]string]).Data(map[string]string{"name": "bob"}).As(MIMEMsgPack)
 	})
 
 	rec := httptest.NewRecorder()
@@ -594,8 +591,8 @@ func TestSendUnregisteredFormatIs406(t *testing.T) {
 
 func TestJSONForcesJSON(t *testing.T) {
 	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) formattedOut {
-		return F[map[string]string]{Media: MIMEJSON, Value: map[string]string{"name": "bob"}}
+	r.Get("/user", func(c *Ctx, _ struct{}) *Result[map[string]string] {
+		return new(Result[map[string]string]).Data(map[string]string{"name": "bob"}).As(MIMEJSON)
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
@@ -621,8 +618,8 @@ func TestJSONUsesConfiguredEncoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{JSON: Codec{Encode: func(any) ([]byte, error) {
 		return []byte(`custom`), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) formattedOut {
-		return F[struct{}]{Media: MIMEJSON, Value: struct{}{}}
+	r.Get("/user", func(c *Ctx, _ struct{}) *Result[struct{}] {
+		return new(Result[struct{}]).Data(struct{}{}).As(MIMEJSON)
 	})
 
 	rec := httptest.NewRecorder()
@@ -638,8 +635,8 @@ func TestJSONUsesConfiguredEncoder(t *testing.T) {
 
 func TestXMLForcesXML(t *testing.T) {
 	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) formattedOut {
-		return F[xmlUser]{Media: MIMEXML, Value: xmlUser{Name: "bob"}}
+	r.Get("/user", func(c *Ctx, _ struct{}) *Result[xmlUser] {
+		return new(Result[xmlUser]).Data(xmlUser{Name: "bob"}).As(MIMEXML)
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
@@ -659,8 +656,8 @@ func TestXMLUsesConfiguredEncoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{XML: Codec{Encode: func(any) ([]byte, error) {
 		return []byte("<custom/>"), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) formattedOut {
-		return F[xmlUser]{Media: MIMEXML, Value: xmlUser{Name: "bob"}}
+	r.Get("/user", func(c *Ctx, _ struct{}) *Result[xmlUser] {
+		return new(Result[xmlUser]).Data(xmlUser{Name: "bob"}).As(MIMEXML)
 	})
 
 	rec := httptest.NewRecorder()
@@ -877,7 +874,7 @@ func TestSendNothingWritesNoBody(t *testing.T) {
 			})
 		}, "/empty"},
 		{"nil carrier pointer", func(r *App) {
-			r.Handle(http.MethodGet, "/page", func(*Ctx, struct{}) *F[int] {
+			r.Handle(http.MethodGet, "/page", func(*Ctx, struct{}) *Result[int] {
 				return nil
 			})
 		}, "/page"},
@@ -901,10 +898,16 @@ func TestSendNothingWritesNoBody(t *testing.T) {
 	}
 }
 
-// 包外类型即使有同名方法也不算载体：Split 靠未导出的 sealed() 封口，format 本身就是未导出方法，两者都按普通值编码。
+// 包外类型即使有同名方法也不算载体：Split、Split+Media 都靠未导出的 sealed() 封口，format 本身就是未导出方法，都按普通值编码。
 type foreignSplit struct{ A int }
 
 func (foreignSplit) Split() (any, error) { return "carrier", nil }
+
+type foreignSplitMedia struct{ A int }
+
+func (foreignSplitMedia) Split() (any, error) { return "carrier", nil }
+
+func (foreignSplitMedia) Media() string { return MIMEJSON }
 
 type foreignFormat struct{ A int }
 
@@ -915,11 +918,13 @@ func (foreignFormat) Format() (string, any) {
 func TestForeignCarrierMethodsAreIgnored(t *testing.T) {
 	r := New()
 	r.Handle(http.MethodGet, "/split", func(*Ctx, struct{}) foreignSplit { return foreignSplit{A: 1} })
+	r.Handle(http.MethodGet, "/split-media", func(*Ctx, struct{}) foreignSplitMedia { return foreignSplitMedia{A: 1} })
 	r.Handle(http.MethodGet, "/format", func(*Ctx, struct{}) foreignFormat { return foreignFormat{A: 1} })
 
 	for path, want := range map[string]string{
-		"/split":  `{"A":1}`,
-		"/format": `{"A":1}`,
+		"/split":       `{"A":1}`,
+		"/split-media": `{"A":1}`,
+		"/format":      `{"A":1}`,
 	} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))

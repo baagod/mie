@@ -245,8 +245,8 @@ func (c *Ctx) StatusCode() int {
 }
 
 // Send 输出 v：nil 只提交状态码、不写 body；类型化 nil 数据指针交给编码器（JSON 下是 null）。
-// nil 载体（*Result、*F）同样不写 body：指针载体的 isNil 断言在 Split/Format 之前拦下。
-// 格式按显式格式、已设 Content-Type、Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
+// nil 载体（*Result）同样不写 body：指针载体的 isNil 断言在 Split 之前拦下。
+// 格式按 As 声明的媒体、已设 Content-Type、Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
 func (c *Ctx) Send(out any) (err error) {
 	if out == nil {
 		return
@@ -255,6 +255,7 @@ func (c *Ctx) Send(out any) (err error) {
 	// Result 在状态码判定之前拆包：错误先交回链，数据才轮到状态码决定要不要写。
 	// splitter 用未导出 sealed() 封口：Split 是导出方法，不封则包外类型撞名也算载体。
 	// isNil 只负责 nil 指针提前返回。
+	var media string
 	if r, ok := out.(splitter); ok {
 		if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
 			return
@@ -262,6 +263,7 @@ func (c *Ctx) Send(out any) (err error) {
 		if out, err = r.Split(); err != nil || out == nil {
 			return
 		}
+		media = r.Media()
 	}
 
 	// 101 是唯一作为最终响应的 1xx；其余 1xx 只是中间响应，body 属于后续最终状态，不能跳。
@@ -271,16 +273,12 @@ func (c *Ctx) Send(out any) (err error) {
 		return
 	}
 
-	if r, ok := out.(interface{ format() (string, any) }); ok {
-		if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
-			return
-		}
-		media, value := r.format()
-		return c.sendFormat(value, media, false) // 显式格式覆盖 Accept，不设 Vary。
+	if media != "" {
+		return c.sendFormat(out, media, false) // 声明的媒体覆盖 Accept，不设 Vary。
 	}
 
 	// 处理器自己设了响应 Content-Type：它就是声明的格式，不再按 Accept 协商。
-	media := canonHeader(c.W.Header(), HeaderContentType)
+	media = canonHeader(c.W.Header(), HeaderContentType)
 	if media == "" {
 		// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
 		if wh := c.W.Header(); len(wh[HeaderVary]) == 0 {

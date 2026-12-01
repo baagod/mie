@@ -13,18 +13,18 @@
 
 - `ctx.go` `sendFormat(v, media, raw)`：先找 `Codecs.encoder(media)`；没有编码器时 `raw=true` 才允许 string/`[]byte` 原样写，否则 `errors.New("mie: no encoder for " + media)`。
 - `Send` 命中显式格式时调用 `c.sendFormat(value, media, false)`：**false 就是「必须有编码器」**，这是 HTML 现在 500 的直接原因。
-- `mie.F[T]` 只有 `Media`、`Value`；`Send` 按未导出方法 `format()` 认它（`render` 的构造器返回这个类型；`sealed()` 只给 `splitter` 用），nil 指针再用可选 `isNil()` 断言拦下。
+- 显式格式现在是 `Result.As(media)`（`render` 的构造器返回 `*mie.Result[T]`）：`Send` 拆包后按 `Media()` 编码，`sendFormat(..., false)` 要求必须有编码器。
 - `Codecs` 是固定 8 个字段（JSON/XML/TOML/YAML/MsgPack/Protobuf/CBOR/BSON），HTML/Markdown 不在表里。
 - `mie.MIMETextHTML`、`MIMETextHTMLUTF8` 已存在（`const.go`），`text/markdown` 常量还没有。
 
 ## 候选方案
 
-### A. 给 `F` 加未导出 `raw` 标志
+### A. 给 `Result` 加未导出的 `raw` 标志
 
-`format()` 改成 `(media string, value any, raw bool)`（方法本身未导出，仍是闭集），`sendFormat` 透传该标志；`HTML/Markdown/Text` 构造器置 `raw=true`。
+`As(media)` 之外再加一个未导出标志（例如 `res.As(media)` 之后置位，或单独 `Raw(v, media)`），`sendFormat` 透传它；`HTML/Markdown/Text` 构造器返回 `raw=true` 的 `*Result`。
 
 - 约 +15 行；一个载体、一处分支。
-- 代价：`format()` 返回值变 3 个，测试里的载体与 8 处 OUT 声明要机械修改。
+- 代价：`Result` 多一个未导出字段；OUT 声明不变（仍是 `*Result`），但要保证 `Split` 之前不丢该标志。
 
 ### B. 独立的 `render.Raw[T ~string | ~[]byte]` 类型
 
