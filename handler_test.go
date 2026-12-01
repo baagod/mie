@@ -214,6 +214,7 @@ func TestResultCarriesDataAndError(t *testing.T) {
 		{"/err", http.StatusTeapot, "nope"},
 		{"/both", http.StatusBadRequest, "bad"},
 		{"/ptr", http.StatusOK, "ptr"},
+		// nil 载体不写 body，与 nil 接口同一语义。
 		{"/nil", http.StatusOK, ""},
 	}
 

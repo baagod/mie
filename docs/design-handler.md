@@ -67,13 +67,13 @@ r.Use(func(c *Ctx, _ struct{}) error {
 | OUT 静态类型 | 语义 | 典型写法 |
 |---|---|---|
 | `error` | 非 nil 走错误通道；nil 与 `*Error` 的类型化 nil 都不写 body | `return Status400BadRequest()` / `return c.Send(user)` |
-| `Result[T]` / `*Result[T]` | 拆成 `(data, err)`：err 非 nil 走错误通道，否则按 data 渲染；`*Result` 的零值是 nil，表示不写 body | 指针：`return res.With(db.Find(in.ID))`；值：`return *res.With(db.Find(in.ID))` |
+| `Result[T]` / `*Result[T]` | 拆成 `(data, err)`：err 非 nil 走错误通道，否则按 data 渲染；nil `*Result` 与 nil 接口一样不写 body（见 4.2） | 指针：`return res.With(db.Find(in.ID))`；值：`return *res.With(db.Find(in.ID))` |
 | `struct{}` | 普通值，编码成 `{}` | `return struct{}{}` |
 | 其他 `T` | 数据，交给 `Send` 编码；实现了 `error` 的具体类型（如 `*Error`）也在这里，误写会得到 200 而不是错误响应 | `return "hello " + in.Name` |
 
-- 无 body 的写法有两种：`OUT = error` 且返回 nil；或 `OUT = *Result[T]` 且返回零值 nil。
+- 无 body 的写法：`OUT = error` 且返回 nil；`OUT = *Result[T]` 且返回 nil（nil 载体，同 nil 接口）。
 - `struct{}` 不是「不写 body」：要空 body 用 `error`。
-- `nil` 接口值（如 `OUT = any` 且返回 nil）不写 body；类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`。例外有两个：`*Result` 零值被 `isNil` 认成无 body；声明 `OUT = error` 时，任意指针型错误的类型化 nil 由 `nilErr` 归一（`handler` 返回值与 `With`/`Error` 入参两处），不写 body。作为数据返回的 `*Error` 不走归一，按普通值编码。
+- `nil` 接口值（如 `OUT = any` 且返回 nil）不写 body；类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`。例外只有一个：声明 `OUT = error` 时，任意指针型错误的类型化 nil 由 `nilErr` 归一（`handler` 返回值与 `With`/`Error` 入参两处），不写 body。作为数据返回的 `*Error` 不走归一，按普通值编码。
 - `xtype.Is[OUT, error]` 是精确比较：`type MyErr = error`（别名）走错误通道，`type MyErr error`（定义类型）按数据处理。
 
 ### 4.2 `Result[T]`
@@ -81,18 +81,17 @@ r.Use(func(c *Ctx, _ struct{}) error {
 ```go
 type Result[T any] struct{ data T; err error }
 
-func (r Result[T]) Split() (any, error)                 // 值接收者；未导出协议，锁在包内
+func (r Result[T]) Split() (any, error)                 // 值接收者，满足 Send 里的 Split 断言
 func (r *Result[T]) With(data T, err error) *Result[T]  // nil 自愈：返回新指针
 func (r *Result[T]) Data(data T) *Result[T]
 func (r *Result[T]) Error(err error) *Result[T]
 func (r *Result[T]) Err() error
-func (r *Result[T]) isNil() bool                        // 指针接收者，只给 Send 认零值
 ```
 
 - `With` 的两个参数正好接 `(v, err)`：`return res.With(db.Find(c, in.ID))`。
 - 构造方法全指针且 nil 自愈：`var res *Result[T]` 上 `res.With(...)` 直接拿到新指针，不必先初始化。
-- `Split` 必须值接收者：这样 `Result[T]` 值与 `*Result[T]` 都满足拆包接口。换成指针接收者后值不再满足，`Send` 会把它当普通结构体编码（JSON v2 直接报 “no exported fields” 500）。
-- `isNil` 必须指针接收者，且只能与 `Split` 组成二层判断：`Split` 被 nil 指针调用会 panic，而值接收者又看不见 nil。
+- `Split` 必须值接收者：这样 `Result[T]` 值与 `*Result[T]` 都满足 `Send` 里的 `Split() (any, error)` 断言。`isNil` 挂指针接收者，只用来在 nil 指针上提前返回；值载体没有这个方法，本来也不可能为 nil。换成指针接收者后值不再满足，`Send` 会把它当普通结构体编码（JSON v2 直接报 “no exported fields” 500）。
+- `*Result[T]` 零值（nil）不写 body，与 nil 接口同一语义：值接收者方法在 nil 上会 panic，`Send` 在拆包前先认出，不再交给 `handlePanic`。
 - `Result` 不实现 `error`：接口值不能赋给结构体类型，`return res` 在 `OUT = error` 的函数里编译不过。
 - 二选一：自己写 body 用 `OUT = error` + `return c.Send(...)`；数据+错误用 `Result`，处理器里不调 `Send`。写了 body 又返回非 error 值会让 body 写两遍（见 4.3）。
 - 错误路由在 `handler` 注册期决定（看 `OUT` 是否精确为 `error`），`Send` 只负责数据与 `Result` 拆包：两处判断各自独立，`Send` 不再运行期猜「这个值算不算错误」。
@@ -101,21 +100,21 @@ func (r *Result[T]) isNil() bool                        // 指针接收者，只
 
 错误在进入 `Send` 之前已经分流：`handler` 按 `OUT` 的静态类型判断，声明为 `error` 的直接 `return nilErr(err)` 交回链，不经过这里。所以 `Send` 只处理数据。
 
-1. `v == nil` → 不写 body。
-2. `Split()` → 拆 `Result`：先用 `isNil` 认零值指针（不写 body），再拆出 `(data, err)`；err 非 nil 交回链，data 继续，拆出 nil 同样不写 body。
+1. `v == nil`（`c.Send(nil)` 或 nil 接口值）→ 不写 body。
+2. `splitter`（`Split() (any, error)` 加未导出 `sealed()`）的载体（`Result`、`*Result`）→ 拆出 `(data, err)`；err 非 nil 交回链，data 继续，拆出 nil 同样不写 body。`sealed()` 让包外类型无法满足接口：只有 `Result` 会被拆包，撞名的 `Split()` 不算。nil 指针不写 body：`Split` 之前再用一次可选断言 `interface{ isNil() bool }`（只有指针接收者实现它），nil 指针在调用 `Split` 前被拦下，值载体没有这个方法、照常拆包。
 3. 101/204/304 → 跳过编码（101 是唯一作为最终响应的 1xx；其余 1xx 有后续 body）。排在 `Split` 之后，所以 `Result` 里的错误不会被 204/304 吞掉。
-4. `render.Formatted` → 用声明的格式编码，缺编码器报错。
+4. `formatter`（未导出 `format() (string, any)` 加 `sealed()`）的载体（`mie.F[...]`）→ 用其声明的格式编码，缺编码器报错；nil 指针同样不写 body（同上，`isNil` 可选断言拦下）。未导出方法让包外类型写不出这个方法集，裸 `Format()` 同名类型不会进这条分支。
 5. 处理器设了 `Content-Type` 以它为准，否则按 `Accept` 协商；无法满足 406 + `Vary: Accept`。
 
-- 普通值零次接口断言；命中 `Result` 时两次（`Split`、`isNil`）。`handler` 只在注册期算一次 `noInput` 与 `isErr`。
+- 普通值零次接口断言；命中 `Result` 时一次（`Split`），命中显式格式时一次（`Format`）。`handler` 只在注册期算一次 `noInput` 与 `isErr`。
 - 处理器自己写过 body 又返回非 nil OUT：body 写两遍，属于违约，不加守卫。
 - 钩子返回值契约：`ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 的返回值由用户写出，框架不替它归一；必须是 nil 或真实错误，typed nil 会在 `writeError` 解引用时 panic。
 
 ### 4.4 编码细节
 
-- `render.Formatted` 只声明格式（`Format() (media, value)`），框架必须用该格式的编码器编码，缺了报错（`render.JSON(v)`/`render.XML(v)` 是忽略 `Accept` 的捷径）。`Format()` 返回的媒体必须是 `Config.Codecs` 提供的媒体之一：只做精确匹配，vendor 类型（如 `application/vnd.api+json`）不走 `Accept` 的后缀回退，直接报没有编码器。
+- 显式格式由 `mie.F[...]` 承载（`render.JSON` 等构造器返回它）：`Media`、`Value` 是公开字段；`formatter` 用未导出的 `format()` 与 `sealed()` 封口，包外类型无法满足，因此只有 `mie.F` 是显式格式（`mie.F` 是泛型，没法直接断言具体实例，只能按方法认）。nil 指针由可选断言 `isNil()`（指针接收者）提前拦下。框架必须用该格式的编码器编码，缺了报错（`render.JSON`、`render.XML`、`render.TOML`、`render.YAML`、`render.MsgPack`、`render.Protobuf`、`render.CBOR`、`render.BSON` 是忽略 `Accept` 的捷径；媒体同样必须在 `Codecs` 里提供，只有 JSON、XML 默认内置）。`format()` 返回的媒体必须是 `Config.Codecs` 提供的媒体之一：只做精确匹配，vendor 类型（如 `application/vnd.api+json`）不走 `Accept` 的后缀回退，直接报没有编码器。
 - 裸值：处理器事先设了 `Content-Type` 时以它为准、不协商；否则按 `Accept` 选格式。只有 string 与 `[]byte` 有天然类型（`text/plain`、嗅探结果），天然类型能覆盖请求时优先；其余裸值没有天然类型，按 `Config.Codecs.Order` 选（未配时即 JSON）。`Accept` 里的 `+json`/`+xml` 后缀按同 top-level 的基类型匹配（`application/vnd.api+json` → `application/json`），响应仍写基类型而非 vendor 类型。有编码器就编码，没有编码器时 string/`[]byte` 按原字节写、其余报错。
-- 媒体集合：`Config.Codecs` 是固定的媒体表（`JSON`、`XML`、`TOML`、`YAML`、`MsgPack`、`Protobuf`、`CBOR`、`BSON`），填 `Encode` 即能产出、填 `Decode` 即能接收 body，两者独立；字段为零值即不提供该媒体。`New` 给 `JSON`、`XML` 各补内置编码与解码，其余保持零值。`Config.Codecs.Order` 决定通配请求（`type/*`、`*/*`、缺失 `Accept`）的优先级：列出的媒体按给定顺序在前，其余按声明序（JSON、XML、TOML、YAML、MsgPack、Protobuf、CBOR、BSON）追加；未实现的媒体即使列在 `Order` 里也不参与协商，引用未知媒体或重复媒体时 `New` panic。注意 string/`[]byte` 的天然类型仍优先于 `Order`；其余裸值把非 JSON 格式排到前面后，`Accept: */*` 也会落到该格式（例如结构体命中 XML 编码器后可能编码失败）。`New` 把媒体展开成有序列表供 `render.Formatted` 与 `Accept` 协商共用，`Content-Type` 取协商出的媒体类型。
+- 媒体集合：`Config.Codecs` 是固定的媒体表（`JSON`、`XML`、`TOML`、`YAML`、`MsgPack`、`Protobuf`、`CBOR`、`BSON`），填 `Encode` 即能产出、填 `Decode` 即能接收 body，两者独立；字段为零值即不提供该媒体。`New` 给 `JSON`、`XML` 各补内置编码与解码，其余保持零值。`Config.Codecs.Order` 决定通配请求（`type/*`、`*/*`、缺失 `Accept`）的优先级：列出的媒体按给定顺序在前，其余按声明序（JSON、XML、TOML、YAML、MsgPack、Protobuf、CBOR、BSON）追加；未实现的媒体即使列在 `Order` 里也不参与协商，引用未知媒体或重复媒体时 `New` panic。注意 string/`[]byte` 的天然类型仍优先于 `Order`；其余裸值把非 JSON 格式排到前面后，`Accept: */*` 也会落到该格式（例如结构体命中 XML 编码器后可能编码失败）。`New` 把媒体展开成有序列表供显式格式与 `Accept` 协商共用，`Content-Type` 取协商出的媒体类型。
 
 ### 4.5 错误出口
 

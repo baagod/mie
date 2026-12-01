@@ -68,10 +68,14 @@ func mediaHeader(media string) []string {
 // nilErr 把直接装箱的 typed nil 指针归一成 nil；包装过的错误不在此列，
 // 它是一条真实的错误链，包装动作本身就说明调用方认为它存在。
 func nilErr(err error) error {
-	if err != nil {
-		if v := reflect.ValueOf(err); v.Kind() == reflect.Pointer && v.IsNil() {
-			return nil
-		}
+	if err == nil || isNilPtr(err) {
+		return nil
 	}
 	return err
+}
+
+// isNilPtr 识别装箱后的类型化 nil 指针：接口本身非 nil，里面装的是 nil 指针。
+func isNilPtr(v any) bool {
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }

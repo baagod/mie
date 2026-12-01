@@ -1,5 +1,10 @@
 package mie
 
+type splitter interface {
+	Split() (any, error)
+	sealed()
+}
+
 // Result 同时携带响应数据与错误；零值即 “零值数据 + 无错误”。
 type Result[T any] struct {
 	data T
@@ -41,12 +46,9 @@ func (r *Result[T]) Err() error {
 	return r.err
 }
 
-// Split 返回数据与错误；值接收者让 Result[T] 值满足 Send 的拆包接口。
+// Split 返回数据与错误；值接收者让 Result[T] 值满足 Send 里的 Split 断言。
 func (r Result[T]) Split() (any, error) {
 	return r.data, r.err
 }
-
-// isNil 让 Send 在拆包前认出零值指针；未导出，只有本包类型能实现。
-func (r *Result[T]) isNil() bool {
-	return r == nil
-}
+func (r *Result[T]) isNil() bool { return r == nil }
+func (Result[T]) sealed()        {}

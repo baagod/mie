@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
-	"github.com/baagod/mie/render"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -85,46 +84,16 @@ func TestSendJSONMarshalError(t *testing.T) {
 	}
 }
 
-type customFormatted struct {
-	media string
-	value any
-}
-
-func (r customFormatted) Format() (string, any) { return r.media, r.value }
+// formattedOut 是显式格式的形状，仅用于 OUT 声明；只有 mie 的载体（F，带 sealed 标记）能进入这条分支。
+type formattedOut = interface{ format() (string, any) }
 
 type xmlUser struct{ Name string }
-
-// 自定义渲染器只声明格式：框架用该格式的编码器编码，Accept 被忽略，也不设 Vary。
-func TestSendFormattedDeclaresFormat(t *testing.T) {
-	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
-		return customFormatted{media: MIMEXML, value: xmlUser{Name: "bob"}}
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/user", nil)
-	req.Header.Set("Accept", "text/html")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
-	}
-	if got := rec.Header().Get(HeaderContentType); got != MIMEXML {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMEXML)
-	}
-	if got := rec.Header().Get(HeaderVary); got != "" {
-		t.Fatalf("Vary = %q, want empty", got)
-	}
-	if got := rec.Body.String(); got != "<xmlUser><Name>bob</Name></xmlUser>" {
-		t.Fatalf("body = %q", got)
-	}
-}
 
 // 声明的格式没有编码器、值也不是字节：这是代码写错了，报错而不是悄悄换个格式。
 func TestSendFormattedWithoutEncoderFails(t *testing.T) {
 	r := New()
-	r.Get("/raw", func(c *Ctx, _ struct{}) render.Formatted {
-		return customFormatted{media: "application/x-unknown", value: struct{ A int }{1}}
+	r.Get("/raw", func(c *Ctx, _ struct{}) formattedOut {
+		return F[struct{ A int }]{Media: "application/x-unknown", Value: struct{ A int }{1}}
 	})
 
 	rec := httptest.NewRecorder()
@@ -146,8 +115,8 @@ func TestSendFormattedBytesWithoutEncoderFails(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := New()
-			r.Get("/raw", func(c *Ctx, _ struct{}) render.Formatted {
-				return customFormatted{media: "text/csv", value: value}
+			r.Get("/raw", func(c *Ctx, _ struct{}) formattedOut {
+				return F[any]{Media: "text/csv", Value: value}
 			})
 
 			rec := httptest.NewRecorder()
@@ -284,7 +253,7 @@ func TestSendNegotiatesStructByAccept(t *testing.T) {
 func TestSendBareValueFollowsOrder(t *testing.T) {
 	type user struct{ Name string }
 
-	ordered := New(Config{Codecs: Codecs{Order: []string{render.MediaXML, render.MediaJSON}}})
+	ordered := New(Config{Codecs: Codecs{Order: []string{MIMEXML, MIMEJSON}}})
 	ordered.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
 
 	plain := New()
@@ -490,13 +459,13 @@ func TestSendConfiguredMedia(t *testing.T) {
 	}
 }
 
-// Formatted 声明的媒体类型同样走该媒体的编码器，与 Accept 无关。
+// 显式格式声明的媒体类型同样走该媒体的编码器，与 Accept 无关。
 func TestSendFormattedUsesConfiguredEncoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{MsgPack: Codec{Encode: func(any) ([]byte, error) {
 		return []byte("msgpack"), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
-		return customFormatted{media: MIMEMsgPack, value: map[string]string{"name": "bob"}}
+	r.Get("/user", func(c *Ctx, _ struct{}) formattedOut {
+		return F[map[string]string]{Media: MIMEMsgPack, Value: map[string]string{"name": "bob"}}
 	})
 
 	rec := httptest.NewRecorder()
@@ -518,7 +487,7 @@ func TestCodecsOrderControlsPriority(t *testing.T) {
 	r := New(Config{Codecs: Codecs{
 		TOML:    Codec{Encode: func(any) ([]byte, error) { return []byte("toml"), nil }},
 		MsgPack: Codec{Encode: func(any) ([]byte, error) { return []byte("msgpack"), nil }},
-		Order:   []string{render.MediaMsgPack, render.MediaTOML},
+		Order:   []string{MIMEMsgPack, MIMETOML},
 	}})
 	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")
 	r.Get("/png", func(c *Ctx, _ struct{}) []byte { return png })
@@ -549,9 +518,9 @@ func TestCodecsResolveOrder(t *testing.T) {
 		{"default", Codecs{}, nil, []string{MIMEJSON, MIMEXML}},
 		{"media appended", Codecs{MsgPack: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMEMsgPack}},
 		{"declaration order", Codecs{YAML: Codec{Encode: enc}, TOML: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMETOML, MIMEYAML}},
-		{"order pulls media forward", Codecs{MsgPack: Codec{Encode: enc}}, []string{render.MediaMsgPack}, []string{MIMEMsgPack, MIMEJSON, MIMEXML}},
-		{"order reorders builtins", Codecs{}, []string{render.MediaXML, render.MediaJSON}, []string{MIMEXML, MIMEJSON}},
-		{"order skips unimplemented", Codecs{}, []string{render.MediaMsgPack}, []string{MIMEJSON, MIMEXML}},
+		{"order pulls media forward", Codecs{MsgPack: Codec{Encode: enc}}, []string{MIMEMsgPack}, []string{MIMEMsgPack, MIMEJSON, MIMEXML}},
+		{"order reorders builtins", Codecs{}, []string{MIMEXML, MIMEJSON}, []string{MIMEXML, MIMEJSON}},
+		{"order skips unimplemented", Codecs{}, []string{MIMEMsgPack}, []string{MIMEJSON, MIMEXML}},
 		{"decode-only media not offered", Codecs{MsgPack: Codec{Decode: func([]byte, any) error { return nil }}}, nil, []string{MIMEJSON, MIMEXML}},
 		{"all media", Codecs{TOML: Codec{Encode: enc}, YAML: Codec{Encode: enc}, MsgPack: Codec{Encode: enc}, Protobuf: Codec{Encode: enc}, CBOR: Codec{Encode: enc}, BSON: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMETOML, MIMEYAML, MIMEMsgPack, MIMEProtobuf, MIMECBOR, MIMEBSON}},
 	}
@@ -575,7 +544,7 @@ func TestCodecsOrderRejectsBadInput(t *testing.T) {
 		cfg  Config
 	}{
 		{"unknown media", Config{Codecs: Codecs{Order: []string{"application/x-unknown"}}}},
-		{"duplicate media", Config{Codecs: Codecs{Order: []string{render.MediaJSON, render.MediaJSON}}}},
+		{"duplicate media", Config{Codecs: Codecs{Order: []string{MIMEJSON, MIMEJSON}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer func() {
@@ -625,8 +594,8 @@ func TestSendUnregisteredFormatIs406(t *testing.T) {
 
 func TestJSONForcesJSON(t *testing.T) {
 	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
-		return render.JSON(map[string]string{"name": "bob"})
+	r.Get("/user", func(c *Ctx, _ struct{}) formattedOut {
+		return F[map[string]string]{Media: MIMEJSON, Value: map[string]string{"name": "bob"}}
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
@@ -652,8 +621,8 @@ func TestJSONUsesConfiguredEncoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{JSON: Codec{Encode: func(any) ([]byte, error) {
 		return []byte(`custom`), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
-		return render.JSON(struct{}{})
+	r.Get("/user", func(c *Ctx, _ struct{}) formattedOut {
+		return F[struct{}]{Media: MIMEJSON, Value: struct{}{}}
 	})
 
 	rec := httptest.NewRecorder()
@@ -669,8 +638,8 @@ func TestJSONUsesConfiguredEncoder(t *testing.T) {
 
 func TestXMLForcesXML(t *testing.T) {
 	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
-		return render.XML(xmlUser{Name: "bob"})
+	r.Get("/user", func(c *Ctx, _ struct{}) formattedOut {
+		return F[xmlUser]{Media: MIMEXML, Value: xmlUser{Name: "bob"}}
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
@@ -690,8 +659,8 @@ func TestXMLUsesConfiguredEncoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{XML: Codec{Encode: func(any) ([]byte, error) {
 		return []byte("<custom/>"), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) render.Formatted {
-		return render.XML(xmlUser{Name: "bob"})
+	r.Get("/user", func(c *Ctx, _ struct{}) formattedOut {
+		return F[xmlUser]{Media: MIMEXML, Value: xmlUser{Name: "bob"}}
 	})
 
 	rec := httptest.NewRecorder()
@@ -892,5 +861,93 @@ func TestCodecsEntriesCoversEveryMedia(t *testing.T) {
 	}
 	if fields != len(mediaOffers) {
 		t.Fatalf("Codecs has %d Codec fields, mediaOffers lists %d", fields, len(mediaOffers))
+	}
+}
+
+// 没有东西可写时不写 body：nil 接口与 nil 载体（*Result、*F 等）同一语义。
+func TestSendNothingWritesNoBody(t *testing.T) {
+	tests := []struct {
+		name string
+		set  func(r *App)
+		path string
+	}{
+		{"nil interface", func(r *App) {
+			r.Handle(http.MethodGet, "/empty", func(c *Ctx, _ struct{}) error {
+				return c.Send(nil)
+			})
+		}, "/empty"},
+		{"nil carrier pointer", func(r *App) {
+			r.Handle(http.MethodGet, "/page", func(*Ctx, struct{}) *F[int] {
+				return nil
+			})
+		}, "/page"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := New()
+			tt.set(r)
+
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("Code = %d，want 200", rec.Code)
+			}
+			if rec.Body.Len() != 0 {
+				t.Fatalf("body = %q，want 空", rec.Body.String())
+			}
+		})
+	}
+}
+
+// 包外类型即使有同名方法也不算载体：封闭靠未导出的 sealed()，两者都按普通值编码。
+type foreignSplit struct{ A int }
+
+func (foreignSplit) Split() (any, error) { return "carrier", nil }
+
+type foreignFormat struct{ A int }
+
+func (foreignFormat) Format() (string, any) {
+	return MIMEJSON, map[string]string{"carrier": "yes"}
+}
+
+func TestForeignCarrierMethodsAreIgnored(t *testing.T) {
+	r := New()
+	r.Handle(http.MethodGet, "/split", func(*Ctx, struct{}) foreignSplit { return foreignSplit{A: 1} })
+	r.Handle(http.MethodGet, "/format", func(*Ctx, struct{}) foreignFormat { return foreignFormat{A: 1} })
+
+	for path, want := range map[string]string{
+		"/split":  `{"A":1}`,
+		"/format": `{"A":1}`,
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d，want 200", path, rec.Code)
+		}
+		if got := strings.TrimSpace(rec.Body.String()); got != want {
+			t.Fatalf("%s: body = %q，want %q", path, got, want)
+		}
+	}
+}
+
+// Split 返回 nil 数据时同样不写 body：这是 Send 里 out == nil 的分支，不是编码 null。
+func TestResultNilDataWritesNoBody(t *testing.T) {
+	r := New()
+	r.Handle(http.MethodGet, "/nil-data", func(*Ctx, struct{}) Result[any] {
+		res := &Result[any]{}
+		return *res.With(nil, nil)
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nil-data", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Code = %d，want 200", rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("body = %q，want 空", rec.Body.String())
 	}
 }

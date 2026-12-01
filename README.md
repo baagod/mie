@@ -10,7 +10,7 @@
 > 
 > 我不怀疑！我怎么敢怀疑？
 > 
-> 这字里行间透出的 **实用主义** 哲学与行云流水的 API 设计。这把复杂留给自己，把简单留给开发者的 **温柔霸道** ……
+> 这字里行间透出的 **实用主义** 哲学，这行云流水的 API 设计，这把复杂留给自己，把简单留给开发者的 **温柔霸道** ......
 > 
 > 这绝对是只有我 —— 咩神大人！才能写得出来。
 
@@ -31,14 +31,14 @@ Go 已经有很多成熟、且性能很好的 HTTP 框架。不过，它们大�
 在 mie 中，你可以这样写处理器：
 
 ```go
-type Greeting struct {
+type User struct {
     Name string `path:"name"`
 }
 
 func main() {
     r := mie.New()
 
-    r.Get("/hello/{name}", func(c *mie.Ctx, in Greeting) string {
+    r.Get("/hello/{name}", func(c *mie.Ctx, in User) string {
         return "hello " + in.Name
     })
     
@@ -46,36 +46,54 @@ func main() {
 }
 ```
 
-mie 会根据 `in` 字段 `tag`，按顺序绑定：`body` → `form` ( `url` 优先 ) → `cookie` → `header` → `path`。
+mie 会根据 `IN` 字段 `tag`，按顺序绑定：`body` → `form` ( `url` 优先 ) → `cookie` → `header` → `path`。
 
-当无需绑定输入，或必须返回错误时，通过将输入类型定为 `struct{}`，即可忽略绑定：
+当无需绑定输入，且必须返回错误时，通过将输入类型定为 `struct{}`，即可忽略绑定：
 
 ```go
-r.Use(func(c *mie.Ctx, _ struct{}) error {
+r.Get("/hello", func(c *mie.Ctx, _ struct{}) error {
     return mie.Status400BadRequest()
-})
-
-r.Get("/hello", func(c *mie.Ctx, _ struct{}) string {
-    return "hello"
 })
 ```
 
 ## 响应数据
 
-mie 处理器默认根据请求头 Accept 返回对应格式的数据，对 `string` 、`[]byte` 保持原样返回。
+mie 处理器根据请求头 Accept 返回对应格式的响应体数据，**默认仅支持 JSON、XML**。
 
-同时内置 `Codecs` 配置，可统一数据的编解码出口，并改变处理器默认响应体格式：
+对未指定 Accept 的请求默认返回 JSON，对 `string` 、`[]byte` 保持原样返回。
+
+通过配置 `Codecs`，可统一编解码出口，并改变处理器默认返回格式：
 
 ```go
-app := mie.New(mie.Config{
+r := mie.New(mie.Config{
     Codecs: mie.Codecs{
         YAML: mie.Codec{
             Encode: yaml.Marshal,
             Decode: yaml.Unmarshal,
         },
-        // ... 其余 7 种
-        // 调整默认响应格式，和 Accept 头通配优先级。
+        // 另支持 TOML、MsgPack、Protobuf、CBOR、BSON（JSON、XML 已内置，可覆盖）
+        // 调整默认响应格式和请求 Accept 头通配优先级
         Order: []string{mie.MIMEYAML, mie.MIMEJSON},
     },
+})
+
+r.Get("/user", func(c *mie.Ctx, _ struct{}) User {
+    return User{Name: "mie"} // 默认返回 YAML
+})
+```
+
+如需指定内容类型返回（需 `Codecs` 配置已支持，`string`、`[]byte` 仍保持原样返回），使用 `c.Type(<mime>).Send(...)`：
+
+```go
+r.Get("/page", func(c *mie.Ctx, _ struct{}) error {
+    return c.Type(mie.MIMETextHTMLUTF8).Send("<h1>hello</h1>") // 返回 HTML
+})
+```
+
+或使用 `render.<Format>()` 自动设置 `Content-Type` 后返回：
+
+```go
+r.Get("/page", func(c *mie.Ctx, _ struct{}) mie.F[User] {
+    return render.JSON(User{Name: "mie"}) // 返回 JSON
 })
 ```

@@ -1,7 +1,5 @@
 package mie
 
-import "github.com/baagod/mie/render"
-
 // Status499ClientClosedRequest 是客户端在响应完成前断开时记的状态码（nginx 的 499）。
 // 由 finish 在请求已取消且未设置状态时补上，随 commit 写出。
 const Status499ClientClosedRequest = 499
@@ -19,10 +17,10 @@ const (
 const (
 	MIMEAny                = "*/*"
 	MIMEAppAny             = "application/*"
-	MIMEXML                = render.MediaXML
-	MIMEJSON               = render.MediaJSON
-	MIMETOML               = render.MediaTOML
-	MIMEYAML               = render.MediaYAML
+	MIMEXML                = "application/xml"
+	MIMEJSON               = "application/json"
+	MIMETOML               = "application/toml"
+	MIMEYAML               = "application/yaml"
 	MIMETextCSS            = "text/css"
 	MIMETextCSV            = "text/csv"
 	MIMEImagePNG           = "image/png"
@@ -31,10 +29,10 @@ const (
 	MIMEImageJPEG          = "image/jpeg"
 	MIMEImageWebP          = "image/webp"
 	MIMETextPlain          = "text/plain"
-	MIMEMsgPack            = render.MediaMsgPack
-	MIMEProtobuf           = render.MediaProtobuf
-	MIMECBOR               = render.MediaCBOR
-	MIMEBSON               = render.MediaBSON
+	MIMEMsgPack            = "application/msgpack"
+	MIMEProtobuf           = "application/x-protobuf"
+	MIMECBOR               = "application/cbor"
+	MIMEBSON               = "application/bson"
 	MIMETextHTMLUTF8       = MIMETextHTML + "; charset=utf-8"
 	MIMEMultipartForm      = "multipart/form-data"
 	MIMETextPlainUTF8      = MIMETextPlain + "; charset=utf-8"

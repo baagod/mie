@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/baagod/mie/render"
 	"io"
 	"math/rand/v2"
 	"mime"
@@ -245,20 +244,21 @@ func (c *Ctx) StatusCode() int {
 	return c.W.StatusCode()
 }
 
-// Send 输出 v：nil 只提交状态码、不写 body，`*Result` 零值同样不写；类型化 nil 指针交给编码器（JSON 下是 null）。
-// 格式按 Formatted、已设 Content-Type、Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
-func (c *Ctx) Send(v any) (err error) {
-	if v == nil {
+// Send 输出 v：nil 只提交状态码、不写 body；类型化 nil 数据指针交给编码器（JSON 下是 null）。
+// nil 载体（*Result、*F）同样不写 body：指针载体的 isNil 断言在 Split/Format 之前拦下。
+// 格式按显式格式、已设 Content-Type、Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
+func (c *Ctx) Send(out any) (err error) {
+	if out == nil {
 		return
 	}
 
 	// Result 在状态码判定之前拆包：错误先交回链，数据才轮到状态码决定要不要写。
-	if r, ok := v.(interface{ Split() (any, error) }); ok {
-		// Split 是值接收者，nil 指针直接调用会 panic，先认出零值。
+	// 载体由未导出的 sealed() 封口，包外类型满足不了；isNil 只负责 nil 指针提前返回。
+	if r, ok := out.(splitter); ok {
 		if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
 			return
 		}
-		if v, err = r.Split(); err != nil || v == nil {
+		if out, err = r.Split(); err != nil || out == nil {
 			return
 		}
 	}
@@ -270,8 +270,11 @@ func (c *Ctx) Send(v any) (err error) {
 		return
 	}
 
-	if r, ok := v.(render.Formatted); ok {
-		media, value := r.Format()
+	if r, ok := out.(formatter); ok {
+		if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
+			return
+		}
+		media, value := r.format()
 		return c.sendFormat(value, media, false) // 显式格式覆盖 Accept，不设 Vary。
 	}
 
@@ -284,12 +287,13 @@ func (c *Ctx) Send(v any) (err error) {
 		} else {
 			wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
 		}
-		if media = negotiate(canonHeader(c.R.Header, HeaderAccept), mediaOf(v), c.app.config.Codecs.parsed); media == "" {
+		accept := canonHeader(c.R.Header, HeaderAccept)
+		if media = negotiate(accept, mediaOf(out), c.app.config.Codecs.parsed); media == "" {
 			return Status406NotAcceptable() // 唯一表示「没有可满足类型」的信号
 		}
 	}
 
-	return c.sendFormat(v, media, true)
+	return c.sendFormat(out, media, true)
 }
 
 // Bind 绑定 IN：body 按 Content-Type 解码（权重最低），再被位置来源覆盖。
