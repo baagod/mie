@@ -956,3 +956,38 @@ func TestResultNilDataWritesNoBody(t *testing.T) {
 		t.Fatalf("body = %q，want 空", rec.Body.String())
 	}
 }
+
+// nil 接收者的构造方法都自愈：返回新指针，媒体与错误按传入值落位。
+func TestResultNilReceiversSelfHeal(t *testing.T) {
+	var res *Result[xmlUser]
+
+	tests := []struct {
+		name   string
+		got    *Result[xmlUser]
+		data   xmlUser
+		media  string
+		hasErr bool
+	}{
+		{"with", res.With(xmlUser{Name: "a"}, nil), xmlUser{Name: "a"}, "", false},
+		{"data", res.Data(xmlUser{Name: "b"}), xmlUser{Name: "b"}, "", false},
+		{"data-media", res.Data(xmlUser{Name: "c"}, MIMEJSON), xmlUser{Name: "c"}, MIMEJSON, false},
+		{"as", res.As(MIMEXML), xmlUser{}, MIMEXML, false},
+		{"error", res.Error(errors.New("boom")), xmlUser{}, "", true},
+	}
+
+	for _, tt := range tests {
+		if tt.got == nil {
+			t.Fatalf("%s：nil 接收者应返回新指针", tt.name)
+		}
+		if got := tt.got.Media(); got != tt.media {
+			t.Errorf("%s：media = %q，want %q", tt.name, got, tt.media)
+		}
+		data, err := tt.got.Split()
+		if data != tt.data {
+			t.Errorf("%s：data = %#v，want %#v", tt.name, data, tt.data)
+		}
+		if (err != nil) != tt.hasErr {
+			t.Errorf("%s：err = %v，want hasErr = %v", tt.name, err, tt.hasErr)
+		}
+	}
+}

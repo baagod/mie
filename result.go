@@ -1,5 +1,7 @@
 package mie
 
+import "github.com/baagod/mie/internal/xslices"
+
 type splitter interface {
 	Split() (any, error)
 	Media() string
@@ -22,12 +24,14 @@ func (r *Result[T]) With(data T, err error) *Result[T] {
 	return r
 }
 
-// Data 只设置数据，已有错误保持不变。
-func (r *Result[T]) Data(data T) *Result[T] {
+// Data 设置数据，已有错误保持不变；传入 media 时同时声明显式媒体（只取第一个）。
+func (r *Result[T]) Data(data T, media ...string) *Result[T] {
 	if r == nil {
-		return &Result[T]{data: data}
+		return &Result[T]{data: data, media: xslices.First(media)}
 	}
-	r.data = data
+	if r.data = data; len(media) > 0 {
+		r.media = media[0]
+	}
 	return r
 }
 

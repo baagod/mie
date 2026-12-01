@@ -84,13 +84,14 @@ type Result[T any] struct{ data T; media string; err error }
 func (r Result[T]) Split() (any, error)                 // 值接收者，满足 Send 里的 Split 断言
 func (r Result[T]) Media() string                       // 显式媒体；空串表示按 Content-Type/Accept 协商
 func (r *Result[T]) With(data T, err error) *Result[T]  // nil 自愈：返回新指针
-func (r *Result[T]) Data(data T) *Result[T]
+func (r *Result[T]) Data(data T, media ...string) *Result[T]  // media 可省略；传入时同时声明
 func (r *Result[T]) As(media string) *Result[T]         // 声明显式媒体，忽略 Accept
 func (r *Result[T]) Error(err error) *Result[T]
 func (r *Result[T]) Err() error
 ```
 
 - `With` 的两个参数正好接 `(v, err)`：`return res.With(db.Find(c, in.ID))`。
+- `Data` 的第二参是构造时的捷径：`new(Result[T]).Data(v, MIMEJSON)`；`As` 留给 `With` 之后的链式声明——`With` 的参数位被多返回值展开占满，带不了 media。
 - 构造方法全指针且 nil 自愈：`var res *Result[T]` 上 `res.With(...)` 直接拿到新指针，不必先初始化。
 - `Split` 必须值接收者：这样 `Result[T]` 值与 `*Result[T]` 都满足 `Send` 里的 `Split() (any, error)` 断言。`isNil` 挂指针接收者，只用来在 nil 指针上提前返回；值载体没有这个方法，本来也不可能为 nil。换成指针接收者后值不再满足，`Send` 会把它当普通结构体编码（JSON v2 直接报 “no exported fields” 500）。
 - `*Result[T]` 零值（nil）不写 body，与 nil 接口同一语义：值接收者方法在 nil 上会 panic，`Send` 在拆包前先认出，不再交给 `handlePanic`。
