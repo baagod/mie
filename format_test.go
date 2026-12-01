@@ -84,7 +84,7 @@ func TestSendJSONMarshalError(t *testing.T) {
 	}
 }
 
-// formattedOut 是显式格式的形状，仅用于 OUT 声明；只有 mie 的载体（F，带 sealed 标记）能进入这条分支。
+// formattedOut 是显式格式的形状，仅用于 OUT 声明；只有 mie.F（或匿名内嵌它的类型）能进入这条分支。
 type formattedOut = interface{ format() (string, any) }
 
 type xmlUser struct{ Name string }
@@ -901,7 +901,7 @@ func TestSendNothingWritesNoBody(t *testing.T) {
 	}
 }
 
-// 包外类型即使有同名方法也不算载体：封闭靠未导出的 sealed()，两者都按普通值编码。
+// 包外类型即使有同名方法也不算载体：Split 靠未导出的 sealed() 封口，format 本身就是未导出方法，两者都按普通值编码。
 type foreignSplit struct{ A int }
 
 func (foreignSplit) Split() (any, error) { return "carrier", nil }

@@ -13,7 +13,7 @@
 
 - `ctx.go` `sendFormat(v, media, raw)`：先找 `Codecs.encoder(media)`；没有编码器时 `raw=true` 才允许 string/`[]byte` 原样写，否则 `errors.New("mie: no encoder for " + media)`。
 - `Send` 命中显式格式时调用 `c.sendFormat(value, media, false)`：**false 就是「必须有编码器」**，这是 HTML 现在 500 的直接原因。
-- `mie.F[T]` 只有 `Media`、`Value`；`Send` 用未导出的 `formatter`（`format()` + `sealed()`）认它（`render` 的构造器返回这个类型），nil 指针再用可选 `isNil()` 断言拦下。
+- `mie.F[T]` 只有 `Media`、`Value`；`Send` 按未导出方法 `format()` 认它（`render` 的构造器返回这个类型；`sealed()` 只给 `splitter` 用），nil 指针再用可选 `isNil()` 断言拦下。
 - `Codecs` 是固定 8 个字段（JSON/XML/TOML/YAML/MsgPack/Protobuf/CBOR/BSON），HTML/Markdown 不在表里。
 - `mie.MIMETextHTML`、`MIMETextHTMLUTF8` 已存在（`const.go`），`text/markdown` 常量还没有。
 
@@ -21,7 +21,7 @@
 
 ### A. 给 `F` 加未导出 `raw` 标志
 
-`format()` 改成 `(media string, value any, raw bool)`（载体仍需同时实现 `sealed()` 封口），`sendFormat` 透传该标志；`HTML/Markdown/Text` 构造器置 `raw=true`。
+`format()` 改成 `(media string, value any, raw bool)`（方法本身未导出，仍是闭集），`sendFormat` 透传该标志；`HTML/Markdown/Text` 构造器置 `raw=true`。
 
 - 约 +15 行；一个载体、一处分支。
 - 代价：`format()` 返回值变 3 个，测试里的载体与 8 处 OUT 声明要机械修改。

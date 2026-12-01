@@ -253,7 +253,8 @@ func (c *Ctx) Send(out any) (err error) {
 	}
 
 	// Result 在状态码判定之前拆包：错误先交回链，数据才轮到状态码决定要不要写。
-	// 载体由未导出的 sealed() 封口，包外类型满足不了；isNil 只负责 nil 指针提前返回。
+	// splitter 用未导出 sealed() 封口：Split 是导出方法，不封则包外类型撞名也算载体。
+	// isNil 只负责 nil 指针提前返回。
 	if r, ok := out.(splitter); ok {
 		if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
 			return
@@ -270,7 +271,7 @@ func (c *Ctx) Send(out any) (err error) {
 		return
 	}
 
-	if r, ok := out.(formatter); ok {
+	if r, ok := out.(interface{ format() (string, any) }); ok {
 		if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
 			return
 		}
