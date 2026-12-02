@@ -13,7 +13,7 @@ const (
 	HeaderXContentTypeOptions = "X-Content-Type-Options"
 )
 
-// MIME 与选项值；text 族带 UTF8 的常量用于响应头，不带的是类型本身。
+// MIME 与选项值；MIMEHTML、MIMEText 直接就是响应头值（含 charset=utf-8），其余是媒体类型本身。
 const (
 	MIMEAny                = "*/*"
 	MIMEAppAny             = "application/*"
@@ -25,19 +25,17 @@ const (
 	MIMEBSON               = "application/bson"
 	MIMEMsgPack            = "application/msgpack"
 	MIMEProtobuf           = "application/x-protobuf"
-	MIMETextCSS            = "text/css"
-	MIMETextCSV            = "text/csv"
-	MIMEImagePNG           = "image/png"
-	MIMEImageSVG           = "image/svg+xml"
-	MIMEImageJPEG          = "image/jpeg"
-	MIMEImageWebP          = "image/webp"
-	MIMETextHTML           = "text/html"
-	MIMETextPlain          = "text/plain"
-	MIMETextHTMLUTF8       = MIMETextHTML + "; charset=utf-8"
-	MIMETextPlainUTF8      = MIMETextPlain + "; charset=utf-8"
-	MIMETextJavaScript     = "text/javascript"
-	MIMETextEventStream    = "text/event-stream"
+	MIMECSS                = "text/css"
+	MIMECSV                = "text/csv"
+	MIMEHTML               = "text/html; charset=utf-8"
+	MIMEText               = "text/plain; charset=utf-8"
 	MIMEMarkdown           = "text/markdown; charset=utf-8"
+	MIMEJavaScript         = "text/javascript"
+	MIMEEventStream        = "text/event-stream"
+	MIMEPNG                = "image/png"
+	MIMESVG                = "image/svg+xml"
+	MIMEJPEG               = "image/jpeg"
+	MIMEWebP               = "image/webp"
 	MIMEMultipartForm      = "multipart/form-data"
 	MIMEFormUrlencoded     = "application/x-www-form-urlencoded"
 	MIMEOctetStream        = "application/octet-stream"

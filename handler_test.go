@@ -69,7 +69,7 @@ func TestOUTRules(t *testing.T) {
 		{"/zero", http.StatusOK, "0", MIMEJSON},
 		{"/nil", http.StatusOK, "null", MIMEJSON},
 		{"/none", http.StatusOK, "{}", MIMEJSON},
-		{"/bad", http.StatusInternalServerError, "", MIMETextPlainUTF8},
+		{"/bad", http.StatusInternalServerError, "", MIMEText},
 	}
 
 	for _, tc := range cases {

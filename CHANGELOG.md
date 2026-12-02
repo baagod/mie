@@ -2,6 +2,18 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.8.0] - 2026-12-02
+
+**破坏性变更：MIME 常量统一改名。** `MIMETextHTML`、`MIMETextPlain`、`MIMETextCSS`、`MIMETextCSV`、`MIMETextJavaScript`、`MIMETextEventStream`、`MIMEImagePNG`、`MIMEImageSVG`、`MIMEImageJPEG`、`MIMEImageWebP` 分别改名为 `MIMEHTML`、`MIMEText`、`MIMECSS`、`MIMECSV`、`MIMEJavaScript`、`MIMEEventStream`、`MIMEPNG`、`MIMESVG`、`MIMEJPEG`、`MIMEWebP`；`MIMETextHTMLUTF8`、`MIMETextPlainUTF8` 删除。迁移：名字里的 `Text`/`Image` 段去掉，只留 MIME 主类型；要带 UTF-8 的文本直接用 `MIMEHTML`、`MIMEText`——它们的值已含 `; charset=utf-8`，不要再自己拼（否则会变成 `text/plain; charset=utf-8; charset=utf-8`）。
+
+### Changed
+
+- **`MIMEHTML`、`MIMEText` 的值就是完整的头值。** `c.Type(mie.MIMEHTML)` 直接写出带 `charset=utf-8` 的 `Content-Type`；`c.Type("text/html")` 这类裸字面量仍原样写出，框架不补参数。
+
+### Removed
+
+- `MIMETextHTMLUTF8`、`MIMETextPlainUTF8`，值与 `MIMEHTML`、`MIMEText` 相同。
+
 ## [0.7.0] - 2026-12-02
 
 **破坏性变更：显式格式只剩 `Result` 一条载体。** `render.Formatted`、`render.Media*`（`MediaJSON` 等 8 个常量）、`mie.F` 与 `F.Format()` 移除；`render.JSON`、`render.XML` 等构造器改为返回 `*mie.Result[T]`，媒体用 `.As(media)` 声明。迁移：处理器 `OUT` 写成 `*mie.Result[T]`（直接 `return render.JSON(v)` 即可，或用 `With`/`Data` 链式构造）；`render.MediaJSON` 等常量改用 `mie.MIMEJSON`；自定义 `Format()` 类型不再被 `Send` 识别，会按普通数据编码，要声明媒体就用 `Result.As`。

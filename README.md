@@ -86,7 +86,7 @@ r.Get("/user", func(c *mie.Ctx, _ struct{}) User {
 
 ```go
 r.Get("/page", func(c *mie.Ctx, _ struct{}) error {
-    return c.Type(mie.MIMETextHTMLUTF8).Send("<h1>hello</h1>") // 返回 HTML
+    return c.Type(mie.MIMEHTML).Send("<h1>hello</h1>") // 返回 HTML
 })
 ```
 

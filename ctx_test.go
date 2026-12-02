@@ -554,10 +554,17 @@ func TestCtxContextForwarding(t *testing.T) {
 	}
 }
 
+// 这两个是公开的响应头值，用户会拿它比较；字面值写错时要能被测试发现。
+func TestTextConstantsAreHeaderValues(t *testing.T) {
+	if MIMEHTML != "text/html; charset=utf-8" || MIMEText != "text/plain; charset=utf-8" {
+		t.Fatalf("MIMEHTML/MIMEText = %q/%q", MIMEHTML, MIMEText)
+	}
+}
+
 func TestMediaHeaderMapsBuiltinMedia(t *testing.T) {
 	builtin := []string{
 		MIMEJSON, MIMEXML, MIMETOML, MIMEYAML, MIMEMsgPack, MIMEProtobuf,
-		MIMECBOR, MIMEBSON, MIMETextPlainUTF8, MIMETextHTMLUTF8, MIMETextPlain,
+		MIMECBOR, MIMEBSON, MIMEText, MIMEHTML,
 	}
 	for _, media := range builtin {
 		got := mediaHeader(media)

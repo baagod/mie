@@ -76,8 +76,8 @@ func TestSendJSONMarshalError(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
 	}
-	if got := rec.Header().Get(HeaderContentType); got != MIMETextPlainUTF8 {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMETextPlainUTF8)
+	if got := rec.Header().Get(HeaderContentType); got != MIMEText {
+		t.Fatalf("Content-Type = %q, want %q", got, MIMEText)
 	}
 	if got := rec.Header().Get(HeaderXContentTypeOptions); got != MIMEContentTypeNosniff {
 		t.Fatalf("X-Content-Type-Options = %q, want %q", got, MIMEContentTypeNosniff)
@@ -132,8 +132,8 @@ func TestSendStringWritesText(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
-	if got := rec.Header().Get(HeaderContentType); got != MIMETextPlainUTF8 {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMETextPlainUTF8)
+	if got := rec.Header().Get(HeaderContentType); got != MIMEText {
+		t.Fatalf("Content-Type = %q, want %q", got, MIMEText)
 	}
 	if got := rec.Body.String(); got != "ok" {
 		t.Fatalf("body = %q, want %q", got, "ok")
@@ -179,9 +179,9 @@ func TestSendNegotiatesStructByAccept(t *testing.T) {
 		{"xml", MIMEXML, http.StatusOK, MIMEXML},
 		{"mixed", "text/html, */*", http.StatusOK, MIMEJSON},
 		{"application wildcard", "application/*", http.StatusOK, MIMEJSON},
-		{"text wildcard", "text/*", http.StatusNotAcceptable, MIMETextPlainUTF8},
-		{"html only", "text/html", http.StatusNotAcceptable, MIMETextPlainUTF8},
-		{"other type", "text/csv", http.StatusNotAcceptable, MIMETextPlainUTF8},
+		{"text wildcard", "text/*", http.StatusNotAcceptable, MIMEText},
+		{"html only", "text/html", http.StatusNotAcceptable, MIMEText},
+		{"other type", "text/csv", http.StatusNotAcceptable, MIMEText},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,8 +264,8 @@ func TestSendStructuredSuffixAccept(t *testing.T) {
 		{"application/vnd.api+json", http.StatusOK, MIMEJSON},
 		{"application/problem+json", http.StatusOK, MIMEJSON},
 		{"application/atom+xml", http.StatusOK, MIMEXML},
-		{"image/svg+xml", http.StatusNotAcceptable, MIMETextPlainUTF8},
-		{"application/x-ndjson", http.StatusNotAcceptable, MIMETextPlainUTF8},
+		{"image/svg+xml", http.StatusNotAcceptable, MIMEText},
+		{"application/x-ndjson", http.StatusNotAcceptable, MIMEText},
 	}
 
 	for _, tc := range cases {
@@ -307,14 +307,14 @@ func TestSendBytesFeedAccept(t *testing.T) {
 		{"json string", "/s", MIMEJSON, http.StatusOK, MIMEJSON, `"ok"`},
 		{"png exact", "/png", "image/png", http.StatusOK, "image/png", string(png)},
 		{"png wildcard", "/png", "image/*", http.StatusOK, "image/png", string(png)},
-		{"png mismatched", "/png", "image/webp", http.StatusNotAcceptable, MIMETextPlainUTF8, ""},
+		{"png mismatched", "/png", "image/webp", http.StatusNotAcceptable, MIMEText, ""},
 		{"pdf exact", "/pdf", "application/pdf", http.StatusOK, "application/pdf", string(pdf)},
 		{"pdf wildcard app", "/pdf", "application/*", http.StatusOK, "application/pdf", string(pdf)},
-		{"pdf mismatched", "/pdf", "image/*", http.StatusNotAcceptable, MIMETextPlainUTF8, ""},
-		{"text exact", "/b", "text/plain", http.StatusOK, MIMETextPlainUTF8, "hello"},
-		{"text uppercase", "/b", "TEXT/PLAIN", http.StatusOK, MIMETextPlainUTF8, "hello"},
-		{"text wildcard", "/b", "text/*", http.StatusOK, MIMETextPlainUTF8, "hello"},
-		{"string named csv", "/s", "text/csv", http.StatusNotAcceptable, MIMETextPlainUTF8, ""},
+		{"pdf mismatched", "/pdf", "image/*", http.StatusNotAcceptable, MIMEText, ""},
+		{"text exact", "/b", "text/plain", http.StatusOK, MIMEText, "hello"},
+		{"text uppercase", "/b", "TEXT/PLAIN", http.StatusOK, MIMEText, "hello"},
+		{"text wildcard", "/b", "text/*", http.StatusOK, MIMEText, "hello"},
+		{"string named csv", "/s", "text/csv", http.StatusNotAcceptable, MIMEText, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -584,8 +584,8 @@ func TestSendRespectsPresetContentType(t *testing.T) {
 	}{
 		{
 			name:   "plain string",
-			send:   func(c *Ctx) error { c.Type(MIMETextPlainUTF8); return c.Send("ok") },
-			wantCT: MIMETextPlainUTF8,
+			send:   func(c *Ctx) error { c.Type(MIMEText); return c.Send("ok") },
+			wantCT: MIMEText,
 			body:   "ok",
 		},
 		{
@@ -615,8 +615,8 @@ func TestSendRespectsPresetContentType(t *testing.T) {
 		{
 			name:   "preset wins over accept",
 			accept: MIMEJSON,
-			send:   func(c *Ctx) error { c.Type(MIMETextHTMLUTF8); return c.Send("<b>x</b>") },
-			wantCT: MIMETextHTMLUTF8,
+			send:   func(c *Ctx) error { c.Type(MIMEHTML); return c.Send("<b>x</b>") },
+			wantCT: MIMEHTML,
 			body:   "<b>x</b>",
 		},
 	}
@@ -661,9 +661,9 @@ func TestSendPresetContentTypeWithoutEncoderFails(t *testing.T) {
 	}{
 		{
 			name:  "unregistered media, struct",
-			media: MIMETextHTMLUTF8,
+			media: MIMEHTML,
 			send: func(c *Ctx) error {
-				c.Type(MIMETextHTMLUTF8)
+				c.Type(MIMEHTML)
 				return c.Send(struct{ A int }{1})
 			},
 		},

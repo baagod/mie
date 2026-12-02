@@ -45,8 +45,8 @@ func TestRawConstructors(t *testing.T) {
 		media string
 		value string
 	}{
-		"html":     {HTML("<h1>hi</h1>"), mie.MIMETextHTMLUTF8, "<h1>hi</h1>"},
-		"text":     {Text("hi"), mie.MIMETextPlainUTF8, "hi"},
+		"html":     {HTML("<h1>hi</h1>"), mie.MIMEHTML, "<h1>hi</h1>"},
+		"text":     {Text("hi"), mie.MIMEText, "hi"},
 		"markdown": {Markdown("# hi"), mie.MIMEMarkdown, "# hi"},
 		"raw":      {Raw("text/csv", "a,b"), "text/csv", "a,b"},
 	} {

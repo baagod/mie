@@ -438,7 +438,7 @@ func (c *Ctx) writeError(err error) {
 
 	if !c.W.written {
 		wh := c.W.Header()
-		wh[HeaderContentType] = mediaPlainUTF8
+		wh[HeaderContentType] = mediaText
 		wh[HeaderXContentTypeOptions] = mediaNosniff
 		c.W.WriteHeader(status)
 	} else {

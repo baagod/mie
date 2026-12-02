@@ -465,8 +465,8 @@ func TestDefaultErrorHandlerWritesResponse(t *testing.T) {
 	if got := rec.Body.String(); got != "short and stout" {
 		t.Fatalf("body = %q, want %q", got, "short and stout")
 	}
-	if got := rec.Header().Get(HeaderContentType); got != MIMETextPlainUTF8 {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMETextPlainUTF8)
+	if got := rec.Header().Get(HeaderContentType); got != MIMEText {
+		t.Fatalf("Content-Type = %q, want %q", got, MIMEText)
 	}
 	if got := rec.Header().Get(HeaderXContentTypeOptions); got != MIMEContentTypeNosniff {
 		t.Fatalf("X-Content-Type-Options = %q, want %q", got, MIMEContentTypeNosniff)
@@ -650,7 +650,7 @@ func TestCanceledErrorSkipsErrorHandler(t *testing.T) {
 func TestWriteErrorOverridesContentType(t *testing.T) {
 	r := New()
 	r.Get("/html", func(c *Ctx, _ struct{}) error {
-		c.Header(HeaderContentType, MIMETextHTMLUTF8)
+		c.Header(HeaderContentType, MIMEHTML)
 		return NewError(http.StatusBadRequest, "<script>alert(1)</script>")
 	})
 
@@ -660,8 +660,8 @@ func TestWriteErrorOverridesContentType(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
 	}
-	if got := rec.Header().Get(HeaderContentType); got != MIMETextPlainUTF8 {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMETextPlainUTF8)
+	if got := rec.Header().Get(HeaderContentType); got != MIMEText {
+		t.Fatalf("Content-Type = %q, want %q", got, MIMEText)
 	}
 	if got := rec.Header().Get(HeaderXContentTypeOptions); got != MIMEContentTypeNosniff {
 		t.Fatalf("X-Content-Type-Options = %q, want %q", got, MIMEContentTypeNosniff)

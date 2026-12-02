@@ -67,7 +67,7 @@ func covers(base, media string) bool {
 func mediaOf(v any) string {
 	switch v := v.(type) {
 	case string:
-		return MIMETextPlainUTF8
+		return MIMEText
 	case []byte:
 		// 头在写 body 前已提交（write.go 的 commit），net/http 不会自动嗅探，必须自己来。
 		return http.DetectContentType(v)

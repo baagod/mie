@@ -13,11 +13,11 @@ func CBOR[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v, mie
 func BSON[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v, mie.MIMEBSON) }
 
 func HTML[T ~string | ~[]byte](v T) *mie.Result[T] {
-	return new(mie.Result[T]).Data(v, mie.MIMETextHTMLUTF8)
+	return new(mie.Result[T]).Data(v, mie.MIMEHTML)
 }
 
 func Text[T ~string | ~[]byte](v T) *mie.Result[T] {
-	return new(mie.Result[T]).Data(v, mie.MIMETextPlainUTF8)
+	return new(mie.Result[T]).Data(v, mie.MIMEText)
 }
 
 func Markdown[T ~string | ~[]byte](v T) *mie.Result[T] {

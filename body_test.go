@@ -462,7 +462,7 @@ func TestBindBodyUnregisteredContentTypeIsUnsupported(t *testing.T) {
 	r.Post("/p", func(c *Ctx, v in) string { return v.Name })
 
 	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("alice"))
-	req.Header.Set(HeaderContentType, MIMETextPlainUTF8)
+	req.Header.Set(HeaderContentType, MIMEText)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 

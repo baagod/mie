@@ -13,18 +13,17 @@ var varyAccept = []string{HeaderAccept}
 // 切片全进程共享：写响应头只能整体替换（Set 或 h[键] = 新切片）；
 // 就地改元素、或 append(h[键][:0], …)，改的就是这里，会污染之后所有响应。
 var (
-	mediaJSON      = []string{MIMEJSON}
-	mediaPlainUTF8 = []string{MIMETextPlainUTF8}
-	mediaXML       = []string{MIMEXML}
-	mediaTOML      = []string{MIMETOML}
-	mediaYAML      = []string{MIMEYAML}
-	mediaMsgPack   = []string{MIMEMsgPack}
-	mediaProtobuf  = []string{MIMEProtobuf}
-	mediaCBOR      = []string{MIMECBOR}
-	mediaBSON      = []string{MIMEBSON}
-	mediaHTMLUTF8  = []string{MIMETextHTMLUTF8}
-	mediaPlain     = []string{MIMETextPlain}
-	mediaNosniff   = []string{MIMEContentTypeNosniff}
+	mediaJSON     = []string{MIMEJSON}
+	mediaText     = []string{MIMEText}
+	mediaXML      = []string{MIMEXML}
+	mediaTOML     = []string{MIMETOML}
+	mediaYAML     = []string{MIMEYAML}
+	mediaMsgPack  = []string{MIMEMsgPack}
+	mediaProtobuf = []string{MIMEProtobuf}
+	mediaCBOR     = []string{MIMECBOR}
+	mediaBSON     = []string{MIMEBSON}
+	mediaHTML     = []string{MIMEHTML}
+	mediaNosniff  = []string{MIMEContentTypeNosniff}
 )
 
 // canonHeader 读取已规范形式的键，跳过 Header.Get 的键规范化；key 必须是框架里的常量。
@@ -41,8 +40,8 @@ func mediaHeader(media string) []string {
 	switch media {
 	case MIMEJSON:
 		return mediaJSON
-	case MIMETextPlainUTF8:
-		return mediaPlainUTF8
+	case MIMEText:
+		return mediaText
 	case MIMEXML:
 		return mediaXML
 	case MIMETOML:
@@ -57,10 +56,8 @@ func mediaHeader(media string) []string {
 		return mediaCBOR
 	case MIMEBSON:
 		return mediaBSON
-	case MIMETextHTMLUTF8:
-		return mediaHTMLUTF8
-	case MIMETextPlain:
-		return mediaPlain
+	case MIMEHTML:
+		return mediaHTML
 	}
 	return []string{media}
 }
