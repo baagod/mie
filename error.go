@@ -22,6 +22,9 @@ func NewError(code int, text ...string) *Error {
 	return &Error{Status: code, Text: http.StatusText(code)}
 }
 
+// Status* 是各 HTTP 状态码的 Error 快捷构造；text 省略时用 http.StatusText(code)，
+// 传了则原样写给客户端。需要非标准状态码时直接用 NewError。
+
 func Status100Continue(text ...string) *Error { return NewError(http.StatusContinue, text...) }
 func Status101SwitchingProtocols(text ...string) *Error {
 	return NewError(http.StatusSwitchingProtocols, text...)

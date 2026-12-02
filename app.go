@@ -49,6 +49,8 @@ type Config struct {
 	ServerConfig func(*http.Server)
 }
 
+// App 是注册面与 http.Handler 的合体：内嵌 *Router 提供路由注册，ServeHTTP
+// 执行请求；由 New 构造，Run 或 RunListen 负责监听与服务生命周期。
 type App struct {
 	*Router
 	mux    *http.ServeMux
@@ -92,6 +94,8 @@ func New(cfg ...Config) *App {
 	return a
 }
 
+// ServeHTTP 执行一个请求：取池化 Ctx、包装请求体上限、跑中间件链、写出响应，
+// 最后清理 multipart 临时文件并把 Ctx 归还池。panic 在这里被 recoverer 接住转 500。
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := newCtx(w, r, a)
 
