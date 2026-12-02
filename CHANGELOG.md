@@ -4,7 +4,11 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-02
+
 **破坏性变更：`MIMEMsgPack` 改名为 `MIMEMsgpack`。** 常量 `mie.MIMEMsgPack`、函数 `render.MsgPack` 与 `Codecs` 的 `MsgPack` 字段统一成一种拼法；值不变，仍是 `application/msgpack`。迁移：把这三个标识符里的 `MsgPack` 改成 `Msgpack`。
+
+**破坏性变更：`MIMEFormUrlencoded` 改名为 `MIMEFormURLEncoded`。** 缩写统一按 Go 惯例大写；值不变，仍是 `application/x-www-form-urlencoded`。迁移：把引用处改成新名字。
 
 **破坏性变更：`Config.ServerConfig` 改名为 `Config.Server`。** 行为不变：仍在 `http.Server` 建好后、开始服务前调用；迁移：字段名跟着改。
 
