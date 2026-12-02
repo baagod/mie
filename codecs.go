@@ -43,19 +43,22 @@ type Codecs struct {
 	entries map[string]Codec // 由 New 填充的媒体表，运行时只读它。
 }
 
-// encoder 查媒体对应的编码器；媒体类型去掉参数并忽略大小写。
-// 先按原值查一次：协商结果多是表里的裸媒体，省掉 baseMedia 的切分与转小写。
+// lookup 查媒体对应的编解码器条目：精确命中优先，未命中再按 baseMedia 去参数、转小写。
+// 协商结果多是表里的裸媒体，精确命中省掉常规路径的切分。
+func (c *Codecs) lookup(media string) (Codec, bool) {
+	if codec, ok := c.entries[media]; ok {
+		return codec, true
+	}
+	codec, ok := c.entries[baseMedia(media)]
+	return codec, ok
+}
+
+// encoder 查可用的编码器：表里有条目但没配 Encode 也算没有。
 func (c *Codecs) encoder(media string) (Encoder, bool) {
-	if codec, ok := c.entries[media]; ok && codec.Encode != nil {
+	if codec, ok := c.lookup(media); ok && codec.Encode != nil {
 		return codec.Encode, true
 	}
-
-	codec, ok := c.entries[baseMedia(media)]
-	if !ok || codec.Encode == nil {
-		return nil, false
-	}
-
-	return codec.Encode, true
+	return nil, false
 }
 
 // decoder 查媒体类型对应的解码器；精确媒体没有解码器时，按结构化后缀找同 top-level 的基类型媒体。

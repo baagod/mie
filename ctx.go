@@ -273,26 +273,40 @@ func (c *Ctx) Send(out any) (err error) {
 		return
 	}
 
-	if media != "" {
-		return c.sendFormat(out, media, false) // 声明的媒体覆盖 Accept，不设 Vary。
-	}
-
-	// 处理器自己设了响应 Content-Type：它就是声明的格式，不再按 Accept 协商。
-	media = canonHeader(c.W.Header(), HeaderContentType)
 	if media == "" {
-		// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
-		if wh := c.W.Header(); len(wh[HeaderVary]) == 0 {
-			wh[HeaderVary] = varyAccept
-		} else {
-			wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
-		}
-		accept := canonHeader(c.R.Header, HeaderAccept)
-		if media = negotiate(accept, mediaOf(out), c.app.config.Codecs.parsed); media == "" {
-			return Status406NotAcceptable() // 唯一表示「没有可满足类型」的信号
+		// 处理器自己设了响应 Content-Type：它就是声明的格式，不再按 Accept 协商。
+		if media = canonHeader(c.W.Header(), HeaderContentType); media == "" {
+			// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
+			if wh := c.W.Header(); len(wh[HeaderVary]) == 0 {
+				wh[HeaderVary] = varyAccept
+			} else {
+				wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
+			}
+			accept := canonHeader(c.R.Header, HeaderAccept)
+			if media = negotiate(accept, mediaOf(out), c.app.config.Codecs.parsed); media == "" {
+				return Status406NotAcceptable() // 唯一表示「没有可满足类型」的信号
+			}
 		}
 	}
 
-	return c.sendFormat(out, media, true)
+	if codec, ok := c.app.config.Codecs.lookup(media); ok {
+		if codec.Encode != nil {
+			b, err := codec.Encode(out)
+			if err == nil {
+				_, err = c.Type(media).W.Write(b)
+			}
+			return err
+		}
+	} else {
+		switch x := out.(type) {
+		case string:
+			return c.Type(media).writeString(x)
+		case []byte:
+			return c.Type(media).writeBytes(x)
+		}
+	}
+
+	return errors.New("mie: no encoder for " + media)
 }
 
 // Bind 绑定 IN：body 按 Content-Type 解码（权重最低），再被位置来源覆盖。
@@ -407,28 +421,6 @@ func (c *Ctx) finish(err error) {
 
 	c.W.commit()
 	c.logAccess(err, false)
-}
-
-// sendFormat 用 media 的编码器编码 v；没有编码器时，raw 允许 string/[]byte 原样写出，其余报错。
-func (c *Ctx) sendFormat(v any, media string, raw bool) error {
-	if enc, ok := c.app.config.Codecs.encoder(media); ok {
-		b, err := enc(v)
-		if err == nil {
-			_, err = c.Type(media).W.Write(b)
-		}
-		return err
-	}
-
-	if raw {
-		switch x := v.(type) {
-		case string:
-			return c.Type(media).writeString(x)
-		case []byte:
-			return c.Type(media).writeBytes(x)
-		}
-	}
-
-	return errors.New("mie: no encoder for " + media)
 }
 
 // writeError 写错误响应：未提交时固定 text/plain + nosniff，已提交时只追加文本、不改状态码。

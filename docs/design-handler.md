@@ -115,7 +115,8 @@ func (r *Result[T]) Err() error
 
 ### 4.4 编码细节
 
-- 显式格式由 `Result.As(media)` 声明（`render.JSON(v)` 等构造器就是 `new(Result[T]).Data(v).As(MIMEJSON)`）：`Media` 只是 `Result` 的一个字段，`Send` 拆包后按它编码，忽略 `Accept`。媒体必须是 `Config.Codecs` 提供的之一：只做精确匹配，vendor 类型（如 `application/vnd.api+json`）不走 `Accept` 的后缀回退，直接报没有编码器；JSON、XML 默认内置，其余需填 `Encode`。nil 指针由可选断言 `isNil()`（指针接收者）提前拦下。
+- 显式格式由 `Result.As(media)` 声明（`render.JSON(v)` 等构造器就是 `new(Result[T]).Data(v).As(MIMEJSON)`）：`Media` 只是 `Result` 的一个字段，`Send` 拆包后按它编码，忽略 `Accept` 与处理器已设的 `Content-Type`。媒体在 `Codecs` 表里就必须有 `Encode`，没有直接报错（`As(MIMETOML)` 传 string 也不原样写）；表里没有的媒体才按值类型回退——string/`[]byte` 原样写出、其余报没有编码器（`render.HTML`、`render.Raw` 靠这条工作）。JSON、XML 默认内置。nil 指针由可选断言 `isNil()`（指针接收者）提前拦下。
+- `render` 的构造器只是常量包装：`JSON`…`BSON` 对应 `Codecs` 里的 8 个媒体；`HTML`、`Text`、`Markdown` 分别声明 `text/html; charset=utf-8`、`text/plain; charset=utf-8`、`text/markdown; charset=utf-8`，`Raw(media, v)` 只声明媒体、不限媒体名：编码仍按 `Codecs` 表走，表内媒体用对应编码器，表外媒体才靠上面那条「表里没有的媒体按 string/`[]byte` 原样写」工作。
 - 裸值：处理器事先设了 `Content-Type` 时以它为准、不协商；否则按 `Accept` 选格式。只有 string 与 `[]byte` 有天然类型（`text/plain`、嗅探结果），天然类型能覆盖请求时优先；其余裸值没有天然类型，按 `Config.Codecs.Order` 选（未配时即 JSON）。`Accept` 里的 `+json`/`+xml` 后缀按同 top-level 的基类型匹配（`application/vnd.api+json` → `application/json`），响应仍写基类型而非 vendor 类型。有编码器就编码，没有编码器时 string/`[]byte` 按原字节写、其余报错。
 - 媒体集合：`Config.Codecs` 是固定的媒体表（`JSON`、`XML`、`TOML`、`YAML`、`MsgPack`、`Protobuf`、`CBOR`、`BSON`），填 `Encode` 即能产出、填 `Decode` 即能接收 body，两者独立；字段为零值即不提供该媒体。`New` 给 `JSON`、`XML` 各补内置编码与解码，其余保持零值。`Config.Codecs.Order` 决定通配请求（`type/*`、`*/*`、缺失 `Accept`）的优先级：列出的媒体按给定顺序在前，其余按声明序（JSON、XML、TOML、YAML、MsgPack、Protobuf、CBOR、BSON）追加；未实现的媒体即使列在 `Order` 里也不参与协商，引用未知媒体或重复媒体时 `New` panic。注意 string/`[]byte` 的天然类型仍优先于 `Order`；其余裸值把非 JSON 格式排到前面后，`Accept: */*` 也会落到该格式（例如结构体命中 XML 编码器后可能编码失败）。`New` 把媒体展开成有序列表供显式格式与 `Accept` 协商共用，`Content-Type` 取协商出的媒体类型。
 

@@ -11,3 +11,19 @@ func MsgPack[T any](v T) *mie.Result[T]  { return new(mie.Result[T]).Data(v, mie
 func Protobuf[T any](v T) *mie.Result[T] { return new(mie.Result[T]).Data(v, mie.MIMEProtobuf) }
 func CBOR[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v, mie.MIMECBOR) }
 func BSON[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v, mie.MIMEBSON) }
+
+func HTML[T ~string | ~[]byte](v T) *mie.Result[T] {
+	return new(mie.Result[T]).Data(v, mie.MIMETextHTMLUTF8)
+}
+
+func Text[T ~string | ~[]byte](v T) *mie.Result[T] {
+	return new(mie.Result[T]).Data(v, mie.MIMETextPlainUTF8)
+}
+
+func Markdown[T ~string | ~[]byte](v T) *mie.Result[T] {
+	return new(mie.Result[T]).Data(v, mie.MIMEMarkdown)
+}
+
+func Raw[T ~string | ~[]byte](media string, v T) *mie.Result[T] {
+	return new(mie.Result[T]).Data(v, media)
+}

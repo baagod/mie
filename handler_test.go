@@ -168,7 +168,7 @@ func TestResultErrorBeatsNoBodyStatus(t *testing.T) {
 	}
 }
 
-// 显式媒体也服从 204/304：跳过编码，否则 sendFormat 撞上 ErrBodyNotAllowed 把错误文本写进 body。
+// 显式媒体也服从 204/304：跳过编码，否则编码写 body 会撞上 ErrBodyNotAllowed，错误文本被追加进 body。
 func TestDeclaredMediaSkipsBodyForNoBodyStatus(t *testing.T) {
 	for _, status := range []int{http.StatusNoContent, http.StatusNotModified} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
