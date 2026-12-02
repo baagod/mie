@@ -186,6 +186,7 @@ func (r *Result[T]) Err() error
 - handler error、bind error 都交给 `Config.ErrorHandler`，最终由 `writeError` 写响应（唯一错误出口）。
 - bind 错误：来源绑定与解码失败 400；不支持的 `Content-Type` 415；`http.MaxBytesReader` 超限由 `Ctx.Body()` 映射 413；其它读取错误（连接中断等）500。
 - panic 走 `Config.RecoverHandler`。
+- 404/405 被钩子接管后，响应头归钩子：`http.Error` 预置的 `text/plain; charset=utf-8` 与 `nosniff` 会保留。`NoMatchHandler` 或在它之后触发的 `RecoverHandler` 想用 `c.Send` 写 JSON，要先 `c.Type(mie.MIMEJSON)`，否则 `Send` 按 `text/plain` 找不到编码器，转 500。
 - 响应已提交（状态或 body 已写出）后再返回错误属于 handler 违约：状态码与 `Content-Type` 不再改变，错误文本原样追加到 body 末尾，访问日志记 Error。框架不转义、不保证该路径的安全性。
 - 未提交时，错误体固定为 `text/plain; charset=utf-8` 加 `nosniff`。调用方设置的 `Content-Type` 会被覆盖，避免错误文本按 HTML/JSON 等类型解释。
 
