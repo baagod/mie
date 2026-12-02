@@ -564,7 +564,7 @@ func TestTextConstantsAreHeaderValues(t *testing.T) {
 func TestMediaHeaderMapsBuiltinMedia(t *testing.T) {
 	builtin := []string{
 		MIMEJSON, MIMEXML, MIMETOML, MIMEYAML, MIMEMsgPack, MIMEProtobuf,
-		MIMECBOR, MIMEBSON, MIMEText, MIMEHTML,
+		MIMECBOR, MIMEBSON, MIMEText, MIMEHTML, MIMEMarkdown,
 	}
 	for _, media := range builtin {
 		got := mediaHeader(media)

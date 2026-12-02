@@ -23,6 +23,7 @@ var (
 	mediaCBOR     = []string{MIMECBOR}
 	mediaBSON     = []string{MIMEBSON}
 	mediaHTML     = []string{MIMEHTML}
+	mediaMarkdown = []string{MIMEMarkdown}
 	mediaNosniff  = []string{MIMEContentTypeNosniff}
 )
 
@@ -58,6 +59,8 @@ func mediaHeader(media string) []string {
 		return mediaBSON
 	case MIMEHTML:
 		return mediaHTML
+	case MIMEMarkdown:
+		return mediaMarkdown
 	}
 	return []string{media}
 }

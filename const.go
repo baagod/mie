@@ -13,7 +13,7 @@ const (
 	HeaderXContentTypeOptions = "X-Content-Type-Options"
 )
 
-// MIME 与选项值；MIMEHTML、MIMEText 直接就是响应头值（含 charset=utf-8），其余是媒体类型本身。
+// MIME 与选项值
 const (
 	MIMEAny                = "*/*"
 	MIMEAppAny             = "application/*"
