@@ -17,6 +17,7 @@ func TestNegotiate(t *testing.T) {
 		{"exact offered", MIMEXML, MIMEJSON, offered, MIMEXML},
 		{"params stripped", "application/json; charset=utf-8", MIMEJSON, offered, MIMEJSON},
 		{"q stripped", "application/json;q=0.8", MIMEJSON, offered, MIMEJSON},
+		{"q ignored", "application/json;q=0", MIMEJSON, offered, MIMEJSON},
 		{"family wildcard", "text/*", MIMEText, offered, MIMEText},
 		{"app wildcard picks offered", "application/*", MIMEText, offered, MIMEJSON},
 		{"skip miss", "text/html, */*", MIMEJSON, offered, MIMEJSON},

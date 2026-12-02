@@ -288,7 +288,7 @@ func (c *Ctx) Send(out any) (err error) {
 			} else {
 				wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
 			}
-			accept := canonHeader(c.R.Header, HeaderAccept)
+			accept := strings.Join(c.R.Header[HeaderAccept], ",") // Accept 允许多行，语义等于逗号合并。
 			if media = negotiate(accept, mediaOf(out), c.app.config.Codecs.parsed); media == "" {
 				return Status406NotAcceptable() // 唯一表示「没有可满足类型」的信号
 			}

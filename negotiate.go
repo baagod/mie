@@ -5,9 +5,8 @@ import (
 	"strings"
 )
 
-// negotiate 按 Accept 的书写顺序选出第一个能产出的媒体类型，q 值不参与排序。
-// 能产出的是：string/[]byte 的天然类型（ownMedia），以及 offers 里已注册格式的媒体类型；
-// Accept 只能选择，不能把值改标成别的类型。ownMedia 为空表示值没有天然类型，完全由 offers 决定。
+// negotiate 按 Accept 书写顺序返回第一个能产出的类型：ownMedia（string/[]byte 的天然类型）
+// 或 offers 里已注册的格式。q 权重不参与，application/json;q=0 仍会选中 JSON。
 func negotiate(accept, ownMedia string, offers []string) string {
 	fallback := ownMedia
 	if fallback == "" && len(offers) > 0 {
@@ -19,14 +18,11 @@ func negotiate(accept, ownMedia string, offers []string) string {
 	}
 
 	base, _, _ := strings.Cut(ownMedia, ";")
-
 	for part := range strings.SplitSeq(accept, ",") {
 		media := baseMedia(part)
-
 		if ownMedia != "" && covers(base, media) {
 			return ownMedia
 		}
-
 		for _, o := range offers {
 			if covers(o, media) {
 				return o

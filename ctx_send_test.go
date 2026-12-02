@@ -247,6 +247,26 @@ func TestSendNegotiatesStructByAccept(t *testing.T) {
 	}
 }
 
+// Accept 允许多行，语义等于逗号合并；只看第一条会把客户端可接受的类型误判成 406。
+func TestSendMergesRepeatedAccept(t *testing.T) {
+	type user struct{ Name string }
+	r := New()
+	r.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
+
+	req := httptest.NewRequest(http.MethodGet, "/user", nil)
+	req.Header.Add(HeaderAccept, "text/html")
+	req.Header.Add(HeaderAccept, MIMEJSON)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if got := rec.Header().Get(HeaderContentType); got != MIMEJSON {
+		t.Fatalf("Content-Type = %q, want %q", got, MIMEJSON)
+	}
+}
+
 // 结构体没有天然类型：通配符按 Order 的优先级选，未配 Order 时仍是 JSON。
 func TestSendBareValueFollowsOrder(t *testing.T) {
 	type user struct{ Name string }
