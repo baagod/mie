@@ -252,9 +252,10 @@ func (a *App) handlePanic(c *Ctx, p any) {
 		panic(p) // 调用方要求中止连接，不写响应。
 	}
 
+	committed := c.W.written || c.W.hijacked
 	err := a.config.RecoverHandler(c, NewPanic(c, p))
-	if c.W.written || c.W.hijacked {
-		// 响应已发出，状态不可信：再写只会污染半截响应，按中止交给 net/http。
+	if committed {
+		// panic 前响应已发出，状态不可信：再写只会污染半截响应，按中止交给 net/http。
 		panic(http.ErrAbortHandler)
 	}
 

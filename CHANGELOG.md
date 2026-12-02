@@ -8,7 +8,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 - **显式声明的结构化媒体不再 500。** `c.Type("application/problem+json")` 或 `res.As("application/vnd.api+json")` 过去查不到编码器，返回 500；现在按同 top-level 的结构化后缀回退到基类型（`application/problem+json` 用 JSON 编码器），响应头仍保留声明时的原媒体。`image/svg+xml` 这类不同 top-level 不会借用 `application/xml` 的编码器，`[]byte` 仍按原样写出。
 - **通配 `Content-Type` 改为 415，不再随机解码。** 请求头是 `*/*` 或 `application/*` 时，解码器查找会遍历媒体表随机命中一个，同一份 JSON body 可能这次解成功、下次挑到 XML 解码器报 400。查找统一到同一条回退规则后，通配符没有对应条目，直接 415。
-- **`NoMatchHandler` 之后的错误处理不再丢响应体。** 钩子返回非法状态码错误时，`writeError` 在写头前 panic，交给 `RecoverHandler` 时 writer 仍停在接管态：它写出的内容被静默丢弃，客户端收到空 body、状态码还停在 404。`ServeMux.ServeHTTP` 返回后立即复位接管标记，`RecoverHandler` 的写入正常提交。注意接管后响应头归钩子，`RecoverHandler` 用 `c.Send` 写 JSON 要先 `c.Type(mie.MIMEJSON)`（见 [handler 设计 §4.5](docs/design-handler.md)）。
+- **`NoMatchHandler` 之后的错误处理不再丢响应体。** 钩子返回非法状态码错误时，`writeError` 在写头前 panic，交给 `RecoverHandler` 时 writer 仍停在接管态：它写出的内容被静默丢弃，客户端收到空 body、状态码还停在 404。`ServeMux.ServeHTTP` 返回后立即复位接管标记，`RecoverHandler` 的写入正常提交；panic 前尚未写出任何内容时也不再用 `ErrAbortHandler` 中止连接。注意接管后响应头归钩子，`RecoverHandler` 用 `c.Send` 写 JSON 要先 `c.Type(mie.MIMEJSON)`（见 [handler 设计 §4.5](docs/design-handler.md)）。
 
 ## [0.10.0] - 2026-12-02
 
