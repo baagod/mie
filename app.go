@@ -45,8 +45,8 @@ type Config struct {
 	// 零值补 1MiB，负值关闭；multipart 不经过这里，由上传路由用中间件包 http.MaxBytesReader 限制。
 	MaxBodyBytes int64
 
-	// ServerConfig 在 Server 建好后、开始服务前调用。
-	ServerConfig func(*http.Server)
+	// Server 在 Server 建好后，开始服务前调用。
+	Server func(*http.Server)
 }
 
 // App 是注册面与 http.Handler 的合体：内嵌 *Router 提供路由注册，ServeHTTP
@@ -146,6 +146,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Run 在 addr 上监听，空则 ":8080"。certFiles 传两个路径（cert、key）时走 HTTPS。
+//
+// 服务默认 ReadTimeout 10s、WriteTimeout 15s；SSE 或长响应在处理器开头
+// c.W.SetWriteDeadline(time.Time{}) 清掉本次写超时，慢上传用 c.W.SetReadDeadline 延长，
+// 全局调整用 Config.Server。
 func (a *App) Run(addr string, certFiles ...string) error {
 	if len(certFiles) != 0 && len(certFiles) != 2 {
 		return fmt.Errorf("mie: run needs 0 or 2 cert files (cert, key), got %d", len(certFiles))
@@ -167,7 +171,7 @@ func (a *App) Run(addr string, certFiles ...string) error {
 }
 
 // RunListen 在 l 上服务，收到 Interrupt/SIGTERM 后优雅关停，返回时 l 已关闭。
-// TLS 请用 tls.NewListener 包好再传。
+// TLS 请用 tls.NewListener 包好再传；超时默认值与 Run 相同。
 func (a *App) RunListen(l net.Listener) error {
 	return a.serve(func(s *http.Server) error { return s.Serve(l) })
 }
@@ -184,7 +188,7 @@ func (a *App) serve(run func(*http.Server) error) error {
 		IdleTimeout: 90 * time.Second,
 	}
 
-	if c := a.config.ServerConfig; c != nil {
+	if c := a.config.Server; c != nil {
 		c(s)
 	}
 

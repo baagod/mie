@@ -53,7 +53,7 @@ func TestRunServesHTTP(t *testing.T) {
 
 	srvCh := make(chan *http.Server, 1)
 	done := make(chan error, 1)
-	a := New(Config{ServerConfig: func(s *http.Server) { srvCh <- s }})
+	a := New(Config{Server: func(s *http.Server) { srvCh <- s }})
 	a.Get("/", func(c *Ctx, _ struct{}) string { return "ok" })
 	go func() { done <- a.RunListen(ln) }()
 
@@ -97,10 +97,10 @@ func TestRunClosesListenerWhenTLSFails(t *testing.T) {
 	_ = again.Close()
 }
 
-// RunListen 在给定 listener 上提供服务，并在开始服务前应用 ServerConfig。
+// RunListen 在给定 listener 上提供服务，并在开始服务前应用 Config.Server。
 func TestRunListenServesAndAppliesConfig(t *testing.T) {
 	cfg := make(chan *http.Server, 1)
-	a := New(Config{ServerConfig: func(s *http.Server) {
+	a := New(Config{Server: func(s *http.Server) {
 		s.ReadHeaderTimeout = 0
 		cfg <- s
 	}})
@@ -155,7 +155,7 @@ func TestRunListenServesAndAppliesConfig(t *testing.T) {
 // Serve 返回 ErrServerClosed 时按正常结束处理，RunListen 不把错误抛给调用方。
 func TestRunListenReturnsNilAfterShutdown(t *testing.T) {
 	srvCh := make(chan *http.Server, 1)
-	a := New(Config{ServerConfig: func(s *http.Server) { srvCh <- s }})
+	a := New(Config{Server: func(s *http.Server) { srvCh <- s }})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
