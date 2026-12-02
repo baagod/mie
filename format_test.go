@@ -159,6 +159,48 @@ func TestSendBytesWritesRaw(t *testing.T) {
 	}
 }
 
+// 定义类型只在「表外媒体 + 原样写」时看底层类型；声明表内媒体仍然交编码器，自定义 MarshalJSON 必须生效。
+type definedText string
+
+type definedBytes []byte
+
+type marshaledText string
+
+func (marshaledText) MarshalJSON() ([]byte, error) { return []byte(`"custom"`), nil }
+
+func TestSendWritesDefinedTextTypesRaw(t *testing.T) {
+	for name, tc := range map[string]struct {
+		media string
+		out   any
+		body  string
+	}{
+		"defined string":              {MIMEHTML, definedText("<b>x</b>"), "<b>x</b>"},
+		"defined bytes":               {"application/octet-stream", definedBytes("raw"), "raw"},
+		"codec media keeps marshaler": {MIMEJSON, marshaledText("x"), `"custom"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := New()
+			r.Get("/v", func(c *Ctx, _ struct{}) any {
+				c.Type(tc.media)
+				return tc.out
+			})
+
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v", nil))
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+			}
+			if got := rec.Header().Get(HeaderContentType); got != tc.media {
+				t.Fatalf("Content-Type = %q, want %q", got, tc.media)
+			}
+			if got := rec.Body.String(); got != tc.body {
+				t.Fatalf("body = %q, want %q", got, tc.body)
+			}
+		})
+	}
+}
+
 func TestSendNegotiatesStructByAccept(t *testing.T) {
 	type user struct{ Name string }
 	r := New()

@@ -21,10 +21,8 @@ import (
 // preallocBody 是 Content-Length 预分配的上限，超过就渐进读取：长度由客户端决定，不能据此预占大块内存。
 const preallocBody = 4 << 10
 
-type (
-	// bindKey 是 store 中缓存已绑定 IN 的键；按 IN 类型分别缓存
-	bindKey[IN any] struct{}
-)
+// bindKey 是 store 中缓存已绑定 IN 的键；按 IN 类型分别缓存
+type bindKey[IN any] struct{}
 
 // reqBody 缓存 Body 的读取结果：字节与错误一起保存，保证重复调用语义一致。
 // 零值（b == nil 且 err == nil）表示还没读过；读取结束时两者至少有一个非 nil。
@@ -303,6 +301,14 @@ func (c *Ctx) Send(out any) (err error) {
 			return c.Type(media).writeString(x)
 		case []byte:
 			return c.Type(media).writeBytes(x)
+		default:
+			// 只在这里看底层类型：编码器分支必须拿到原值，否则自定义 MarshalJSON 会被绕过。
+			switch rv := reflect.ValueOf(out); {
+			case rv.Kind() == reflect.String:
+				return c.Type(media).writeString(rv.String())
+			case rv.Type().AssignableTo(reflect.TypeFor[[]byte]()):
+				return c.Type(media).writeBytes(rv.Bytes())
+			}
 		}
 	}
 
