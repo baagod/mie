@@ -6,9 +6,15 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 **破坏性变更：`MIMEMsgPack` 改名为 `MIMEMsgpack`。** 常量 `mie.MIMEMsgPack`、函数 `render.MsgPack` 与 `Codecs` 的 `MsgPack` 字段统一成一种拼法；值不变，仍是 `application/msgpack`。迁移：把这三个标识符里的 `MsgPack` 改成 `Msgpack`。
 
+**破坏性变更：`Config.ServerConfig` 改名为 `Config.Server`。** 行为不变：仍在 `http.Server` 建好后、开始服务前调用；迁移：字段名跟着改。
+
 ### Changed
 
 - **错误串统一带 `mie:` 前缀。** `run` 的证书参数错误、`bind body` 的包装错误、`Next` 在链结束后调用的错误都改成同一前缀与措辞；按旧文本做日志断言或字符串匹配的代码需要同步。
+
+### Removed
+
+- `Status100Continue`、`Status101SwitchingProtocols`、`Status102Processing`、`Status103EarlyHints`。1xx 是中间响应，不能当最终错误返回：现在把 1xx 错误交给 `writeError` 会在写头前 panic，由 `ServeHTTP` 接住转 500。要发 1xx 用 `c.W.SetStatus`。
 
 ### Fixed
 

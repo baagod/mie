@@ -97,3 +97,25 @@ r.Get("/page", func(c *mie.Ctx, _ struct{}) *mie.Result[User] {
     return render.JSON(User{Name: "mie"}) // 返回 JSON
 })
 ```
+
+## 服务配置
+
+`Run` / `RunListen` 默认 `ReadTimeout 10s`、`WriteTimeout 15s`。SSE 或长响应在处理器开头清掉本次写超时；慢上传用 `c.W.SetReadDeadline` 延长：
+
+```go
+r.Get("/sse", func(c *mie.Ctx, _ struct{}) error {
+    _ = c.W.SetWriteDeadline(time.Time{})
+    c.Type(mie.MIMEEventStream)
+    _, _ = c.W.Write([]byte("data: ping\n\n"))
+    _ = c.W.Flush() // 每段写完都要 flush，否则会留在缓冲里
+    return nil      // struct{} 会被编码成 {}，空 body 要用 error
+})
+```
+
+需要全局调整时用 `Config.Server`：
+
+```go
+r := mie.New(mie.Config{Server: func(s *http.Server) {
+    s.ReadTimeout = 30 * time.Second
+}})
+```
