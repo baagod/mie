@@ -2,6 +2,14 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [Unreleased]
+
+**破坏性变更：`MIMEMsgPack` 改名为 `MIMEMsgpack`。** 常量 `mie.MIMEMsgPack`、函数 `render.MsgPack` 与 `Codecs` 的 `MsgPack` 字段统一成一种拼法；值不变，仍是 `application/msgpack`。迁移：把这三个标识符里的 `MsgPack` 改成 `Msgpack`。
+
+### Changed
+
+- **错误串统一带 `mie:` 前缀。** `run` 的证书参数错误、`bind body` 的包装错误、`Next` 在链结束后调用的错误都改成同一前缀与措辞；按旧文本做日志断言或字符串匹配的代码需要同步。
+
 ## [0.9.0] - 2026-12-02
 
 ### Added
