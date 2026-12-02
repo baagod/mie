@@ -53,14 +53,6 @@ func (c *Codecs) lookup(media string) (Codec, bool) {
 	return codec, ok
 }
 
-// encoder 查可用的编码器：表里有条目但没配 Encode 也算没有。
-func (c *Codecs) encoder(media string) (Encoder, bool) {
-	if codec, ok := c.lookup(media); ok && codec.Encode != nil {
-		return codec.Encode, true
-	}
-	return nil, false
-}
-
 // decoder 查媒体类型对应的解码器；精确媒体没有解码器时，按结构化后缀找同 top-level 的基类型媒体。
 func (c *Codecs) decoder(media string) (Decoder, bool) {
 	if codec, ok := c.entries[media]; ok && codec.Decode != nil {
