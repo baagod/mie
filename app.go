@@ -134,6 +134,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	a.mux.ServeHTTP(c.W, c.R)
 
+	c.W.mux.discard = false   // 钩子返回后 discard 使命已结束，不复位会吞掉 RecoverHandler 后续写入。
 	err := c.W.mux.noMatchErr // 404/405 的钩子在 mux 内部执行，在这里取出来当本次 err。
 
 	if c.chain = c.W.mux.chain; c.chain != nil {

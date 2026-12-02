@@ -4,6 +4,10 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- **`NoMatchHandler` 之后的错误处理不再丢响应体。** 钩子返回非法状态码错误时，`writeError` 在写头前 panic，交给 `RecoverHandler` 时 writer 仍停在接管态：它写出的内容被静默丢弃，客户端收到空 body、状态码还停在 404。`ServeMux.ServeHTTP` 返回后立即复位接管标记，`RecoverHandler` 的写入正常提交。注意接管后响应头归钩子，`RecoverHandler` 用 `c.Send` 写 JSON 要先 `c.Type(mie.MIMEJSON)`（见 [handler 设计 §4.5](docs/design-handler.md)）。
+
 ## [0.10.0] - 2026-12-02
 
 **破坏性变更：`MIMEMsgPack` 改名为 `MIMEMsgpack`。** 常量 `mie.MIMEMsgPack`、函数 `render.MsgPack` 与 `Codecs` 的 `MsgPack` 字段统一成一种拼法；值不变，仍是 `application/msgpack`。迁移：把这三个标识符里的 `MsgPack` 改成 `Msgpack`。
