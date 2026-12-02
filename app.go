@@ -121,7 +121,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if p := recover(); p != nil {
-			a.handlePanic(c, p)
+			c.handlePanic(p)
 		}
 	}()
 
@@ -233,31 +233,4 @@ func (a *App) serve(run func(*http.Server) error) error {
 	}
 
 	return nil
-}
-
-// handlePanic 是请求边界的最后一道恢复，接住用户链、ErrorHandler 与框架自己逃出的 panic。
-// 只能由 defer 直接调用：嵌套调用里的 recover 拿不到 panic。
-func (a *App) handlePanic(c *Ctx, p any) {
-	// 这里逃出的 panic（含 RecoverHandler 自己崩）也要留访问日志，否则请求会从日志里消失；
-	// 记完按原值抛回，交给 net/http 兜底。
-	defer func() {
-		if err := recover(); err != nil {
-			c.logAccess(nil, true)
-			panic(err)
-		}
-	}()
-
-	// 链已终止：游标推到链尾，恢复后再调 Next() 会直接报错。
-	if c.index = len(c.chain); p == http.ErrAbortHandler {
-		panic(p) // 调用方要求中止连接，不写响应。
-	}
-
-	committed := c.W.written || c.W.hijacked
-	err := a.config.RecoverHandler(c, NewPanic(c, p))
-	if committed {
-		// panic 前响应已发出，状态不可信：再写只会污染半截响应，按中止交给 net/http。
-		panic(http.ErrAbortHandler)
-	}
-
-	c.finish(err)
 }

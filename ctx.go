@@ -440,6 +440,33 @@ func (c *Ctx) finish(err error) {
 	c.logAccess(err, false)
 }
 
+// handlePanic 处理 ServeHTTP 的 defer 捕获的 panic。它先结束中间件链，
+// 再把 panic 交给 RecoverHandler；响应未写出时按普通错误提交，已写出时中止连接。
+func (c *Ctx) handlePanic(p any) {
+	// 这里逃出的 panic（含 RecoverHandler 自己崩）也要留访问日志，
+	// 否则请求会从日志里消失；记完按原值抛回交给 net/http 兜底。
+	defer func() {
+		if err := recover(); err != nil {
+			c.logAccess(nil, true)
+			panic(err)
+		}
+	}()
+
+	// 链已终止：游标推到链尾，恢复后再调 Next() 会直接报错。
+	if c.index = len(c.chain); p == http.ErrAbortHandler {
+		panic(p) // 调用方要求中止连接，不写响应。
+	}
+
+	committed := c.W.written || c.W.hijacked
+	err := c.app.config.RecoverHandler(c, NewPanic(c, p))
+	if committed {
+		// panic 前响应已发出，状态不可信：再写只会污染半截响应，按中止交给 net/http。
+		panic(http.ErrAbortHandler)
+	}
+
+	c.finish(err)
+}
+
 // writeError 写错误响应：未提交时固定 text/plain + nosniff，已提交时只追加文本、不改状态码。
 // err 必须是真实错误：typed nil 会让 err.Error() 解引用 panic，500 头写出后按 ErrAbortHandler 中止连接。
 func (c *Ctx) writeError(err error) {
