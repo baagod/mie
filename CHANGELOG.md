@@ -2,6 +2,24 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.7.0] - 2026-12-02
+
+**破坏性变更：显式格式只剩 `Result` 一条载体。** `render.Formatted`、`render.Media*`（`MediaJSON` 等 8 个常量）、`mie.F` 与 `F.Format()` 移除；`render.JSON`、`render.XML` 等构造器改为返回 `*mie.Result[T]`，媒体用 `.As(media)` 声明。迁移：处理器 `OUT` 写成 `*mie.Result[T]`（直接 `return render.JSON(v)` 即可，或用 `With`/`Data` 链式构造）；`render.MediaJSON` 等常量改用 `mie.MIMEJSON`；自定义 `Format()` 类型不再被 `Send` 识别，会按普通数据编码，要声明媒体就用 `Result.As`。
+
+### Added
+
+- **`render.HTML`、`Text`、`Markdown`、`Raw` 四个原样构造器。** 前三个分别声明 `text/html; charset=utf-8`、`text/plain; charset=utf-8`、`text/markdown; charset=utf-8`（新增 `mie.MIMEMarkdown`）；`Raw(media, v)` 只声明媒体、不限媒体名，编码仍按 `Codecs` 表走。它们要求值本身是已序列化文本（`~string | ~[]byte`）：媒体在表外时按原字节写出，在表内时走对应编码器。
+- **`Result.Data` 可同时声明媒体。** `new(mie.Result[T]).Data(v, mie.MIMEJSON)` 等价于 `.Data(v).As(mie.MIMEJSON)`；`As` 保留给 `With` 之后的链式声明，因为 `With` 的参数位被 `(T, error)` 多返回值展开占满。
+
+### Changed
+
+- **`Send` 收敛为一条输出路径。** 声明媒体、处理器预设的 `Content-Type`、`Accept` 协商在同一段逻辑里判定：声明媒体优先，其次已设 `Content-Type`，最后协商。编码规则统一为「`Codecs` 表里的媒体必须配 `Encode`，表外媒体才按 string/`[]byte` 原样写」；此前「表外媒体 + string」会报没有编码器，现在原样写出。
+- **载体识别改为闭集。** `Send` 只认 `mie.Result[T]`（值与指针都算）：靠未导出的 `sealed()` 封口，包外类型即使恰好有 `Split() (any, error)` 与 `Media() string` 也不会被拆包，会按普通数据编码。nil 载体不写 body。
+
+### Removed
+
+- `render.Formatted`、`render.Media*`、`mie.F`、`F.Format()`，迁移见上方破坏性变更。
+
 ## [0.6.1] - 2026-11-30
 
 ### Changed
