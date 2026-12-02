@@ -79,9 +79,8 @@ func (w *ResponseWriter) WriteHeader(code int) {
 		return
 	}
 
-	// ServeMux 自己写 404/405 时交给钩子：先摘掉钩子再调，避免钩子里 writeError
-	// 再写 404/405 时重新进入本分支递归；http.Error 预置的 Content-Type/nosniff
-	// 与 405 的 Allow 保留不动，接管后响应头归钩子。
+	// ServeMux 写 404/405 时先摘钩子再调，避免钩子里 writeError 重入本分支；
+	// http.Error 预置的 Content-Type/nosniff 与 405 的 Allow 保留，接管后响应头归钩子。
 	if f := w.mux.noMatch; f != nil && (code == http.StatusNotFound || code == http.StatusMethodNotAllowed) {
 		w.mux.noMatch = nil
 		w.status = code

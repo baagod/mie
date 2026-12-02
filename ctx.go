@@ -65,10 +65,8 @@ func newCtx(w http.ResponseWriter, req *http.Request, a *App) *Ctx {
 	return c
 }
 
-// release 把上下文清成零值并返回自身，供归还池使用。
-// 只有确认没有其他 goroutine 仍持有 c 时才能调用：流式响应、Hijack 后继续写、
-// 超时后仍在运行的处理器都会在归还后继续访问它，此时应标记 abandoned，
-// 等最后一个使用者结束后再释放。
+// release 清空上下文并归还池；调用方必须保证没有其他 goroutine 仍会访问 c——
+// 流式响应或 Hijack 后继续写的处理器，归还后拿到的可能已是复用过的 Ctx。
 func (c *Ctx) release() *Ctx {
 	*c.W = ResponseWriter{}
 	clear(c.store)
@@ -257,9 +255,8 @@ func (c *Ctx) Send(out any) (err error) {
 		return
 	}
 
-	// Result 在状态码判定之前拆包：错误先交回链，数据才轮到状态码决定要不要写。
-	// splitter 用未导出 sealed() 封口：Split 是导出方法，不封则包外类型撞名也算载体。
-	// isNil 只负责 nil 指针提前返回。
+	// Result 在状态码判定前拆包：错误先回链，数据才由状态码决定写不写。
+	// sealed() 防止包外类型靠 Split 撞名冒充载体；isNil 只拦 nil 指针。
 	var media string
 	if r, ok := out.(splitter); ok {
 		if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
