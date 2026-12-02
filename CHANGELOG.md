@@ -2,6 +2,16 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.9.0] - 2026-12-02
+
+### Added
+
+- **`TypedRouter.WithContext` 让一层类型化路由可以换用更具体的上下文。** 之前 `TypedRouter` 只能从根 `Router` 派生一次，`Group` 之后没有换上下文类型的入口。现在 `app.WithContext[AdminCtx](func(a *AppCtx) *AdminCtx { … })` 返回 `*TypedRouter[*AdminCtx]`：`D` 必须直接或经指针链嵌入 `*Ctx`；父上下文在第一个请求里构造，同一请求内各派生层复用；缓存键按层分配，`D` 与 `C` 同型、或与更早的祖先同型，都各算一层。工厂返回 nil 或 `*Ctx` 不对时，在第一个请求 panic，由 recoverer 接住转 500。
+
+### Changed
+
+- **`MIMEMarkdown` 的 `Content-Type` 改用预分配切片。** `mediaHeader` 以前每次为它新建 `[]string`，现在与其它内建媒体一样返回共享切片，每响应少一次分配；头值内容不变。
+
 ## [0.8.0] - 2026-12-02
 
 **破坏性变更：MIME 常量统一改名。** `MIMETextHTML`、`MIMETextPlain`、`MIMETextCSS`、`MIMETextCSV`、`MIMETextJavaScript`、`MIMETextEventStream`、`MIMEImagePNG`、`MIMEImageSVG`、`MIMEImageJPEG`、`MIMEImageWebP` 分别改名为 `MIMEHTML`、`MIMEText`、`MIMECSS`、`MIMECSV`、`MIMEJavaScript`、`MIMEEventStream`、`MIMEPNG`、`MIMESVG`、`MIMEJPEG`、`MIMEWebP`；`MIMETextHTMLUTF8`、`MIMETextPlainUTF8` 删除。迁移：名字里的 `Text`/`Image` 段去掉，只留 MIME 主类型；要带 UTF-8 的文本直接用 `MIMEHTML`、`MIMEText`——它们的值已含 `; charset=utf-8`，不要再自己拼（否则会变成 `text/plain; charset=utf-8; charset=utf-8`）。
