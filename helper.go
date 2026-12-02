@@ -18,7 +18,7 @@ var (
 	mediaXML      = []string{MIMEXML}
 	mediaTOML     = []string{MIMETOML}
 	mediaYAML     = []string{MIMEYAML}
-	mediaMsgPack  = []string{MIMEMsgPack}
+	mediaMsgPack  = []string{MIMEMsgpack}
 	mediaProtobuf = []string{MIMEProtobuf}
 	mediaCBOR     = []string{MIMECBOR}
 	mediaBSON     = []string{MIMEBSON}
@@ -49,7 +49,7 @@ func mediaHeader(media string) []string {
 		return mediaTOML
 	case MIMEYAML:
 		return mediaYAML
-	case MIMEMsgPack:
+	case MIMEMsgpack:
 		return mediaMsgPack
 	case MIMEProtobuf:
 		return mediaProtobuf

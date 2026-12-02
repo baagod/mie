@@ -442,15 +442,15 @@ func TestSendConfiguredMedia(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
-	req.Header.Set(HeaderAccept, MIMEMsgPack)
+	req.Header.Set(HeaderAccept, MIMEMsgpack)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
-	if got := rec.Header().Get(HeaderContentType); got != MIMEMsgPack {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMEMsgPack)
+	if got := rec.Header().Get(HeaderContentType); got != MIMEMsgpack {
+		t.Fatalf("Content-Type = %q, want %q", got, MIMEMsgpack)
 	}
 	if got := rec.Body.String(); got != "msgpack" {
 		t.Fatalf("body = %q, want msgpack", got)
@@ -463,7 +463,7 @@ func TestSendFormattedUsesConfiguredEncoder(t *testing.T) {
 		return []byte("msgpack"), nil
 	}}}})
 	r.Get("/user", func(c *Ctx, _ struct{}) *Result[map[string]string] {
-		return new(Result[map[string]string]).Data(map[string]string{"name": "bob"}).As(MIMEMsgPack)
+		return new(Result[map[string]string]).Data(map[string]string{"name": "bob"}).As(MIMEMsgpack)
 	})
 
 	rec := httptest.NewRecorder()
@@ -472,8 +472,8 @@ func TestSendFormattedUsesConfiguredEncoder(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
-	if got := rec.Header().Get(HeaderContentType); got != MIMEMsgPack {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMEMsgPack)
+	if got := rec.Header().Get(HeaderContentType); got != MIMEMsgpack {
+		t.Fatalf("Content-Type = %q, want %q", got, MIMEMsgpack)
 	}
 	if got := rec.Body.String(); got != "msgpack" {
 		t.Fatalf("body = %q, want msgpack", got)
@@ -485,7 +485,7 @@ func TestCodecsOrderControlsPriority(t *testing.T) {
 	r := New(Config{Codecs: Codecs{
 		TOML:    Codec{Encode: func(any) ([]byte, error) { return []byte("toml"), nil }},
 		MsgPack: Codec{Encode: func(any) ([]byte, error) { return []byte("msgpack"), nil }},
-		Order:   []string{MIMEMsgPack, MIMETOML},
+		Order:   []string{MIMEMsgpack, MIMETOML},
 	}})
 	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")
 	r.Get("/png", func(c *Ctx, _ struct{}) []byte { return png })
@@ -495,8 +495,8 @@ func TestCodecsOrderControlsPriority(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 
-	if got := rec.Header().Get(HeaderContentType); got != MIMEMsgPack {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMEMsgPack)
+	if got := rec.Header().Get(HeaderContentType); got != MIMEMsgpack {
+		t.Fatalf("Content-Type = %q, want %q", got, MIMEMsgpack)
 	}
 	if got := rec.Body.String(); got != "msgpack" {
 		t.Fatalf("body = %q, want msgpack", got)
@@ -514,13 +514,13 @@ func TestCodecsResolveOrder(t *testing.T) {
 		want []string
 	}{
 		{"default", Codecs{}, nil, []string{MIMEJSON, MIMEXML}},
-		{"media appended", Codecs{MsgPack: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMEMsgPack}},
+		{"media appended", Codecs{MsgPack: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMEMsgpack}},
 		{"declaration order", Codecs{YAML: Codec{Encode: enc}, TOML: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMETOML, MIMEYAML}},
-		{"order pulls media forward", Codecs{MsgPack: Codec{Encode: enc}}, []string{MIMEMsgPack}, []string{MIMEMsgPack, MIMEJSON, MIMEXML}},
+		{"order pulls media forward", Codecs{MsgPack: Codec{Encode: enc}}, []string{MIMEMsgpack}, []string{MIMEMsgpack, MIMEJSON, MIMEXML}},
 		{"order reorders builtins", Codecs{}, []string{MIMEXML, MIMEJSON}, []string{MIMEXML, MIMEJSON}},
-		{"order skips unimplemented", Codecs{}, []string{MIMEMsgPack}, []string{MIMEJSON, MIMEXML}},
+		{"order skips unimplemented", Codecs{}, []string{MIMEMsgpack}, []string{MIMEJSON, MIMEXML}},
 		{"decode-only media not offered", Codecs{MsgPack: Codec{Decode: func([]byte, any) error { return nil }}}, nil, []string{MIMEJSON, MIMEXML}},
-		{"all media", Codecs{TOML: Codec{Encode: enc}, YAML: Codec{Encode: enc}, MsgPack: Codec{Encode: enc}, Protobuf: Codec{Encode: enc}, CBOR: Codec{Encode: enc}, BSON: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMETOML, MIMEYAML, MIMEMsgPack, MIMEProtobuf, MIMECBOR, MIMEBSON}},
+		{"all media", Codecs{TOML: Codec{Encode: enc}, YAML: Codec{Encode: enc}, MsgPack: Codec{Encode: enc}, Protobuf: Codec{Encode: enc}, CBOR: Codec{Encode: enc}, BSON: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMETOML, MIMEYAML, MIMEMsgpack, MIMEProtobuf, MIMECBOR, MIMEBSON}},
 	}
 
 	for _, tc := range tests {
@@ -762,7 +762,7 @@ func TestCodecsEntriesCoversEveryMedia(t *testing.T) {
 	marker := func(any) ([]byte, error) { return []byte("marker"), nil }
 	want := map[string]string{
 		"JSON": MIMEJSON, "XML": MIMEXML, "TOML": MIMETOML, "YAML": MIMEYAML,
-		"MsgPack": MIMEMsgPack, "Protobuf": MIMEProtobuf, "CBOR": MIMECBOR, "BSON": MIMEBSON,
+		"MsgPack": MIMEMsgpack, "Protobuf": MIMEProtobuf, "CBOR": MIMECBOR, "BSON": MIMEBSON,
 	}
 	seen := make(map[string]bool)
 

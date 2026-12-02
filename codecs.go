@@ -8,7 +8,7 @@ import (
 
 var mediaOffers = [8]string{
 	MIMEJSON, MIMEXML, MIMETOML, MIMEYAML,
-	MIMEMsgPack, MIMEProtobuf, MIMECBOR, MIMEBSON,
+	MIMEMsgpack, MIMEProtobuf, MIMECBOR, MIMEBSON,
 }
 
 // Encoder 把值编码成媒体类型的字节；Content-Type 由格式的媒体类型决定。
@@ -103,7 +103,7 @@ func (c *Codecs) resolve() {
 	parsed := make([]string, 0, len(mediaOffers))
 	c.entries = map[string]Codec{
 		MIMEJSON: c.JSON, MIMEXML: c.XML, MIMETOML: c.TOML,
-		MIMEYAML: c.YAML, MIMEMsgPack: c.MsgPack, MIMEProtobuf: c.Protobuf,
+		MIMEYAML: c.YAML, MIMEMsgpack: c.MsgPack, MIMEProtobuf: c.Protobuf,
 		MIMECBOR: c.CBOR, MIMEBSON: c.BSON,
 	}
 

@@ -7,7 +7,7 @@ func JSON[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v, mie
 func XML[T any](v T) *mie.Result[T]      { return new(mie.Result[T]).Data(v, mie.MIMEXML) }
 func TOML[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v, mie.MIMETOML) }
 func YAML[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v, mie.MIMEYAML) }
-func MsgPack[T any](v T) *mie.Result[T]  { return new(mie.Result[T]).Data(v, mie.MIMEMsgPack) }
+func MsgPack[T any](v T) *mie.Result[T]  { return new(mie.Result[T]).Data(v, mie.MIMEMsgpack) }
 func Protobuf[T any](v T) *mie.Result[T] { return new(mie.Result[T]).Data(v, mie.MIMEProtobuf) }
 func CBOR[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v, mie.MIMECBOR) }
 func BSON[T any](v T) *mie.Result[T]     { return new(mie.Result[T]).Data(v, mie.MIMEBSON) }

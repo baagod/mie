@@ -23,7 +23,7 @@ const (
 	MIMEYAML               = "application/yaml"
 	MIMECBOR               = "application/cbor"
 	MIMEBSON               = "application/bson"
-	MIMEMsgPack            = "application/msgpack"
+	MIMEMsgpack            = "application/msgpack"
 	MIMEProtobuf           = "application/x-protobuf"
 	MIMECSS                = "text/css"
 	MIMECSV                = "text/csv"

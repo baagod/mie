@@ -615,7 +615,7 @@ func TestBindBodyUsesConfiguredDecoder(t *testing.T) {
 	r.Post("/decode", func(c *Ctx, in string) string { return in })
 
 	req := httptest.NewRequest(http.MethodPost, "/decode", strings.NewReader("raw"))
-	req.Header.Set(HeaderContentType, MIMEMsgPack)
+	req.Header.Set(HeaderContentType, MIMEMsgpack)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 
