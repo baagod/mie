@@ -347,7 +347,7 @@ func TestBindFormPOSTUsesBody(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/form?q=url", strings.NewReader("name=alice&page=3"))
-	req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 	r.ServeHTTP(httptest.NewRecorder(), req)
 
 	if got.Name != "alice" || got.Page != 3 || got.Q != "url" {
@@ -364,7 +364,7 @@ func TestBindFormQueryOverridesBody(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/form?name=query", strings.NewReader("name=body"))
-	req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 	r.ServeHTTP(httptest.NewRecorder(), req)
 
 	if got.Name != "query" {
@@ -381,7 +381,7 @@ func TestBindFormQueryFallback(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/form?name=alice", strings.NewReader("page=3"))
-	req.Header.Set(HeaderContentType, MIMEFormUrlencoded+"; charset=utf-8")
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded+"; charset=utf-8")
 	r.ServeHTTP(httptest.NewRecorder(), req)
 
 	if got.Name != "alice" || got.Page != 3 {
@@ -520,7 +520,7 @@ func TestBindSourceOrder(t *testing.T) {
 		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
 
 		req := httptest.NewRequest(http.MethodPost, "/q?name=query", strings.NewReader("name=form"))
-		req.Header.Set("Content-Type", MIMEFormUrlencoded)
+		req.Header.Set("Content-Type", MIMEFormURLEncoded)
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 
@@ -537,7 +537,7 @@ func TestBindSourceOrder(t *testing.T) {
 		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
 
 		req := httptest.NewRequest(http.MethodPost, "/q", strings.NewReader("name=form"))
-		req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+		req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 
@@ -554,7 +554,7 @@ func TestBindSourceOrder(t *testing.T) {
 		r.Post("/q", func(c *Ctx, v in) []string { return v.Name })
 
 		req := httptest.NewRequest(http.MethodPost, "/q?name=q", strings.NewReader("name=a&name=b"))
-		req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+		req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 
@@ -571,7 +571,7 @@ func TestBindSourceOrder(t *testing.T) {
 		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
 
 		req := httptest.NewRequest(http.MethodPost, "/q?name=", strings.NewReader("name=form"))
-		req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+		req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 
@@ -588,7 +588,7 @@ func TestBindSourceOrder(t *testing.T) {
 		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
 
 		req := httptest.NewRequest(http.MethodPost, "/q?name=query", strings.NewReader("x=1"))
-		req.Header.Set("Content-Type", MIMEFormUrlencoded)
+		req.Header.Set("Content-Type", MIMEFormURLEncoded)
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 
@@ -828,7 +828,7 @@ func TestBindParseFormError(t *testing.T) {
 	r.Post("/f", func(c *Ctx, v in) int { return v.Page })
 
 	req := httptest.NewRequest(http.MethodPost, "/f", strings.NewReader("a=%zz"))
-	req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid URL escape") {
@@ -845,7 +845,7 @@ func TestBindFormParseQueryError(t *testing.T) {
 	r.Post("/f", func(c *Ctx, v in) string { return v.Name })
 
 	req := httptest.NewRequest(http.MethodPost, "/f?x=%zz", strings.NewReader("name=alice"))
-	req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 
@@ -904,7 +904,7 @@ func TestBindCookieOnlyPOSTLeavesBody(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/c", strings.NewReader("raw=body"))
-	req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 	req.AddCookie(&http.Cookie{Name: "sid", Value: "abc"})
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)

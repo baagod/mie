@@ -148,7 +148,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Run 在 addr 上监听，空则 ":8080"。certFiles 传两个路径（cert、key）时走 HTTPS。
 func (a *App) Run(addr string, certFiles ...string) error {
 	if len(certFiles) != 0 && len(certFiles) != 2 {
-		return fmt.Errorf("mie: Run needs 0 or 2 cert files (cert, key), got %d", len(certFiles))
+		return fmt.Errorf("mie: run needs 0 or 2 cert files (cert, key), got %d", len(certFiles))
 	}
 
 	l, err := net.Listen("tcp", cmp.Or(addr, ":8080"))

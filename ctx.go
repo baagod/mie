@@ -359,7 +359,7 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 	}
 
 	ct := c.ContentType(true)
-	if ct == MIMEFormUrlencoded || ct == MIMEMultipartForm {
+	if ct == MIMEFormURLEncoded || ct == MIMEMultipartForm {
 		return
 	}
 
@@ -370,7 +370,7 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 
 	var b []byte
 	if b, err = c.Body(); err != nil {
-		return fmt.Errorf("bind body: %w", err)
+		return fmt.Errorf("mie: bind body: %w", err)
 	}
 
 	// chunked 请求的 ContentLength 是 -1，早退判断拦不住零字节 body；
@@ -402,7 +402,7 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 func (c *Ctx) Next() (err error) {
 	c.index++
 	if c.index >= len(c.chain) {
-		return errors.New("mie: Next called after the end of the chain")
+		return errors.New("mie: next called after the end of the chain")
 	}
 	if err = c.chain[c.index](c); err != nil {
 		c.index = len(c.chain) // 错误之后链不可恢复

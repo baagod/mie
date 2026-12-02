@@ -15,8 +15,8 @@ func TOML[T any](v T) *mie.Result[T] { return new(mie.Result[T]).Data(v, mie.MIM
 // YAML 以 application/yaml 输出 v，忽略 Accept 协商。
 func YAML[T any](v T) *mie.Result[T] { return new(mie.Result[T]).Data(v, mie.MIMEYAML) }
 
-// MsgPack 以 application/msgpack 输出 v，忽略 Accept 协商。
-func MsgPack[T any](v T) *mie.Result[T] { return new(mie.Result[T]).Data(v, mie.MIMEMsgpack) }
+// Msgpack 以 application/msgpack 输出 v，忽略 Accept 协商。
+func Msgpack[T any](v T) *mie.Result[T] { return new(mie.Result[T]).Data(v, mie.MIMEMsgpack) }
 
 // Protobuf 以 application/x-protobuf 输出 v，忽略 Accept 协商。
 func Protobuf[T any](v T) *mie.Result[T] { return new(mie.Result[T]).Data(v, mie.MIMEProtobuf) }

@@ -142,7 +142,7 @@ func TestMaxBodyBytesRejects(t *testing.T) {
 		chunked bool // 无 Content-Length：上限只能靠 MaxBytesReader 兜住
 	}{
 		{"json", MIMEJSON, `{"name":"0123456789"}`, false},
-		{"form", MIMEFormUrlencoded, "name=" + strings.Repeat("a", 100), false},
+		{"form", MIMEFormURLEncoded, "name=" + strings.Repeat("a", 100), false},
 		{"chunked", MIMEJSON, `{"name":"0123456789"}`, true},
 	}
 
@@ -606,7 +606,7 @@ func TestBindBodyStructuredSuffixUsesBaseDecoder(t *testing.T) {
 }
 
 func TestBindBodyUsesConfiguredDecoder(t *testing.T) {
-	r := New(Config{Codecs: Codecs{MsgPack: Codec{
+	r := New(Config{Codecs: Codecs{Msgpack: Codec{
 		Decode: func(b []byte, in any) error {
 			p, ok := in.(*string)
 			if !ok {

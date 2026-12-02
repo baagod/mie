@@ -311,7 +311,7 @@ func TestCtxValueFallsBackToRequestContext(t *testing.T) {
 func TestCtxFormQueryOverridesForm(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/form?page=2&tags=b&tags=d",
 		strings.NewReader("page=1&tags=a&tags=c&only=form"))
-	req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 	c := newTestCtx(httptest.NewRecorder(), req)
 
 	if got := c.Form[int]("page"); got != 2 {
@@ -332,7 +332,7 @@ func TestCtxFormQueryOverridesForm(t *testing.T) {
 func TestCtxFormEmptyQueryOverridesForm(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/form?empty=&num=",
 		strings.NewReader("empty=form&num=7"))
-	req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 	c := newTestCtx(httptest.NewRecorder(), req)
 
 	if got := c.Form[string]("empty"); got != "" {
@@ -481,7 +481,7 @@ func (b *countingBody) Read(p []byte) (int, error) {
 // 锁定：Form 吞掉坏 body 的错误后，随后的 Bind 仍要 400，不能返回 200 空值。
 func TestCtxFormBadBodyThenBind(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("a=%zz"))
-	req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 	c := newTestCtx(httptest.NewRecorder(), req)
 
 	if got := c.Form[string]("a"); got != "" {
@@ -500,7 +500,7 @@ func TestCtxFormBadBodyThenBind(t *testing.T) {
 // 锁定：先 Form 后 Bind 共用同一份解析结果。
 func TestCtxFormThenBindSharesValues(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=form"))
-	req.Header.Set(HeaderContentType, MIMEFormUrlencoded)
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
 	c := newTestCtx(httptest.NewRecorder(), req)
 
 	if got := c.Form[string]("name"); got != "form" {

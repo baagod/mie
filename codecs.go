@@ -29,13 +29,13 @@ type Codecs struct {
 	XML      Codec
 	TOML     Codec
 	YAML     Codec
-	MsgPack  Codec
+	Msgpack  Codec
 	Protobuf Codec
 	CBOR     Codec
 	BSON     Codec
 
 	// Order 是 Accept 通配时的优先级：列出的媒体按此顺序排在前，其余按声明序
-	// （JSON、XML、TOML、YAML、MsgPack、Protobuf、CBOR、BSON）追加。
+	// （JSON、XML、TOML、YAML、Msgpack、Protobuf、CBOR、BSON）追加。
 	// 条目必须是裸媒体类型（小写、不带参数），否则 New 会 panic。
 	Order []string
 
@@ -103,7 +103,7 @@ func (c *Codecs) resolve() {
 	parsed := make([]string, 0, len(mediaOffers))
 	c.entries = map[string]Codec{
 		MIMEJSON: c.JSON, MIMEXML: c.XML, MIMETOML: c.TOML,
-		MIMEYAML: c.YAML, MIMEMsgpack: c.MsgPack, MIMEProtobuf: c.Protobuf,
+		MIMEYAML: c.YAML, MIMEMsgpack: c.Msgpack, MIMEProtobuf: c.Protobuf,
 		MIMECBOR: c.CBOR, MIMEBSON: c.BSON,
 	}
 

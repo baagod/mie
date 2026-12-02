@@ -37,7 +37,7 @@ const (
 	MIMEJPEG               = "image/jpeg"
 	MIMEWebP               = "image/webp"
 	MIMEMultipartForm      = "multipart/form-data"
-	MIMEFormUrlencoded     = "application/x-www-form-urlencoded"
+	MIMEFormURLEncoded     = "application/x-www-form-urlencoded"
 	MIMEOctetStream        = "application/octet-stream"
 	MIMEContentTypeNosniff = "nosniff"
 )

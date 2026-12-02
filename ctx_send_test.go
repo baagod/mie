@@ -434,7 +434,7 @@ func TestSendUsesConfiguredEncoder(t *testing.T) {
 
 // 媒体填了编码器即提供该格式：协商与编码都用这张表。
 func TestSendConfiguredMedia(t *testing.T) {
-	r := New(Config{Codecs: Codecs{MsgPack: Codec{Encode: func(any) ([]byte, error) {
+	r := New(Config{Codecs: Codecs{Msgpack: Codec{Encode: func(any) ([]byte, error) {
 		return []byte("msgpack"), nil
 	}}}})
 	r.Get("/user", func(c *Ctx, _ struct{}) map[string]string {
@@ -459,7 +459,7 @@ func TestSendConfiguredMedia(t *testing.T) {
 
 // 显式格式声明的媒体类型同样走该媒体的编码器，与 Accept 无关。
 func TestSendFormattedUsesConfiguredEncoder(t *testing.T) {
-	r := New(Config{Codecs: Codecs{MsgPack: Codec{Encode: func(any) ([]byte, error) {
+	r := New(Config{Codecs: Codecs{Msgpack: Codec{Encode: func(any) ([]byte, error) {
 		return []byte("msgpack"), nil
 	}}}})
 	r.Get("/user", func(c *Ctx, _ struct{}) *Result[map[string]string] {
@@ -484,7 +484,7 @@ func TestSendFormattedUsesConfiguredEncoder(t *testing.T) {
 func TestCodecsOrderControlsPriority(t *testing.T) {
 	r := New(Config{Codecs: Codecs{
 		TOML:    Codec{Encode: func(any) ([]byte, error) { return []byte("toml"), nil }},
-		MsgPack: Codec{Encode: func(any) ([]byte, error) { return []byte("msgpack"), nil }},
+		Msgpack: Codec{Encode: func(any) ([]byte, error) { return []byte("msgpack"), nil }},
 		Order:   []string{MIMEMsgpack, MIMETOML},
 	}})
 	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")
@@ -503,7 +503,7 @@ func TestCodecsOrderControlsPriority(t *testing.T) {
 	}
 }
 
-// resolve 的优先级：Order 里列出的在前，其余按声明序（JSON、XML、TOML、YAML、MsgPack、Protobuf、CBOR、BSON）。
+// resolve 的优先级：Order 里列出的在前，其余按声明序（JSON、XML、TOML、YAML、Msgpack、Protobuf、CBOR、BSON）。
 func TestCodecsResolveOrder(t *testing.T) {
 	enc := Encoder(func(any) ([]byte, error) { return nil, nil })
 
@@ -514,17 +514,17 @@ func TestCodecsResolveOrder(t *testing.T) {
 		want []string
 	}{
 		{"default", Codecs{}, nil, []string{MIMEJSON, MIMEXML}},
-		{"media appended", Codecs{MsgPack: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMEMsgpack}},
+		{"media appended", Codecs{Msgpack: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMEMsgpack}},
 		{"declaration order", Codecs{YAML: Codec{Encode: enc}, TOML: Codec{Encode: enc}},
 			nil, []string{MIMEJSON, MIMEXML, MIMETOML, MIMEYAML}},
-		{"order pulls media forward", Codecs{MsgPack: Codec{Encode: enc}}, []string{MIMEMsgpack},
+		{"order pulls media forward", Codecs{Msgpack: Codec{Encode: enc}}, []string{MIMEMsgpack},
 			[]string{MIMEMsgpack, MIMEJSON, MIMEXML}},
 		{"order reorders builtins", Codecs{}, []string{MIMEXML, MIMEJSON}, []string{MIMEXML, MIMEJSON}},
 		{"order skips unimplemented", Codecs{}, []string{MIMEMsgpack}, []string{MIMEJSON, MIMEXML}},
-		{"decode-only media not offered", Codecs{MsgPack: Codec{Decode: func([]byte, any) error { return nil }}},
+		{"decode-only media not offered", Codecs{Msgpack: Codec{Decode: func([]byte, any) error { return nil }}},
 			nil, []string{MIMEJSON, MIMEXML}},
 		{"all media", Codecs{
-			TOML: Codec{Encode: enc}, YAML: Codec{Encode: enc}, MsgPack: Codec{Encode: enc},
+			TOML: Codec{Encode: enc}, YAML: Codec{Encode: enc}, Msgpack: Codec{Encode: enc},
 			Protobuf: Codec{Encode: enc}, CBOR: Codec{Encode: enc}, BSON: Codec{Encode: enc},
 		}, nil, []string{
 			MIMEJSON, MIMEXML, MIMETOML, MIMEYAML, MIMEMsgpack, MIMEProtobuf, MIMECBOR, MIMEBSON,
@@ -770,7 +770,7 @@ func TestCodecsEntriesCoversEveryMedia(t *testing.T) {
 	marker := func(any) ([]byte, error) { return []byte("marker"), nil }
 	want := map[string]string{
 		"JSON": MIMEJSON, "XML": MIMEXML, "TOML": MIMETOML, "YAML": MIMEYAML,
-		"MsgPack": MIMEMsgpack, "Protobuf": MIMEProtobuf, "CBOR": MIMECBOR, "BSON": MIMEBSON,
+		"Msgpack": MIMEMsgpack, "Protobuf": MIMEProtobuf, "CBOR": MIMECBOR, "BSON": MIMEBSON,
 	}
 	seen := make(map[string]bool)
 

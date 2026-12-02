@@ -71,7 +71,7 @@ r := mie.New(mie.Config{
             Encode: yaml.Marshal,
             Decode: yaml.Unmarshal,
         },
-        // 另支持 TOML、MsgPack、Protobuf、CBOR、BSON（JSON、XML 已内置，可覆盖）
+        // 另支持 TOML、Msgpack、Protobuf、CBOR、BSON（JSON、XML 已内置，可覆盖）
         // 调整默认响应格式和请求 Accept 头通配优先级
         Order: []string{mie.MIMEYAML, mie.MIMEJSON},
     },

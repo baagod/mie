@@ -18,7 +18,7 @@ func TestConstructors(t *testing.T) {
 		{"xml", XML(v), mie.MIMEXML},
 		{"toml", TOML(v), mie.MIMETOML},
 		{"yaml", YAML(v), mie.MIMEYAML},
-		{"msgpack", MsgPack(v), mie.MIMEMsgpack},
+		{"msgpack", Msgpack(v), mie.MIMEMsgpack},
 		{"protobuf", Protobuf(v), mie.MIMEProtobuf},
 		{"cbor", CBOR(v), mie.MIMECBOR},
 		{"bson", BSON(v), mie.MIMEBSON},
