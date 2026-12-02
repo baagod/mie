@@ -4,6 +4,8 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-03
+
 ### Fixed
 
 - **显式声明的结构化媒体不再 500。** `c.Type("application/problem+json")` 或 `res.As("application/vnd.api+json")` 过去查不到编码器，返回 500；现在按同 top-level 的结构化后缀回退到基类型（`application/problem+json` 用 JSON 编码器），响应头仍保留声明时的原媒体。`image/svg+xml` 这类不同 top-level 不会借用 `application/xml` 的编码器，`[]byte` 仍按原样写出。
