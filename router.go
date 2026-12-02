@@ -20,10 +20,8 @@ type Router struct {
 	in          reflect.Type // 本层中间件声明的 IN，nil 表示没有
 }
 
-// Use 追加中间件，只影响之后注册的路由。
-// 中间件是 HandlerFunc[IN, OUT]：必须调用 c.Next() 推进链；返回 nil 表示不写 body。
-// 同层中间件的 IN 必须相同；带 IN 的 Use 之后本层注册的每条路由（含无输入路由）IN 必须与之一致，否则 panic。
-// 子组是新的注册面，不继承这条约束。
+// Use 追加中间件，只影响之后注册的路由；中间件必须调用 c.Next() 推进链。
+// 同层中间件的 IN 必须相同；本层后续路由（含无输入路由）的 IN 必须与之一致，否则 panic。
 func (r *Router) Use[IN, OUT any](m HandlerFunc[IN, OUT]) *Router {
 	if m == nil {
 		panic("mie: Use requires a non-nil middleware")
@@ -97,9 +95,26 @@ func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, O
 	return r
 }
 
-// snapshot 用相对当前前缀的 prefix 派生注册面：中间件是独立副本，之后父层的 Use 不影响它。
-// IN 约束不随快照继承：子组是新的注册面，路由的 IN 由子组自己决定。
-// prefix 为空表示沿用当前前缀。
+// mieCtxCarrier 判定 C 是否指针嵌入了 *Ctx：值嵌入时方法只提升给 *C，值 C 拿不到 mieCtx。
+type mieCtxCarrier interface{ mieCtx() *Ctx }
+
+func (c *Ctx) mieCtx() *Ctx { return c }
+
+// WithContext 为每个请求用 factory 构造上下文 C，处理器接收 *C。
+func (r *Router) WithContext[C mieCtxCarrier](factory func(*Ctx) *C) *TypedRouter[*C] {
+	if factory == nil || reflect.TypeFor[C]().Kind() != reflect.Struct {
+		panic("mie: WithContext requires a non-nil factory and a struct context")
+	}
+	return &TypedRouter[*C]{r: r.snapshot(""), key: new(int), factory: func(c *Ctx) *C {
+		if tc := factory(c); tc != nil && (*tc).mieCtx() == c {
+			return tc
+		}
+		panic("mie: WithContext factory returned nil or a " + reflect.TypeFor[*C]().String() + " with wrong *Ctx")
+	}}
+}
+
+// snapshot 以相对当前前缀的 prefix 派生注册面；prefix 为空表示沿用当前前缀。
+// 中间件是独立副本，IN 约束不随快照继承。
 func (r *Router) snapshot(prefix string) *Router {
 	return &Router{
 		app:         r.app,

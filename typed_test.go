@@ -249,28 +249,27 @@ func TestWithContextFactoryNilPanics(t *testing.T) {
 
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/nil", nil))
 
-	if s, _ := got.(string); s != "mie: WithContext factory returned nil or a *C with wrong *Ctx" {
+	if s, _ := got.(string); s != "mie: WithContext factory returned nil or a *mie.typedApp with wrong *Ctx" {
 		t.Fatalf("panic = %v, want factory returned nil or wrong *Ctx", got)
 	}
 }
 
 // 工厂返回的 *C 里的 *Ctx 必须就是本次请求的 c；遗忘字段或值嵌入拷贝都会在这里暴露。
 func TestWithContextRejectsCopiedCtx(t *testing.T) {
-	const want = "mie: WithContext factory returned nil or a *C with wrong *Ctx"
-
 	cases := []struct {
 		name string
 		run  func(r *App)
+		want string
 	}{
 		{"nil-ctx", func(r *App) {
 			r.WithContext(func(*Ctx) *typedApp { return &typedApp{} }).
 				Get[struct{}, string]("/x", func(*typedApp, struct{}) string { return "x" })
-		}},
+		}, "mie: WithContext factory returned nil or a *mie.typedApp with wrong *Ctx"},
 		{"nested-value", func(r *App) {
 			r.WithContext(func(*Ctx) *typedValueNested {
 				return &typedValueNested{typedValueInner: &typedValueInner{}}
 			}).Get[struct{}, string]("/x", func(*typedValueNested, struct{}) string { return "x" })
-		}},
+		}, "mie: WithContext factory returned nil or a *mie.typedValueNested with wrong *Ctx"},
 	}
 
 	for _, tc := range cases {
@@ -284,8 +283,8 @@ func TestWithContextRejectsCopiedCtx(t *testing.T) {
 
 			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
 
-			if s, _ := got.(string); s != want {
-				t.Fatalf("panic = %v, want %q", got, want)
+			if s, _ := got.(string); s != tc.want {
+				t.Fatalf("panic = %v, want %q", got, tc.want)
 			}
 		})
 	}
@@ -400,4 +399,144 @@ func TestTypedRouterVerbs(t *testing.T) {
 			t.Fatalf("%s /verb: status = %d, body = %s, want 200 and alice", method, rec.Code, rec.Body.String())
 		}
 	}
+}
+
+// typedAdmin 指针嵌入 typedApp：WithContext 派的 D 必须是结构体类型，且沿指针链摸到本次 *Ctx。
+type typedAdmin struct {
+	*typedApp
+	Level string
+}
+
+// 父上下文惰性构造：只打 C 路由时 D 的工厂不跑，打 D 路由时父与子各构造一次。
+func TestTypedWithContextParentIsLazy(t *testing.T) {
+	var appRuns, adminRuns int
+	r := New()
+	app := r.WithContext(func(c *Ctx) *typedApp { appRuns++; return &typedApp{Ctx: c} })
+	admin := app.WithContext[typedAdmin](func(a *typedApp) *typedAdmin {
+		adminRuns++
+		return &typedAdmin{typedApp: a}
+	})
+	app.Get("/plain", func(a *typedApp, _ struct{}) string { return "ok" })
+	admin.Get("/admin", func(a *typedAdmin, _ struct{}) string { return "ok" })
+
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/plain", nil))
+	if appRuns != 1 || adminRuns != 0 {
+		t.Fatalf("after /plain: app = %d, admin = %d, want 1 and 0", appRuns, adminRuns)
+	}
+
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/admin", nil))
+	if appRuns != 2 || adminRuns != 1 {
+		t.Fatalf("after /admin: app = %d, admin = %d, want 2 and 1", appRuns, adminRuns)
+	}
+}
+
+// 同一请求里 C 中间件与 D 的工厂必须拿到同一个父实例，否则两层状态会分叉。
+func TestTypedWithContextReusesParent(t *testing.T) {
+	var middleware, parent *typedApp
+	r := New()
+	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
+	app.Use(func(a *typedApp, _ struct{}) error {
+		middleware = a
+		return a.Next()
+	})
+	admin := app.WithContext[typedAdmin](func(a *typedApp) *typedAdmin {
+		parent = a
+		return &typedAdmin{typedApp: a}
+	})
+	admin.Get("/x", func(a *typedAdmin, _ struct{}) string { return "ok" })
+
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+
+	if middleware == nil || parent != middleware {
+		t.Fatalf("middleware = %p, factory parent = %p, want same instance", middleware, parent)
+	}
+}
+
+// 派生不丢前缀：Group 之后再 WithContext，pattern 仍拼在父前缀下，且两层共享同一个父实例。
+func TestTypedWithContextInheritsPrefix(t *testing.T) {
+	var fromMiddleware, fromHandler *typedApp
+	r := New()
+	app := r.Group("/api").WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
+	app.Use(func(a *typedApp, _ struct{}) error { fromMiddleware = a; return a.Next() })
+	admin := app.Group("/admin").WithContext[typedAdmin](func(a *typedApp) *typedAdmin {
+		return &typedAdmin{typedApp: a}
+	})
+	admin.Get("/x", func(a *typedAdmin, _ struct{}) string { fromHandler = a.typedApp; return "ok" })
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/x", nil))
+
+	if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
+		t.Fatalf("/api/admin/x: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if fromMiddleware == nil || fromHandler != fromMiddleware {
+		t.Fatalf("group lost the layer cache: middleware = %p, handler = %p", fromMiddleware, fromHandler)
+	}
+}
+
+// D 工厂返回 nil 属于配置错误：首次请求 panic，被 recoverer 接住并报出具体上下文类型。
+func TestTypedWithContextFactoryNilPanics(t *testing.T) {
+	var got any
+	r := New(Config{RecoverHandler: func(_ *Ctx, p *Panic) error {
+		got = p.Value
+		return nil
+	}})
+	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
+	app.WithContext[typedAdmin](func(*typedApp) *typedAdmin { return nil }).
+		Get[struct{}, string]("/nil", func(*typedAdmin, struct{}) string { return "x" })
+
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/nil", nil))
+
+	want := "mie: WithContext factory returned nil or a *mie.typedAdmin with wrong *Ctx"
+	if s, _ := got.(string); s != want {
+		t.Fatalf("panic = %v, want %q", got, want)
+	}
+}
+
+// 每层有独立缓存键：同类型派生也是独立一层，工厂照常执行。
+func TestTypedWithContextSameTypeKeepsLayers(t *testing.T) {
+	var appRuns, againRuns int
+	var middleware, handler *typedApp
+	r := New()
+	app := r.WithContext(func(c *Ctx) *typedApp { appRuns++; return &typedApp{Ctx: c} })
+	app.Use(func(a *typedApp, _ struct{}) error { middleware = a; return a.Next() })
+	again := app.WithContext[typedApp](func(a *typedApp) *typedApp {
+		againRuns++
+		return &typedApp{Ctx: a.Ctx}
+	})
+	again.Get("/x", func(a *typedApp, _ struct{}) string { handler = a; return "ok" })
+
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+
+	if appRuns != 1 || againRuns != 1 || handler == middleware {
+		t.Fatalf("app = %d, again = %d, same pointer = %v", appRuns, againRuns, handler == middleware)
+	}
+}
+
+// 祖先同类型也必须是独立一层：app → admin → 派生回 *typedApp。
+func TestTypedWithContextAncestorSameType(t *testing.T) {
+	var appRuns, backRuns int
+	var middleware, handler *typedApp
+	r := New()
+	app := r.WithContext(func(c *Ctx) *typedApp { appRuns++; return &typedApp{Ctx: c} })
+	app.Use(func(a *typedApp, _ struct{}) error { middleware = a; return a.Next() })
+	admin := app.WithContext[typedAdmin](func(a *typedApp) *typedAdmin { return &typedAdmin{typedApp: a} })
+	back := admin.WithContext[typedApp](func(a *typedAdmin) *typedApp {
+		backRuns++
+		return &typedApp{Ctx: a.Ctx}
+	})
+	back.Get("/x", func(a *typedApp, _ struct{}) string { handler = a; return "ok" })
+
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+
+	if appRuns != 1 || backRuns != 1 || handler == middleware {
+		t.Fatalf("app = %d, back = %d, same pointer = %v", appRuns, backRuns, handler == middleware)
+	}
+}
+
+func TestTypedWithContextRequiresFactory(t *testing.T) {
+	app := New().WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
+	mustPanicWith(t, "mie: WithContext requires a non-nil factory", func() {
+		app.WithContext[typedAdmin](nil)
+	})
 }
