@@ -303,7 +303,11 @@ func TestBindNestedStructBody(t *testing.T) {
 		return v.Profile.Name + "|" + strings.Join(v.Tags, ",")
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/nested", strings.NewReader(`{"profile":{"name":"alice"},"tags":["a","b"]}`))
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/nested",
+		strings.NewReader(`{"profile":{"name":"alice"},"tags":["a","b"]}`),
+	)
 	req.Header.Set(HeaderContentType, MIMEJSON)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)

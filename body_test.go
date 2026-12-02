@@ -23,7 +23,11 @@ func TestBindBodyOnlyExplicitJSONFields(t *testing.T) {
 	})
 
 	// 只有 CT 明确是 JSON 才解 body；键名精确匹配：Extra 写字段，extra/unknown 忽略。
-	req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`{"name":"alice","Extra":"hack","extra":"low","unknown":1}`))
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/users",
+		strings.NewReader(`{"name":"alice","Extra":"hack","extra":"low","unknown":1}`),
+	)
 	req.Header.Set(HeaderContentType, MIMEJSON)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)

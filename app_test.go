@@ -587,8 +587,11 @@ func TestCanceledRequestWritesNoBody(t *testing.T) {
 	if rec.Body.Len() != 0 {
 		t.Fatalf("body = %q, want empty", rec.Body.String())
 	}
-	if out := buf.String(); !strings.Contains(out, "msg=access") || !strings.Contains(out, "status=499") || !strings.Contains(out, "level=INFO") {
-		t.Fatalf("日志 = %q，want msg=access、status=499、level=INFO", out)
+	out := buf.String()
+	for _, want := range []string{"msg=access", "status=499", "level=INFO"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("日志 = %q，缺少 %q", out, want)
+		}
 	}
 }
 

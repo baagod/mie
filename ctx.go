@@ -91,8 +91,12 @@ func (c *Ctx) Body() (b []byte, err error) {
 		return c.body.b, c.body.err
 	}
 
+	n := c.R.ContentLength
 	maxBody := c.app.config.MaxBodyBytes
-	if n := c.R.ContentLength; n > 0 && n <= preallocBody && (maxBody <= 0 || n <= maxBody) {
+	fitsPrealloc := n > 0 && n <= preallocBody
+	withinLimit := maxBody <= 0 || n <= maxBody
+
+	if fitsPrealloc && withinLimit {
 		// 按声明的长度预分配容量，读到 EOF 为止。
 		// 容量留 1 字节余量，让「长度正好」的常见情况在 EOF 处不再扩容。
 		for b = make([]byte, 0, n+1); ; {

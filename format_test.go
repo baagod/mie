@@ -515,12 +515,20 @@ func TestCodecsResolveOrder(t *testing.T) {
 	}{
 		{"default", Codecs{}, nil, []string{MIMEJSON, MIMEXML}},
 		{"media appended", Codecs{MsgPack: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMEMsgpack}},
-		{"declaration order", Codecs{YAML: Codec{Encode: enc}, TOML: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMETOML, MIMEYAML}},
-		{"order pulls media forward", Codecs{MsgPack: Codec{Encode: enc}}, []string{MIMEMsgpack}, []string{MIMEMsgpack, MIMEJSON, MIMEXML}},
+		{"declaration order", Codecs{YAML: Codec{Encode: enc}, TOML: Codec{Encode: enc}},
+			nil, []string{MIMEJSON, MIMEXML, MIMETOML, MIMEYAML}},
+		{"order pulls media forward", Codecs{MsgPack: Codec{Encode: enc}}, []string{MIMEMsgpack},
+			[]string{MIMEMsgpack, MIMEJSON, MIMEXML}},
 		{"order reorders builtins", Codecs{}, []string{MIMEXML, MIMEJSON}, []string{MIMEXML, MIMEJSON}},
 		{"order skips unimplemented", Codecs{}, []string{MIMEMsgpack}, []string{MIMEJSON, MIMEXML}},
-		{"decode-only media not offered", Codecs{MsgPack: Codec{Decode: func([]byte, any) error { return nil }}}, nil, []string{MIMEJSON, MIMEXML}},
-		{"all media", Codecs{TOML: Codec{Encode: enc}, YAML: Codec{Encode: enc}, MsgPack: Codec{Encode: enc}, Protobuf: Codec{Encode: enc}, CBOR: Codec{Encode: enc}, BSON: Codec{Encode: enc}}, nil, []string{MIMEJSON, MIMEXML, MIMETOML, MIMEYAML, MIMEMsgpack, MIMEProtobuf, MIMECBOR, MIMEBSON}},
+		{"decode-only media not offered", Codecs{MsgPack: Codec{Decode: func([]byte, any) error { return nil }}},
+			nil, []string{MIMEJSON, MIMEXML}},
+		{"all media", Codecs{
+			TOML: Codec{Encode: enc}, YAML: Codec{Encode: enc}, MsgPack: Codec{Encode: enc},
+			Protobuf: Codec{Encode: enc}, CBOR: Codec{Encode: enc}, BSON: Codec{Encode: enc},
+		}, nil, []string{
+			MIMEJSON, MIMEXML, MIMETOML, MIMEYAML, MIMEMsgpack, MIMEProtobuf, MIMECBOR, MIMEBSON,
+		}},
 	}
 
 	for _, tc := range tests {

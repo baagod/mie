@@ -73,7 +73,7 @@ func scan(t reflect.Type) *plan {
 		return p
 	}
 
-	for i := 0; i < t.NumField(); i++ {
+	for i := range t.NumField() {
 		sf := t.Field(i)
 		if !sf.IsExported() { // 未导出字段
 			continue

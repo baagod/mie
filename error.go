@@ -17,7 +17,7 @@ func (e *Error) Error() string { return e.Text }
 // NewError 构造 Error；省略 text 时用 http.StatusText(code)。
 func NewError(code int, text ...string) *Error {
 	if len(text) > 0 {
-		return &Error{code, text[0]}
+		return &Error{Status: code, Text: text[0]}
 	}
 	return &Error{Status: code, Text: http.StatusText(code)}
 }
