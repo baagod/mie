@@ -347,6 +347,28 @@ func TestSendStructuredSuffixAccept(t *testing.T) {
 	}
 }
 
+// 显式声明的结构化媒体用基类型编码器，响应头保留原媒体。
+func TestSendExplicitSuffixMediaUsesBaseEncoder(t *testing.T) {
+	r := New()
+	r.Get("/problem", func(c *Ctx, _ struct{}) error {
+		c.Type("application/problem+json")
+		return c.Send(map[string]string{"title": "boom"})
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/problem", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get(HeaderContentType); got != "application/problem+json" {
+		t.Fatalf("Content-Type = %q, want application/problem+json", got)
+	}
+	if body := rec.Body.String(); body != `{"title":"boom"}` {
+		t.Fatalf("body = %q, want JSON", body)
+	}
+}
+
 // 值只能产出自己的类型：accept 只能接受或拒绝，不能把它改标成别的类型。
 func TestSendBytesFeedAccept(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")

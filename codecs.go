@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"encoding/xml"
 	"slices"
+	"strings"
 )
 
 var mediaOffers = [8]string{
@@ -43,33 +44,33 @@ type Codecs struct {
 	entries map[string]Codec // 由 New 填充的媒体表，运行时只读它。
 }
 
-// lookup 查媒体对应的编解码器条目：精确命中优先，未命中再按 baseMedia 去参数、转小写。
-// 协商结果多是表里的裸媒体，精确命中省掉常规路径的切分。
-func (c *Codecs) lookup(media string) (Codec, bool) {
-	if codec, ok := c.entries[media]; ok {
+// lookup 查媒体对应的编解码器条目：精确命中优先，未命中按 baseMedia 去参数、转小写，
+// 再按同 top-level 的结构化后缀（+json/+xml 等）回退到基类型。Accept 与 Content-Type 共用这条。
+func (c *Codecs) lookup(media string) (codec Codec, ok bool) {
+	if codec, ok = c.entries[media]; ok {
 		return codec, true
 	}
-	codec, ok := c.entries[baseMedia(media)]
-	return codec, ok
-}
 
-// decoder 查媒体类型对应的解码器；精确媒体没有解码器时，按结构化后缀找同 top-level 的基类型媒体。
-func (c *Codecs) decoder(media string) (Decoder, bool) {
-	if codec, ok := c.entries[media]; ok && codec.Decode != nil {
-		return codec.Decode, true
+	base := baseMedia(media)
+	if codec, ok = c.entries[base]; ok {
+		return codec, true
 	}
 
-	media = baseMedia(media)
-	if codec, ok := c.entries[media]; ok && codec.Decode != nil {
-		return codec.Decode, true
-	}
-
-	for base, codec := range c.entries {
-		if codec.Decode != nil && covers(base, media) {
-			return codec.Decode, true
+	if major, sub, found := strings.Cut(base, "/"); found {
+		if i := strings.LastIndexByte(sub, '+'); i > 0 {
+			codec, ok = c.entries[major+"/"+sub[i+1:]]
+			return
 		}
 	}
 
+	return
+}
+
+// decoder 复用 lookup：Content-Type 的通配符不在表里，直接 415，不会随机挑一个解码器。
+func (c *Codecs) decoder(media string) (Decoder, bool) {
+	if codec, ok := c.lookup(media); ok && codec.Decode != nil {
+		return codec.Decode, true
+	}
 	return nil, false
 }
 

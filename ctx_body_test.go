@@ -605,6 +605,21 @@ func TestBindBodyStructuredSuffixUsesBaseDecoder(t *testing.T) {
 	}
 }
 
+// Content-Type 通配符不在编解码器表里，直接 415，不能随机挑一个解码器。
+func TestBindBodyRejectsWildcardContentType(t *testing.T) {
+	r := New()
+	r.Post("/w", func(c *Ctx, in map[string]string) string { return "ok" })
+
+	req := httptest.NewRequest(http.MethodPost, "/w", strings.NewReader(`{"a":"b"}`))
+	req.Header.Set(HeaderContentType, "*/*")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("status = %d, want 415", rec.Code)
+	}
+}
+
 func TestBindBodyUsesConfiguredDecoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{Msgpack: Codec{
 		Decode: func(b []byte, in any) error {
