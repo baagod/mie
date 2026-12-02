@@ -36,7 +36,7 @@
 - 框架侧每请求分配（空 GET，关访问日志，`pprof -sample_index=alloc_objects`）：只剩 `bytes.Clone`（marshal 输出）16B 和约 1B 的零碎分配，共 17B / 2 次。`Ctx.Send` 往 `Vary` 写的是进程内共享切片 `varyAccept`；`Content-Type`、`X-Content-Type-Options` 同样复用预置切片；codec 表内的媒体不带参数时也不走 `mime.ParseMediaType`（它会无条件建参数 map），改查 codec 表。traceid 的 32B 只在真有人读时才付。
 - 输入侧（JSON 场景 321B / 6 次，其中 2 次是 harness 伪造 body 的 `bytes.NewReader` 48B 与 `io.NopCloser` 16B）：请求体按 `Content-Length` 预分配容量（96B 的 body 分配 97B，留 1 字节余量）；`Ctx.Body` 把结果存在 `Ctx` 字段里；`mime.ParseMediaType` 约 48B 只对带参数或 codec 表外的媒体付；`http.MaxBytesReader` 约 64B 只在 `Content-Length` 未知（chunked）或声明超限时付，其余情况 net/http 的 body 已按声明长度截断。
 - 来源侧：`url.ParseQuery` 约 430B / 4 次（`page`、`sort`），`readCookies` 约 200B / 2 次（单个 cookie）。
-- 绑定侧：`Ctx.Bind` 的结果只由链上还有后续环节的那次绑定写进 `store`（即中间件），处理器自己那次绑定不再装箱；中间件先绑过时处理器仍读到那份值，冻结语义不变。
+- 绑定侧：`Ctx.Bind` 的结果只由链上还有后续环节的那次绑定写进 `bound` 槽（即中间件），处理器自己那次绑定不再装箱；中间件先绑过时处理器仍读到那份值，冻结语义不变。
 
 ## 5. 已知取舍
 

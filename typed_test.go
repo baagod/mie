@@ -33,6 +33,26 @@ func TestWithContextFactoryRunsOnce(t *testing.T) {
 	}
 }
 
+// 锁定：层键按实例而非类型——父层先物化后，同类型的子层不能命中父层缓存。
+func TestWithContextSameTypeLayersStayDistinct(t *testing.T) {
+	r := New()
+	parent := r.WithContext(func(c *Ctx) *typedApp {
+		return &typedApp{Ctx: c, User: "parent"}
+	})
+	parent.Use(func(a *typedApp, _ struct{}) error { return a.Next() })
+	child := parent.WithContext(func(p *typedApp) *typedApp {
+		return &typedApp{Ctx: p.Ctx, User: "child"}
+	})
+	child.Get("/x", func(a *typedApp, _ struct{}) string { return a.User })
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+
+	if got := rec.Body.String(); got != "child" {
+		t.Fatalf("body = %q, want %q（同类型父子层共用了缓存）", got, "child")
+	}
+}
+
 func TestTypedMiddlewareSharesPointer(t *testing.T) {
 	r := New()
 	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
@@ -237,7 +257,7 @@ type typedNestedApp struct{ typedBase }
 type typedValueInner struct{ Ctx }
 type typedValueNested struct{ *typedValueInner }
 
-// 工厂返回 nil 属于配置错误：在首次用到上下文处 panic，而不是把 nil 缓存进 store。
+// 工厂返回 nil 属于配置错误：在首次用到上下文处 panic，而不是把 nil 缓存进 c.typed。
 func TestWithContextFactoryNilPanics(t *testing.T) {
 	var got any
 	r := New(Config{RecoverHandler: func(_ *Ctx, p *Panic) error {

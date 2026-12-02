@@ -57,7 +57,7 @@ app.Get("/me", func(c *AppCtx, _ struct{}) *User {
 
 ### 机制：层键缓存
 
-`typedContext` 用每层 `TypedRouter` 独有的 `key *int` 把工厂结果写进 `c.store`；`typedHandler` 与 `TypedRouter.WithContext`（解析父上下文）都走它。四条性质全部来自这一处：
+`typedContext` 用每层 `TypedRouter` 独有的 `key *int` 把工厂结果写进 `c.typed`；`typedHandler` 与 `TypedRouter.WithContext`（解析父上下文）都走它。四条性质全部来自这一处：
 
 - **工厂每请求最多跑一次**：链上任意多个中间件与处理器共享同一个值。
 - **整链共享同一份 C**：`C` 恒为指针，中间件与处理器拿到的是同一个对象，任何一处的写入对下游可见。
@@ -74,8 +74,8 @@ app.Get("/me", func(c *AppCtx, _ struct{}) *User {
 
 ### 成本
 
-- 用了 `WithContext` 的路由：每请求多一次 map 查找 + 一次类型断言，量级与 `Bind` 相同。
-- 没用 `WithContext` 的应用：零改动、零成本（`store` 仍是懒创建）。
+- 用了 `WithContext` 的路由：每请求多一次切片扫描 + 一次类型断言，量级与 `Bind` 相同。
+- 没用 `WithContext` 的应用：零改动、零成本（`c.typed` 仍为 nil）。
 
 ### 边界
 

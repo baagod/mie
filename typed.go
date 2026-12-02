@@ -9,6 +9,12 @@ import (
 // 与 HandlerFunc 只差第一个参数由 *Ctx 换成 C，这两种处理器不能互相替换。
 type TypedHandler[C, IN, OUT any] func(C, IN) OUT
 
+// typedSlot 是 TypedRouter 上下文槽：key 是层实例身份，每个 Router.WithContext 一次 new(int)。
+type typedSlot struct {
+	key *int
+	val any
+}
+
 // TypedRouter 是带应用上下文的注册面：处理器的第一个参数是 C，而不是 *Ctx。
 // 它是 Router 的快照：Use、Group、WithContext 都只影响自身。
 type TypedRouter[C any] struct {
@@ -93,10 +99,12 @@ func typedHandler[C any, IN, OUT any](key *int, factory func(*Ctx) C, h TypedHan
 
 // typedContext 取本次请求的 C：首次用到时由 factory 构造并缓存，整条请求链共享同一实例。
 func typedContext[C any](c *Ctx, key *int, factory func(*Ctx) C) C {
-	if tc, ok := c.store[key]; ok {
-		return tc.(C)
+	for _, s := range c.typed {
+		if s.key == key {
+			return s.val.(C)
+		}
 	}
 	tc := factory(c)
-	c.Set(key, tc)
+	c.typed = append(c.typed, typedSlot{key: key, val: tc})
 	return tc
 }

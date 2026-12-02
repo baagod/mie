@@ -21,8 +21,11 @@ import (
 // preallocBody 是 Content-Length 预分配的上限，超过就渐进读取：长度由客户端决定，不能据此预占大块内存。
 const preallocBody = 4 << 10
 
-// bindKey 是 store 中缓存已绑定 IN 的键；按 IN 类型分别缓存
-type bindKey[IN any] struct{}
+// boundSlot 是 Bind 缓存槽：key 是 IN 的类型身份，同一 IN 每请求只解码一次。
+type boundSlot struct {
+	key reflect.Type
+	val any
+}
 
 // reqBody 缓存 Body 的读取结果：字节与错误一起保存，保证重复调用语义一致。
 // 零值（b == nil 且 err == nil）表示还没读过；读取结束时两者至少有一个非 nil。
@@ -42,8 +45,10 @@ type Ctx struct {
 	index   int
 	traceid string
 	start   time.Time
-	store   map[any]any // 请求级键值：Bind 缓存与 Set 写入的值
+	store   map[any]any // 用户键值：只由 Set/Get 读写
 
+	bound []boundSlot // Bind 缓存：同一 IN 每请求只解码一次
+	typed []typedSlot // TypedRouter 上下文：每层一个
 	body  reqBody
 	form  bind.FormCache
 	ct    string // ContentType(true) 的解析结果
@@ -66,8 +71,10 @@ func newCtx(w http.ResponseWriter, req *http.Request, a *App) *Ctx {
 // 等最后一个使用者结束后再释放。
 func (c *Ctx) release() *Ctx {
 	*c.W = ResponseWriter{}
-	*c = Ctx{W: c.W, store: c.store}
 	clear(c.store)
+	clear(c.bound)
+	clear(c.typed)
+	*c = Ctx{W: c.W, store: c.store, bound: c.bound[:0], typed: c.typed[:0]}
 	return c
 }
 
@@ -318,9 +325,12 @@ func (c *Ctx) Send(out any) (err error) {
 // Bind 绑定 IN：body 按 Content-Type 解码（权重最低），再被位置来源覆盖。
 // 中间件的结果按 IN 类型缓存给后续环节（值存副本、指针共享）；失败时 in 可能已被部分写入。
 func (c *Ctx) Bind[IN any](in *IN) (err error) {
-	if v, ok := c.store[bindKey[IN]{}]; ok {
-		*in = v.(IN)
-		return
+	inType := reflect.TypeFor[IN]()
+	for _, s := range c.bound {
+		if s.key == inType {
+			*in = s.val.(IN)
+			return
+		}
 	}
 
 	if err = c.BindBody(in); err != nil {
@@ -335,7 +345,7 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 	}
 
 	if c.index < len(c.chain)-1 {
-		c.Set(bindKey[IN]{}, *in)
+		c.bound = append(c.bound, boundSlot{key: inType, val: *in})
 	}
 
 	return

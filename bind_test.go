@@ -679,6 +679,35 @@ func TestBindCacheIsPerInputType(t *testing.T) {
 	}
 }
 
+// 锁定：缓存键是 IN 的类型身份，不是缓存值的动态类型——接口 IN 不能命中别的类型那份。
+func TestBindCacheKeyIsInputType(t *testing.T) {
+	type idIn struct {
+		ID int `header:"X-Id"`
+	}
+
+	var got any = idIn{}
+	r := New()
+	r.Use(func(c *Ctx, _ struct{}) error {
+		var id idIn
+		if err := c.Bind(&id); err != nil {
+			return err
+		}
+		return c.Next()
+	})
+	r.Get("/any", func(c *Ctx, in any) error {
+		got = in
+		return nil
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/any", nil)
+	req.Header.Set("X-Id", "9")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+
+	if got != nil {
+		t.Fatalf("in = %#v, want nil（any 不应读到 idIn 的缓存）", got)
+	}
+}
+
 // 锁定：缓存只由链上还有后续环节的那次 Bind 写入。
 // 中间件里重复 Bind 冻结在第一次的结果；处理器再 Bind 重新读请求（body 仍走 Body 缓存）。
 func TestBindCachesOnlyBeforeLastHandler(t *testing.T) {

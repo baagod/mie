@@ -251,6 +251,41 @@ func TestCtxGet(t *testing.T) {
 	})
 }
 
+// 锁定：框架内部缓存不写 store——用户不 Set 时，store 保持 nil。
+func TestInternalCachesKeepStoreNil(t *testing.T) {
+	type idIn struct {
+		ID int `header:"X-Id"`
+	}
+
+	var store map[any]any
+	ran := false
+	r := New()
+	r.Use(func(c *Ctx, _ struct{}) error {
+		var id idIn
+		if err := c.Bind(&id); err != nil {
+			return err
+		}
+		return c.Next()
+	})
+	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
+	app.Get("/x", func(a *typedApp, _ struct{}) string {
+		ran = true
+		store = a.store
+		return a.User
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("X-Id", "9")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+
+	if !ran {
+		t.Fatal("处理器没执行，测试空转")
+	}
+	if store != nil {
+		t.Fatalf("store = %v, want nil（内部缓存不应写用户容器）", store)
+	}
+}
+
 // 锁定：Get 容器优先、未命中回退请求 context；Value 只读请求 context。
 func TestCtxValueFallsBackToRequestContext(t *testing.T) {
 	type outerKey struct{}
