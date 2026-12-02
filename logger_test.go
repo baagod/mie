@@ -296,3 +296,29 @@ func TestLoggerReceivesFrameworkLogs(t *testing.T) {
 		}
 	}
 }
+
+func TestLogHelpers(t *testing.T) {
+	l, buf := testLogger()
+	r := New(Config{Logger: l})
+	r.Get("/", func(c *Ctx, _ struct{}) error {
+		c.LogInfo("hello", "k", "v")
+		c.LogWarnf("warn-%d", 7)
+		c.LogErrorf("error-%s", "x")
+		c.LogInfof("infof-%s", "y")
+		return nil
+	})
+
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+
+	out := buf.String()
+	for _, want := range []string{
+		"level=INFO msg=hello k=v",
+		"level=WARN msg=warn-7",
+		"level=ERROR msg=error-x",
+		"level=INFO msg=infof-y",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("日志 = %q，缺少 %q", out, want)
+		}
+	}
+}

@@ -305,3 +305,19 @@ func TestXMLUsesConfiguredEncoder(t *testing.T) {
 		t.Fatalf("body = %q, want <custom/>", got)
 	}
 }
+
+func TestResultErr(t *testing.T) {
+	want := errors.New("boom")
+	if got := new(Result[int]).Error(want).Err(); !errors.Is(got, want) {
+		t.Fatalf("Err() = %v, want %v", got, want)
+	}
+
+	if got := new(Result[int]).Err(); got != nil {
+		t.Fatalf("零值 Err() = %v, want nil", got)
+	}
+
+	var r *Result[int]
+	if got := r.Err(); got != nil {
+		t.Fatalf("nil 接收者 Err() = %v, want nil", got)
+	}
+}
