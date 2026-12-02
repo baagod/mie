@@ -169,6 +169,7 @@ func (r *Result[T]) Err() error
 - 显式格式由 `Result.As(media)` 声明（`render.JSON(v)` 等构造器就是 `new(Result[T]).Data(v).As(MIMEJSON)`）。`Send` 拆包后按它编码，忽略 `Accept` 与处理器已设的 `Content-Type`。
 - 媒体在 `Codecs` 表里就必须有 `Encode`，没有直接报错（`As(MIMETOML)` 传 string 也不原样写）。表里没有的媒体才按值类型回退。
 - 表外媒体：string 与 `[]byte`（含 `type S string` 这类定义类型）原样写出，其余报没有编码器。`render.HTML`、`render.Raw` 靠这条工作。
+- 结构化后缀（`application/problem+json`、`application/vnd.api+xml` 等）按同 top-level 的基类型命中媒体表，`render.Raw` 对它不再原样写出：`[]byte` 会被基类型编解码器改写（如 JSON 编码成 base64）。
 - 裸值：处理器事先设了 `Content-Type` 时以它为准、不协商；否则按 `Accept` 选格式。
 - 天然类型能覆盖请求时优先：string 是 `text/plain`，`[]byte` 用 `http.DetectContentType` 嗅探。其余裸值没有天然类型，按 `Config.Codecs.Order` 选（未配时即 JSON）。
 - `Accept` 的 `+json`/`+xml` 后缀按同 top-level 的基类型匹配（`application/vnd.api+json` → `application/json`），响应仍写基类型而非 vendor 类型。
