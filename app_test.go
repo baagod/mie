@@ -692,6 +692,22 @@ func TestPanicWritesDefault500(t *testing.T) {
 	}
 }
 
+// 1xx 是中间响应，不能当最终错误：错误状态码 <200 在写头前被拒，由 recoverer 转 500。
+func TestWriteErrorRejectsInformationalStatus(t *testing.T) {
+	r := New()
+	r.Get("/hint", func(*Ctx, struct{}) error { return NewError(http.StatusEarlyHints, "hint") })
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/hint", nil))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+	if got := rec.Body.String(); got != http.StatusText(http.StatusInternalServerError) {
+		t.Fatalf("body = %q, want %q", got, http.StatusText(http.StatusInternalServerError))
+	}
+}
+
 func TestPanicRecordsRequestContentType(t *testing.T) {
 	var got *Panic
 	r := New(Config{

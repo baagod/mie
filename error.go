@@ -25,13 +25,6 @@ func NewError(code int, text ...string) *Error {
 // Status* 是各 HTTP 状态码的 Error 快捷构造；text 省略时用 http.StatusText(code)，
 // 传了则原样写给客户端。需要非标准状态码时直接用 NewError。
 
-func Status100Continue(text ...string) *Error { return NewError(http.StatusContinue, text...) }
-func Status101SwitchingProtocols(text ...string) *Error {
-	return NewError(http.StatusSwitchingProtocols, text...)
-}
-func Status102Processing(text ...string) *Error { return NewError(http.StatusProcessing, text...) }
-func Status103EarlyHints(text ...string) *Error { return NewError(http.StatusEarlyHints, text...) }
-
 func Status200OK(text ...string) *Error       { return NewError(http.StatusOK, text...) }
 func Status201Created(text ...string) *Error  { return NewError(http.StatusCreated, text...) }
 func Status202Accepted(text ...string) *Error { return NewError(http.StatusAccepted, text...) }

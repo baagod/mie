@@ -454,6 +454,9 @@ func (c *Ctx) writeError(err error) {
 	}
 
 	if !c.W.written {
+		if status < http.StatusOK || status > 999 {
+			panic(fmt.Sprintf("mie: invalid error status code %v", status))
+		}
 		wh := c.W.Header()
 		wh[HeaderContentType] = mediaText
 		wh[HeaderXContentTypeOptions] = mediaNosniff
