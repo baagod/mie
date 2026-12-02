@@ -4,8 +4,8 @@
 
 ## 1. 结论
 
-- 第十九次（2026-12-02，v0.8.0）：mie 三档 550 / 2148 / 3326ns；同轮 huma 1437 / 8660 / 10637ns、fursy 418 / 2706 / 3691ns、fuego 1880 / 5921 / 7443ns（表见 §2）。
-- 与第十八次比，四列低 4%–11%、地板低 0%–12%（`http.ServeMux` 持平）。四列与地板一起降，是当天机器更轻，不是 mie 的改善；`allocs/op` 逐格不变（2 / 6 / 12）。
+- 第二十次（2026-12-02，v0.8.0 之后的命名统一；huma 已升 v2.41.0）：mie 三档 593 / 2157 / 3360ns；同轮 huma 1583 / 9500 / 11738ns、fursy 423 / 2884 / 4010ns、fuego 1984 / 6217 / 8084ns（表见 §2）。
+- 与第十九次比，四列高 0%–10%，地板 133 / 429 / 185（chi +9%）；`allocs/op` 逐格不变（2 / 6 / 12）。huma 换了版本，它的数字不能与旧表直接相减；其余三列同涨更像当天机器状态，不是框架改动。
 - 只有同一张表内的四列可比；跨会话只能看数量级，理由见附录 B。
 
 ## 2. 结果
@@ -14,25 +14,25 @@
 
 | 场景 | mie | huma | fursy | fuego |
 |---|---|---|---|---|
-| 空 GET | 550（17 / 2） | 1437（280 / 9） | 418（42 / 4） | 1880（641 / 18） |
-| JSON body | 2148（321 / 6） | 8660（1137 / 38） | 2706（856 / 13） | 5921（2138 / 35） |
-| body + 四种位置来源 | 3326（1002 / 12） | 10637（1810 / 48） | 3691（1537 / 19） | 7443（3019 / 43） |
+| 空 GET | 593（17 / 2） | 1583（280 / 9） | 423（42 / 4） | 1984（641 / 18） |
+| JSON body | 2157（321 / 6） | 9500（1137 / 38） | 2884（856 / 13） | 6217（2138 / 35） |
+| body + 四种位置来源 | 3360（1001 / 12） | 11738（1810 / 48） | 4010（1537 / 19） | 8084（3019 / 43） |
 
-路由地板（单条路由 + 一次 `WriteString`）：`http.ServeMux` 133（8 / 1）、chi v5.5.0 395（376 / 3）、fursy 183（24 / 2）。
+路由地板（单条路由 + 一次 `WriteString`）：`http.ServeMux` 133（8 / 1）、chi v5.5.0 429（376 / 3）、fursy 185（24 / 2）。
 
-各格极差：mie 2%–4%、huma 1%–3%、fursy 1%–3%、fuego 2%–3%。`allocs/op` 是确定值；`B/op` 有 1 字节级漂移（`BindSources/mie-nolog` 先后出现过 1001 与 1002），跨轮比较只看 `allocs/op`。
+各格极差：mie 4%–8%、huma 5%–6%、fursy 3%–10%、fuego 4%–6%。`allocs/op` 是确定值；`B/op` 有 1 字节级漂移（`BindSources/mie-nolog` 先后出现过 1001 与 1002），跨轮比较只看 `allocs/op`。
 
 ## 3. 怎么读
 
-- 减地板（各自耗时减各自路由地板）：mie 417 / 2015 / 3193ns，huma 1304 / 8527 / 10504ns，fursy 235 / 2523 / 3508ns，fuego 1747 / 5788 / 7310ns。框架层上，空 GET 开销是 huma 的 32%、fursy 的 1.77 倍、fuego 的 24%。
-- 端到端（含路由）：空 GET 是 huma 的 38%、fursy 的 132%、fuego 的 29%；JSON body 是 25%、79%、36%；四种来源是 31%、90%、45%。来源越多差距越小，空请求的差距集中在 ctx 建立与收尾，不在绑定本身。
-- huma 的 JSON 与四来源含每请求 JSON Schema 校验（profile 里 `huma.Validate` 占 12.65%），mie 没有对应能力，这两行不是同一工作量；fuego 无 schema 校验，但每请求要建自己的 `Context` 并走泛型 `Flow`；fursy 的 `Box` 由路由层把 body 交给内部 `binding`，query/header/cookie 仍在处理器里手动取。
-- 分配：2 / 6 / 12 次，对 huma 9 / 38 / 48、fursy 4 / 13 / 19、fuego 18 / 35 / 43。字节：空 GET 17B（huma 280B、fursy 42B、fuego 641B），JSON 321B（huma 1137B），四种来源 1002B（huma 1810B、fursy 1537B）。
+- 减地板（各自耗时减各自路由地板）：mie 461 / 2024 / 3227ns，huma 1450 / 9367 / 11605ns，fursy 238 / 2700 / 3826ns，fuego 1851 / 6084 / 7951ns。框架层上，空 GET 开销是 huma 的 32%、fursy 的 1.94 倍、fuego 的 25%。
+- 端到端（含路由）：空 GET 是 huma 的 37%、fursy 的 140%、fuego 的 30%；JSON body 是 23%、75%、35%；四种来源是 29%、84%、42%。来源越多差距越小，空请求的差距集中在 ctx 建立与收尾，不在绑定本身。
+- huma 的 JSON 与四来源含每请求 JSON Schema 校验（此前 profile 里 `huma.Validate` 占 12.65%），mie 没有对应能力，这两行不是同一工作量；fuego 无 schema 校验，但每请求要建自己的 `Context` 并走泛型 `Flow`；fursy 的 `Box` 由路由层把 body 交给内部 `binding`，query/header/cookie 仍在处理器里手动取。
+- 分配：2 / 6 / 12 次，对 huma 9 / 38 / 48、fursy 4 / 13 / 19、fuego 18 / 35 / 43。字节：空 GET 17B（huma 280B、fursy 42B、fuego 641B），JSON 321B（huma 1137B），四种来源 1001B（huma 1810B、fursy 1537B）。
 - 开箱日志档（`LevelTrace` + `TextHandler`，日志真格式化一遍）只在 harness 的 `mie` 变体里跟踪，不进对比表；成本见 §5。
 
 ## 4. 差距拆解（JSON 路径）
 
-- 裸 `json.Unmarshal` 到 8 字段 struct：0.85µs / 0 分配（`encoding/json/v2`），约 JSON 场景 2148ns 的 40%。
+- 裸 `json.Unmarshal` 到 8 字段 struct：0.85µs / 0 分配（`encoding/json/v2`），约 JSON 场景 2157ns 的 39%。
 - 框架侧每请求分配（空 GET，关访问日志，`pprof -sample_index=alloc_objects`）：只剩 `bytes.Clone`（marshal 输出）16B 和约 1B 的零碎分配，共 17B / 2 次。`Ctx.Send` 往 `Vary` 写的是进程内共享切片 `varyAccept`；`Content-Type`、`X-Content-Type-Options` 同样复用预置切片；codec 表内的媒体不带参数时也不走 `mime.ParseMediaType`（它会无条件建参数 map），改查 codec 表。traceid 的 32B 只在真有人读时才付。
 - 输入侧（JSON 场景 321B / 6 次，其中 2 次是 harness 伪造 body 的 `bytes.NewReader` 48B 与 `io.NopCloser` 16B）：请求体按 `Content-Length` 预分配容量（96B 的 body 分配 97B，留 1 字节余量）；`Ctx.Body` 把结果存在 `Ctx` 字段里；`mime.ParseMediaType` 约 48B 只对带参数或 codec 表外的媒体付；`http.MaxBytesReader` 约 64B 只在 `Content-Length` 未知（chunked）或声明超限时付，其余情况 net/http 的 body 已按声明长度截断。
 - 来源侧：`url.ParseQuery` 约 430B / 4 次（`page`、`sort`），`readCookies` 约 200B / 2 次（单个 cookie）。
@@ -42,7 +42,7 @@
 
 没有待办的性能项，下面这条是有意保留的。
 
-1. 默认访问日志级别是 `LevelTrace`：每个成功请求记一行。这一档每请求约 1.7µs（占开日志档空 GET 的 75%）、多 4 次分配与 127B；三档实测 2214 / 4034 / 5690ns。它不会改成 `LevelInfo`，默认要能看到成功请求；需要静默就在 `Config` 里自己给 `Logger`（`slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))`），或直接 `slog.DiscardHandler`。
+1. 默认访问日志级别是 `LevelTrace`：每个成功请求记一行。这一档每请求约 1.7–2.3µs（空 GET 占 74%）、多 4 次分配与 127B；三档实测 2281 / 4097 / 5649ns。它不会改成 `LevelInfo`，默认要能看到成功请求；需要静默就在 `Config` 里自己给 `Logger`（`slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))`），或直接 `slog.DiscardHandler`。
 
 ## 6. 复现
 
@@ -55,7 +55,7 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=off GOMAXPROCS=2 go test -run '^$' -be
 GOMAXPROCS=2 go test -run '^$' -bench 'Benchmark(Plaintext|JSONBody|BindSources)/(mie|mie-nolog)$' -benchmem -benchtime=2s -count=8
 ```
 
-本轮原始输出是 `../benchcmp/fixtures/bench30.txt`，被污染的第一轮见 `bench29.txt`；解析脚本 `benchparse.mjs`、交叉校验脚本 `verify15.mjs`。
+本轮原始输出是 `../benchcmp/fixtures/bench32.txt`，被污染的第一轮见 `bench31.txt`；解析脚本 `benchparse.mjs`、交叉校验脚本 `verify15.mjs`。
 
 ## 附录 A：轮次记录
 
@@ -63,6 +63,7 @@ mie 三档（空 GET / JSON / 四来源），ns。
 
 | 轮次 | 数值 | 说明 |
 |---|---|---|
+| 第二十次 | 593 / 2157 / 3360 | 全量两轮。第一轮 4 格极差 15%–22%（`bench31`）作废，采用第二轮（`bench32`，各格 3%–10%）。huma 升 v2.41.0，其余对比库已是最新。 |
 | 第十九次 | 550 / 2148 / 3326 | 第一轮被污染（fursy 的 JSON 极差 14%、fuego 8%、开日志的 mie 13%），第二轮极差 1%–4%，采用第二轮。v0.7.0–v0.8.0 的载体与 MIME 改动不在请求主路径。 |
 | 第十八次 | 616 / 2306 / 3637 | 只跑一轮，极差 1%–6%。错误路由移到注册期，不在数据路径。 |
 | 第十七次 | 596 / 2215 / 3423 | 连跑四轮，前三轮被占用污染（最高 110%），采用第四轮。typed nil 归一与 `Next` 关链不碰绑定与编码主路径。 |
@@ -81,7 +82,7 @@ mie 三档（空 GET / JSON / 四来源），ns。
 - 环境：Windows 11、Intel i7-8700K、Go 1.27.4、`GOMAXPROCS=2`。
 - 命令：`go test -run '^$' -bench . -benchmem -benchtime=2s -count=8`，取中位数并丢掉首个预热样本（7 个样本）。第十二次之前是 `-count=10`（每样本 1s）。
 - 场景与输入：`GET /hello`（`IN = struct{}`）；`POST /json`（8 字段 body）；`POST /full?page=3&sort=name` + `X-Tag` + `Cookie: sid=abc`（四种来源）。payload 约 120 字节。`JSONBody` 只声明 body 字段，`BindSources` 才带 query/header/cookie。
-- 对照组：huma v2.40.0（humago 适配 `http.ServeMux`）、fursy v0.7.0（自研 radix）、fuego v0.21.0（自研 mux，套在 `http.ServeMux` 上）。harness 在仓库外 `../benchcmp`，用 `replace github.com/baagod/mie => ../mux` 测当前代码。
+- 对照组：huma v2.41.0（humago 适配 `http.ServeMux`）、fursy v0.7.0（自研 radix）、fuego v0.21.0（自研 mux，套在 `http.ServeMux` 上）。harness 在仓库外 `../benchcmp`，用 `replace github.com/baagod/mie => ../mux` 测当前代码。
 - 日志档：`mie-nolog` 用 `slog.New(slog.DiscardHandler)`；huma 与 fursy 不内置访问日志；fuego 用 `WithLoggingMiddleware(DisableRequest, DisableResponse)`。harness 另有 `fuego-wl`（只 `WithoutLogger()`）与开日志的 `mie` 变体，不进表。
 - 地板：同一进程里给每个路由库注册单条路由加一次 `WriteString`，不含绑定与 JSON。
 - 写入器：`nopWriter`（复用 header map，避免 `httptest.ResponseRecorder` 的分配）。不含网络、TLS 与真实编码器差异，真实请求中 1µs 量级的差距会被 RTT 摊薄。
