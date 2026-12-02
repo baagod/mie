@@ -14,6 +14,10 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 - `MIMETextHTMLUTF8`、`MIMETextPlainUTF8`，值与 `MIMEHTML`、`MIMEText` 相同。
 
+### Fixed
+
+- **`type S string`、`type B []byte` 不再落空。** `Send` 的原样写出只认内置 `string`/`[]byte`，定义类型声明 `Codecs` 表外媒体（`text/html`、`application/octet-stream` 等）时落到「no encoder」报 500。现在 raw 分支按底层类型判断并原样写出；反射只在无编码器的分支执行，编码器仍拿原始值，自定义 `MarshalJSON` 不受影响。
+
 ## [0.7.0] - 2026-12-02
 
 **破坏性变更：显式格式只剩 `Result` 一条载体。** `render.Formatted`、`render.Media*`（`MediaJSON` 等 8 个常量）、`mie.F` 与 `F.Format()` 移除；`render.JSON`、`render.XML` 等构造器改为返回 `*mie.Result[T]`，媒体用 `.As(media)` 声明。迁移：处理器 `OUT` 写成 `*mie.Result[T]`（直接 `return render.JSON(v)` 即可，或用 `With`/`Data` 链式构造）；`render.MediaJSON` 等常量改用 `mie.MIMEJSON`；自定义 `Format()` 类型不再被 `Send` 识别，会按普通数据编码，要声明媒体就用 `Result.As`。
