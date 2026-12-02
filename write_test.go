@@ -75,8 +75,8 @@ func TestWriterFlushForwards(t *testing.T) {
 	if got := c.W.StatusCode(); got != http.StatusOK {
 		t.Fatalf("StatusCode = %d, want 200", got)
 	}
-	if cw.ResponseRecorder.Code != http.StatusOK {
-		t.Fatalf("wire status = %d, want 200", cw.ResponseRecorder.Code)
+	if cw.Code != http.StatusOK {
+		t.Fatalf("wire status = %d, want 200", cw.Code)
 	}
 }
 
@@ -426,7 +426,7 @@ func TestWriterWriteHeaderAfterHijack(t *testing.T) {
 	c.W.WriteHeader(http.StatusCreated)
 	c.W.WriteHeader(1000) // 非法码也不 panic
 
-	if got := cw.ResponseRecorder.Code; got != http.StatusOK {
+	if got := cw.Code; got != http.StatusOK {
 		t.Fatalf("wire status = %d, want 200 (underlying must not be called)", got)
 	}
 	if got := c.W.StatusCode(); got != 0 {
@@ -475,7 +475,7 @@ func TestPresetStatusCommitsOnWrite(t *testing.T) {
 			if err := tt.write(c); err != nil {
 				t.Fatal(err)
 			}
-			if got := cw.ResponseRecorder.Code; got != http.StatusCreated {
+			if got := cw.Code; got != http.StatusCreated {
 				t.Fatalf("wire status = %d, want %d", got, http.StatusCreated)
 			}
 		})

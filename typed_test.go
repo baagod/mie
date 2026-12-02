@@ -314,7 +314,7 @@ func TestWithContextRejectsCopiedCtx(t *testing.T) {
 func TestWithContextAcceptsNestedPointerEmbed(t *testing.T) {
 	r := New()
 	app := r.WithContext(func(c *Ctx) *typedNestedApp {
-		return &typedNestedApp{typedBase: typedBase{Ctx: c}}
+		return &typedNestedApp{Ctx: c}
 	})
 	app.Use(func(a *typedNestedApp, _ struct{}) error { return a.Next() })
 	app.Get("/nested", func(a *typedNestedApp, _ struct{}) string { return "nested" })

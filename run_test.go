@@ -15,7 +15,7 @@ func TestRunReturnsListenError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	a := New()
 
@@ -42,14 +42,36 @@ func TestRunRejectsHalfCertPair(t *testing.T) {
 }
 
 // Run 不传证书时必须真的开始服务，而不是立刻返回。
+// 用 RunListen 而非 Run：不传证书时 Run 只是 net.Listen 再调它，
+// 直接给 listener 才能在断言后关掉服务，不留常驻 goroutine 和监听端口。
 func TestRunServesHTTP(t *testing.T) {
-	done := make(chan error, 1)
-	go func() { done <- New().Run("127.0.0.1:0") }()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
 
-	select {
-	case err := <-done:
-		t.Fatalf("Run returned early: %v", err)
-	case <-time.After(100 * time.Millisecond):
+	srvCh := make(chan *http.Server, 1)
+	done := make(chan error, 1)
+	a := New(Config{ServerConfig: func(s *http.Server) { srvCh <- s }})
+	a.Get("/", func(c *Ctx, _ struct{}) string { return "ok" })
+	go func() { done <- a.RunListen(ln) }()
+
+	s := <-srvCh
+	resp, err := http.Get("http://" + ln.Addr().String() + "/")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	if err := s.Shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("RunListen returned %v, want nil", err)
 	}
 }
 
@@ -139,7 +161,7 @@ func TestRunListenReturnsNilAfterShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	done := make(chan error, 1)
 	go func() { done <- a.RunListen(ln) }()

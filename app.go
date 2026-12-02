@@ -154,8 +154,7 @@ func (a *App) Run(addr string, certFiles ...string) error {
 	}
 
 	// Serve 自己也会关；ServeTLS 在包 listener 前失败时靠这里兜住。
-	//goland:noinspection GoUnhandledErrorResult
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 
 	if len(certFiles) == 2 {
 		return a.serve(func(s *http.Server) error { return s.ServeTLS(l, certFiles[0], certFiles[1]) })

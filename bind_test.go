@@ -777,18 +777,15 @@ func TestConcurrentFirstRequest(t *testing.T) {
 	r := New()
 	r.Get("/c", func(c *Ctx, v in) int { return v.ID })
 
-	const n = 16
 	var wg sync.WaitGroup
-	wg.Add(n)
-	for range n {
-		go func() {
-			defer wg.Done()
+	for range 16 {
+		wg.Go(func() {
 			rec := httptest.NewRecorder()
 			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c?id=7", nil))
 			if rec.Code != http.StatusOK || rec.Body.String() != "7" {
 				t.Errorf("status/body = %d/%q, want 200/\"7\"", rec.Code, rec.Body.String())
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

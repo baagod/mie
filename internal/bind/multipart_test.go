@@ -123,7 +123,7 @@ func TestDecodeMultipartFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	body, err := io.ReadAll(f)
 	if err != nil {

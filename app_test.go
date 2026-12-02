@@ -42,7 +42,7 @@ func TestCtxReuseResetsState(t *testing.T) {
 		return c.Send("two")
 	})
 
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		want := "two"
 		if i == 0 {
 			want = "one"
@@ -772,7 +772,7 @@ func TestPanicAfterWriteAbortsResponse(t *testing.T) {
 
 	resp, err := s.Client().Get(s.URL + "/half")
 	if err == nil {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if _, rerr := io.ReadAll(resp.Body); rerr == nil {
 			t.Fatal("response completed; want aborted connection")
 		}
@@ -796,7 +796,7 @@ func TestPanicRecoverHandlerPanicStillLogs(t *testing.T) {
 	defer s.Close()
 
 	if resp, err := http.Get(s.URL + "/boom"); err == nil {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if _, rerr := io.ReadAll(resp.Body); rerr == nil {
 			t.Fatal("response completed; want aborted connection")
 		}
@@ -837,7 +837,7 @@ func TestWriteErrorAfterHijackLeavesConnectionAlone(t *testing.T) {
 			t.Errorf("Hijack: %v", err)
 			return err
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 
 		if _, err := conn.Write([]byte("hijacked\n")); err != nil {
 			t.Errorf("write hijacked connection: %v", err)
@@ -852,7 +852,7 @@ func TestWriteErrorAfterHijackLeavesConnectionAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	if _, err := io.WriteString(conn, "GET /hijack HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
 		t.Fatalf("write request: %v", err)
