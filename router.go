@@ -87,9 +87,7 @@ func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, O
 
 	chain := slices.Concat(r.middlewares, []Handler{handler(h)})
 	r.app.mux.Handle(method+" "+r.join(pattern), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		rw := w.(*ResponseWriter)
-		rw.mux.chain = chain
-		rw.mux.noMatch = nil
+		w.(*ResponseWriter).mux.chain = chain
 	}))
 
 	return r

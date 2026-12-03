@@ -130,22 +130,21 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// ServeMux 自己写的 404/405 在 writer 层被截下交给钩子，默认错误体不再发出。
-	if a.config.NoMatchHandler != nil {
-		c.W.mux.noMatch = func() {
-			c.W.mux.noMatchErr = a.config.NoMatchHandler(c)
-		}
-	}
-
+	// ServeMux 自己写的 404/405 在 writer 层被截下，默认错误体丢弃，退出后再派发钩子。
+	c.W.mux.intercept = a.config.NoMatchHandler != nil
 	a.mux.ServeHTTP(c.W, c.R)
 
-	c.W.mux.discard = false   // 钩子返回后 discard 使命已结束，不复位会吞掉 RecoverHandler 后续写入。
-	err := c.W.mux.noMatchErr // 404/405 的钩子在 mux 内部执行，在这里取出来当本次 err。
+	noMatch := c.W.mux.discard
+	c.chain = c.W.mux.chain
+	c.W.mux = muxState{} // 交接区使命结束，整块清零
 
-	if c.chain = c.W.mux.chain; c.chain != nil {
+	var err error
+	if c.chain != nil {
 		if err = c.Next(); err != nil && !c.IsCanceled() {
 			err = a.config.ErrorHandler(c, err)
 		}
+	} else if noMatch {
+		err = a.config.NoMatchHandler(c)
 	}
 
 	c.finish(err)

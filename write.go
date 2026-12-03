@@ -10,17 +10,9 @@ import (
 )
 
 type muxState struct {
-	chain []Handler // 非 nil 即命中，App.ServeHTTP 据此派发
-
-	// noMatch 由 App 在启用 NoMatchHandler 时挂上：ServeMux 自写的 404/405 先交给钩子，
-	// 默认错误体不再发给客户端；钩子从 ResponseWriter.status/StatusCode() 读状态码。
-	noMatch func()
-
-	// noMatchErr 存钩子返回的错误，App.ServeHTTP 在 mux 返回后取出来收尾。
-	noMatchErr error
-
-	// discard 在钩子接管后置位：http.Error 紧随 WriteHeader 的默认文本要被丢弃。
-	discard bool
+	chain     []Handler // 非 nil 即命中，App.ServeHTTP 据此派发
+	intercept bool      // 启用 NoMatchHandler 时置位，指示拦截 ServeMux 的 404/405
+	discard   bool      // 拦截到 404/405 后置位：吞掉 http.Error 默认文本，同时告知 App 触发了 NoMatch
 }
 
 // ResponseWriter 包装底层 http.ResponseWriter：跟踪状态码与提交状态，并承载 NoMatch 接管。
@@ -79,16 +71,12 @@ func (w *ResponseWriter) WriteHeader(code int) {
 		return
 	}
 
-	// ServeMux 写 404/405 时先摘钩子再调，避免钩子里 writeError 重入本分支；
+	// ServeMux 写 404/405 时只记录状态并开启 discard 吞掉默认文本，钩子留到退出 ServeMux 后派发；
 	// http.Error 预置的 Content-Type/nosniff 与 405 的 Allow 保留，接管后响应头归钩子。
-	if f := w.mux.noMatch; f != nil && (code == http.StatusNotFound || code == http.StatusMethodNotAllowed) {
-		w.mux.noMatch = nil
-		w.status = code
-		f()
-
+	if w.mux.intercept && (code == http.StatusNotFound || code == http.StatusMethodNotAllowed) {
+		w.mux.intercept = false
 		w.mux.discard = true
-		// 这里不提交：钩子静默时交给 ServeHTTP 的 finish 提交拦截到的 404/405；
-		// 钩子写过响应时 commit 自然是 no-op。
+		w.status = code
 		return
 	}
 
