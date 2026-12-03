@@ -49,7 +49,7 @@ type Config struct {
 	Server func(*http.Server)
 
 	// TrustedProxies 按顺序声明可信反向代理与对应客户端 IP 请求头。
-	// 零值不信任任何代理头，RemoteIP 直接返回 r.RemoteAddr 的主机部分。
+	// 零值不信任任何代理头，Ctx.IP() 直接返回 r.RemoteAddr 的主机部分。
 	TrustedProxies []ProxyRule
 }
 
