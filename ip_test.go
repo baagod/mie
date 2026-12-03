@@ -53,7 +53,7 @@ func TestCompileProxyRulesPanic(t *testing.T) {
 	}
 }
 
-func TestResolveRemoteIP(t *testing.T) {
+func TestResolveIP(t *testing.T) {
 	makeReq := func(remoteAddr string, headers [][2]string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RemoteAddr = remoteAddr
@@ -68,7 +68,7 @@ func TestResolveRemoteIP(t *testing.T) {
 			{"X-Forwarded-For", "1.2.3.4"},
 			{"X-Real-IP", "5.6.7.8"},
 		})
-		if got := resolveRemoteIP(r, nil); got != "198.51.100.10" {
+		if got := resolveIP(r, nil); got != "198.51.100.10" {
 			t.Fatalf("got %q, want 198.51.100.10", got)
 		}
 	})
@@ -81,7 +81,7 @@ func TestResolveRemoteIP(t *testing.T) {
 		r := makeReq("203.0.113.99:40000", [][2]string{
 			{"X-Real-IP", "127.0.0.1"},
 		})
-		if got := resolveRemoteIP(r, rules); got != "203.0.113.99" {
+		if got := resolveIP(r, rules); got != "203.0.113.99" {
 			t.Fatalf("got %q, want 203.0.113.99", got)
 		}
 	})
@@ -94,7 +94,7 @@ func TestResolveRemoteIP(t *testing.T) {
 		r := makeReq("10.0.0.1:1234", [][2]string{
 			{"X-Forwarded-For", "8.8.8.8, 203.0.113.9, 10.0.0.2"},
 		})
-		if got := resolveRemoteIP(r, rules); got != "203.0.113.9" {
+		if got := resolveIP(r, rules); got != "203.0.113.9" {
 			t.Fatalf("got %q, want 203.0.113.9", got)
 		}
 	})
@@ -107,7 +107,7 @@ func TestResolveRemoteIP(t *testing.T) {
 			{"X-Forwarded-For", "8.8.8.8"},
 			{"X-Forwarded-For", "203.0.113.9, 10.0.0.2"},
 		})
-		if got := resolveRemoteIP(r, rules); got != "203.0.113.9" {
+		if got := resolveIP(r, rules); got != "203.0.113.9" {
 			t.Fatalf("got %q, want 203.0.113.9", got)
 		}
 	})
@@ -120,7 +120,7 @@ func TestResolveRemoteIP(t *testing.T) {
 			{"X-Forwarded-For", "10.0.0.5"},
 			{"X-Forwarded-For", "10.0.0.2"},
 		})
-		if got := resolveRemoteIP(r, rules); got != "10.0.0.5" {
+		if got := resolveIP(r, rules); got != "10.0.0.5" {
 			t.Fatalf("got %q, want 10.0.0.5", got)
 		}
 	})
@@ -132,7 +132,7 @@ func TestResolveRemoteIP(t *testing.T) {
 		r := makeReq("10.0.0.1:1234", [][2]string{
 			{"X-Forwarded-For", "8.8.8.8, garbage, 10.0.0.2"},
 		})
-		if got := resolveRemoteIP(r, rules); got != "10.0.0.1" {
+		if got := resolveIP(r, rules); got != "10.0.0.1" {
 			t.Fatalf("got %q, want 10.0.0.1", got)
 		}
 	})
@@ -146,14 +146,14 @@ func TestResolveRemoteIP(t *testing.T) {
 			{"X-Real-IP", "8.8.8.8"},
 			{"X-Real-IP", "203.0.113.9"},
 		})
-		if got := resolveRemoteIP(rMultiLine, rules); got != "127.0.0.1" {
+		if got := resolveIP(rMultiLine, rules); got != "127.0.0.1" {
 			t.Fatalf("multi-line: got %q, want 127.0.0.1", got)
 		}
 
 		rComma := makeReq("127.0.0.1:1234", [][2]string{
 			{"X-Real-IP", "8.8.8.8, 203.0.113.9"},
 		})
-		if got := resolveRemoteIP(rComma, rules); got != "127.0.0.1" {
+		if got := resolveIP(rComma, rules); got != "127.0.0.1" {
 			t.Fatalf("comma: got %q, want 127.0.0.1", got)
 		}
 	})
@@ -167,7 +167,7 @@ func TestResolveRemoteIP(t *testing.T) {
 		rPort := makeReq("[::ffff:127.0.0.1]:50000", [][2]string{
 			{"X-Forwarded-For", "203.0.113.9:54321, 10.0.0.2"},
 		})
-		if got := resolveRemoteIP(rPort, rules); got != "203.0.113.9" {
+		if got := resolveIP(rPort, rules); got != "203.0.113.9" {
 			t.Fatalf("mapped+port: got %q, want 203.0.113.9", got)
 		}
 
@@ -175,7 +175,7 @@ func TestResolveRemoteIP(t *testing.T) {
 		rZone := makeReq("[::ffff:127.0.0.1]:50000", [][2]string{
 			{"X-Forwarded-For", "fe80::1%eth0"},
 		})
-		if got := resolveRemoteIP(rZone, rules); got != "127.0.0.1" {
+		if got := resolveIP(rZone, rules); got != "127.0.0.1" {
 			t.Fatalf("zone: got %q, want 127.0.0.1", got)
 		}
 	})
@@ -190,7 +190,7 @@ func TestResolveRemoteIP(t *testing.T) {
 		rFallback := makeReq("127.0.0.1:9999", [][2]string{
 			{"X-Real-IP", "198.51.100.7"},
 		})
-		if got := resolveRemoteIP(rFallback, rules); got != "198.51.100.7" {
+		if got := resolveIP(rFallback, rules); got != "198.51.100.7" {
 			t.Fatalf("fallback: got %q, want 198.51.100.7", got)
 		}
 
@@ -199,7 +199,7 @@ func TestResolveRemoteIP(t *testing.T) {
 			{"CF-Connecting-IP", "not-an-ip"},
 			{"X-Real-IP", "198.51.100.7"},
 		})
-		if got := resolveRemoteIP(rInvalid, rules); got != "127.0.0.1" {
+		if got := resolveIP(rInvalid, rules); got != "127.0.0.1" {
 			t.Fatalf("invalid: got %q, want 127.0.0.1", got)
 		}
 	})
@@ -211,7 +211,7 @@ func TestResolveRemoteIP(t *testing.T) {
 		r := makeReq("[2a09:8280:1::1]:443", [][2]string{
 			{"Fly-Client-IP", "203.0.113.42"},
 		})
-		if got := resolveRemoteIP(r, rules); got != "203.0.113.42" {
+		if got := resolveIP(r, rules); got != "203.0.113.42" {
 			t.Fatalf("got %q, want 203.0.113.42", got)
 		}
 	})
@@ -223,13 +223,13 @@ func TestResolveRemoteIP(t *testing.T) {
 		r := makeReq("@", [][2]string{
 			{"X-Real-IP", "1.2.3.4"},
 		})
-		if got := resolveRemoteIP(r, rules); got != "@" {
+		if got := resolveIP(r, rules); got != "@" {
 			t.Fatalf("got %q, want @", got)
 		}
 	})
 }
 
-func TestAppRemoteIPIntegration(t *testing.T) {
+func TestAppIPIntegration(t *testing.T) {
 	app := New(Config{
 		TrustedProxies: []ProxyRule{
 			{Header: "CF-Connecting-IP", Proxies: []string{"173.245.48.0/20"}},
@@ -272,14 +272,14 @@ func TestAppRemoteIPIntegration(t *testing.T) {
 	}
 }
 
-func BenchmarkRemoteIP(b *testing.B) {
+func BenchmarkIP(b *testing.B) {
 	b.Run("NoProxy", func(b *testing.B) {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RemoteAddr = "203.0.113.9:54321"
 		b.ReportAllocs()
 		b.ResetTimer()
 		for b.Loop() {
-			_ = resolveRemoteIP(r, nil)
+			_ = resolveIP(r, nil)
 		}
 	})
 
@@ -293,7 +293,7 @@ func BenchmarkRemoteIP(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for b.Loop() {
-			_ = resolveRemoteIP(r, rules)
+			_ = resolveIP(r, rules)
 		}
 	})
 
@@ -307,7 +307,7 @@ func BenchmarkRemoteIP(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for b.Loop() {
-			_ = resolveRemoteIP(r, rules)
+			_ = resolveIP(r, rules)
 		}
 	})
 }

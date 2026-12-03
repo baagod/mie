@@ -195,7 +195,7 @@ func (c *Ctx) Form[T any](name string) (v T) {
 // 配置后按规则校验可信代理并提取。
 func (c *Ctx) IP() string {
 	if c.ip == "" {
-		c.ip = resolveRemoteIP(c.R, c.app.config.TrustedProxies)
+		c.ip = resolveIP(c.R, c.app.config.TrustedProxies)
 	}
 	return c.ip
 }

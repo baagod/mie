@@ -1,8 +1,6 @@
 // ============================================================================
-// ip.go 逐行白话注解版（对应仓库中最新的 ip.go）
-//
-// 整体心智模型（先把这个画面放进脑子里，再往下看代码就不懵了）：
-//   你的 mie 服务是一栋大楼，r.RemoteAddr 是“直接把快递递到前台的人”（直连对端）。
+// 整体心智模型：
+//   mie 服务是一栋大楼，r.RemoteAddr 是“直接把快递递到前台的人”（直连对端）。
 //   - 没配反向代理时：递快递的人就是用户本人，直接抄他的地址就行。
 //   - 配了反向代理（Nginx / Cloudflare）时：递快递的是“小区门卫”，
 //     用户真实地址写在快递单（HTTP 请求头）上。
@@ -164,7 +162,7 @@ func parseProxyPrefix(raw string) (netip.Prefix, error) {
 // 第二部分：请求期（每次调 c.IP() 时执行）
 // ============================================================================
 
-func resolveRemoteIP(r *http.Request, rules []ProxyRule) string {
+func resolveIP(r *http.Request, rules []ProxyRule) string {
 	// 快速路径：用户没配任何 TrustedProxies（最常见、也最安全）。
 	// 直接把 r.RemoteAddr（如 "1.2.3.4:54321"）拆出主机部分 "1.2.3.4" 返回，只要 ~12ns 且 0 分配。
 	if len(rules) == 0 {

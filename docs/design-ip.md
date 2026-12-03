@@ -1,4 +1,4 @@
-# RemoteIP 与反向代理信任设计
+# 客户端 IP 与反向代理信任设计
 
 状态：调研与契约文档，对应 `../ip.go` 实现。
 
@@ -56,7 +56,7 @@ Echo 在 2026 年 10 月连续披露两起不同层面的 IP 伪造漏洞，几�
 | 决策点 | 行业标准方案 | 原因 |
 | :--- | :--- | :--- |
 | **1. 默认行为** | 零配置不信任任何代理头，只返回 `r.RemoteAddr` 主机部分 | 避免 Gin/Echo 式的默认不安全陷阱，且无代理时零额外开销 |
-| **2. 单值头出现多行或逗号** | 严格要求 `len(Values) == 1` 且为单个合法 IP，否则拒绝并回退 `peer` | `X-Real-IP` / `CF-Connecting-IP` 按语义为单值；多行说明上游误用追加而非覆盖，易被伪造 |
+| **2. 单值头出现多行或逗号** | 严格要求 `len(vals) == 1` 且为单个合法 IP，否则拒绝并回退 `peer` | `X-Real-IP` / `CF-Connecting-IP` 按语义为单值；多行说明上游误用追加而非覆盖，易被伪造 |
 | **3. XFF 全链均为可信代理** | 返回**最左侧的合法 IP** | 内网服务 A (`10.0.0.5`) 经内网网关 (`10.0.0.2`) 访问时均在 `10.0.0.0/8` 内，真实调用方是 `10.0.0.5` |
 | **4. XFF 剥离遇非法项或空段** | 立即停止，**绝不跳过**，直接回退 `peer` | 若跳过 `伪造IP, garbage, 代理IP` 中的 `garbage`，会落入攻击者控制的左半段 |
 | **5. 命中规则但头缺失 vs 头非法** | 头缺失时继续匹配下一条规则；头存在但值非法时直接回退 `peer` | 允许同一代理优先读 `CF-Connecting-IP`、缺失再回落 `X-Real-IP`，同时拒绝畸形伪造头 |
@@ -95,10 +95,10 @@ app := mie.New(mie.Config{
 
 ### 4.3 启动期校验与运行期开销
 
-- **启动期校验**：在 `mie.New` 中一次性完成 `http.CanonicalHeaderKey` 规范化、是否 `X-Forwarded-For` 判定，以及所有 IP / CIDR 向 `netip.Prefix` 的转换。`Header` 为空、`Proxies` 为空、或任意 IP / CIDR 非法（含带网卡 zone）直接 `panic`，不把配置错误留到运行期。
+- **启动期校验**：在 `mie.New` 中一次性完成 `http.CanonicalHeaderKey` 规范化，以及所有 IP / CIDR 向 `netip.Prefix` 的转换。`Header` 为空、`Proxies` 为空、或任意 IP / CIDR 非法（含带网卡 zone）直接 `panic`，不把配置错误留到运行期。
 - **运行期性能**：
   - 未配置 `TrustedProxies` 时走原 `net.SplitHostPort` 快速路径，零额外开销。
-  - 配置后使用 `r.Header.Values`（防 `Header.Get` 多行绕过）与 `strings.LastIndexByte` 倒序扫描，无需 `strings.Split` 分配临时切片；配合 `Ctx.remoteIP` 请求内懒缓存，同一次请求里多次调用 `c.RemoteIP()`（日志、限流、业务）仅解析一次。
+  - 配置后直接查 `r.Header[rule.Header]`（利用启动期已规范化的头名，同时避免 `Header.Get` 多行绕过）配合 `strings.LastIndexByte` 倒序扫描，无需 `strings.Split` 分配临时切片；结合 `Ctx.ip` 请求内懒缓存，同一次请求里多次调用 `c.IP()`（日志、限流、业务）仅解析一次。
 
 ### 4.4 非目标
 
