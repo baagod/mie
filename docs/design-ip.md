@@ -95,7 +95,7 @@ app := mie.New(mie.Config{
 
 ### 4.3 启动期校验与运行期开销
 
-- **启动期校验**：在 `mie.New` 中一次性完成 `http.CanonicalHeaderKey` 规范化，以及所有 IP / CIDR 向 `netip.Prefix` 的转换。`Header` 为空、`Proxies` 为空、或任意 IP / CIDR 非法（含带网卡 zone）直接 `panic`，不把配置错误留到运行期。
+- **启动期校验**：在 `mie.New` 中一次性完成 `http.CanonicalHeaderKey` 规范化，以及所有 IP / CIDR 向 `netip.Prefix` 的转换。`Header` 为空或不是合法头名（含空格、冒号等 token 外字符）、`Proxies` 为空、或任意 IP / CIDR 非法（含带网卡 zone）直接 `panic`，不把配置错误留到运行期。
 - **运行期性能**：
   - 未配置 `TrustedProxies` 时走原 `net.SplitHostPort` 快速路径，零额外开销。
   - 配置后直接查 `r.Header[rule.Header]`（利用启动期已规范化的头名，同时避免 `Header.Get` 多行绕过）配合 `strings.LastIndexByte` 倒序扫描，无需 `strings.Split` 分配临时切片；结合 `Ctx.ip` 请求内懒缓存，同一次请求里多次调用 `c.IP()`（日志、限流、业务）仅解析一次。

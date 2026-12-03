@@ -16,6 +16,14 @@ func TestCompileProxyRulesPanic(t *testing.T) {
 			rules: []ProxyRule{{Header: "   ", Proxies: []string{"127.0.0.1"}}},
 		},
 		{
+			name:  "头名带空格",
+			rules: []ProxyRule{{Header: "X-Real IP", Proxies: []string{"127.0.0.1"}}},
+		},
+		{
+			name:  "头名尾随冒号",
+			rules: []ProxyRule{{Header: "X-Real-IP:", Proxies: []string{"127.0.0.1"}}},
+		},
+		{
 			name:  "空 Proxies",
 			rules: []ProxyRule{{Header: "X-Real-IP", Proxies: nil}},
 		},
@@ -70,6 +78,18 @@ func TestResolveIP(t *testing.T) {
 		})
 		if got := resolveIP(r, nil); got != "198.51.100.10" {
 			t.Fatalf("got %q, want 198.51.100.10", got)
+		}
+	})
+
+	t.Run("小写头名照样命中", func(t *testing.T) {
+		rules := compileProxyRules([]ProxyRule{
+			{Header: "x-real-ip", Proxies: []string{"127.0.0.1"}},
+		})
+		r := makeReq("127.0.0.1:1234", [][2]string{
+			{"x-real-ip", "198.51.100.7"},
+		})
+		if got := resolveIP(r, rules); got != "198.51.100.7" {
+			t.Fatalf("got %q, want 198.51.100.7", got)
 		}
 	})
 

@@ -13,12 +13,12 @@
 package mie
 
 import (
-	"fmt"       // 拼装报错字符串（用于启动期 panic 提示）
-	"net"       // 用 net.SplitHostPort 把 "1.2.3.4:5678" 拆成 IP 和端口
-	"net/http"  // 读取 *http.Request，以及用 CanonicalHeaderKey 统一请求头大小写
-	"net/netip" // Go 1.18+ 现代 IP 库：值类型、零分配、原生支持 IP/CIDR 网段匹配
-	"slices"    // 用 slices.Backward 倒序遍历切片
-	"strings"   // 去首尾空格、找逗号/冒号/斜杠位置
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
 )
 
 // ProxyRule 就是一条“门卫规则”：
@@ -71,10 +71,12 @@ func compileProxyRules(rules []ProxyRule) []ProxyRule {
 	for i, r := range rules {
 		// 去掉头名两边的空格，防止用户手滑写成 " X-Real-IP " 或 "   "。
 		header := strings.TrimSpace(r.Header)
-		if header == "" {
-			// 头名是空的，肯定是配错了，启动期直接 panic 提醒。
-			panic(fmt.Sprintf("mie: TrustedProxies[%d].Header must not be empty", i))
+		// 光非空不够：CanonicalHeaderKey 对 "X-Real IP"、"X-Real-IP:" 这类非法头名会原样返回，
+		// 运行期按这个名字查 map 永远查不到，规则就静默失效了，所以非法头名也在这里拦掉。
+		if !validHeaderName(header) {
+			panic(fmt.Sprintf("mie: TrustedProxies[%d] invalid header %q", i, r.Header))
 		}
+
 		if len(r.Proxies) == 0 {
 			// 只写了头名没写可信代理 IP，等于盲信所有人（极度危险），启动期直接 panic。
 			panic(fmt.Sprintf("mie: TrustedProxies[%d] (%q) must specify at least one proxy IP or CIDR", i, header))
@@ -103,6 +105,27 @@ func compileProxyRules(rules []ProxyRule) []ProxyRule {
 	}
 
 	return out
+}
+
+// validHeaderName 按 HTTP 规范（RFC 9110 tchar）校验请求头名是否合法。
+// 防止用户把头名错写成 "X-Real-IP:" 或 "X-Real IP" 时被 CanonicalHeaderKey 原样放行，
+// 导致运行期永远查不到该头、静默回退到代理 IP。
+func validHeaderName(s string) bool {
+	// 逐字符检查（非 ASCII 或非法 UTF-8 字符都不在下方白名单内，会被直接拦掉）。
+	for _, c := range s {
+		// 允许英文字母与数字。
+		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' {
+			continue
+		}
+		// 允许 HTTP 头名规范里的特殊符号（例如常见的 '-'、'_'）。
+		if strings.ContainsRune("!#$%&'*+-.^_`|~", c) {
+			continue
+		}
+		// 遇到空格、冒号、中文、换行等任何其他字符，一律判非法。
+		return false
+	}
+	// 空字符串也不合法。
+	return s != ""
 }
 
 // parseProxyPrefix 把一条配置字符串（单个 IP 或 CIDR 网段）统一变成 netip.Prefix。
