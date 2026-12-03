@@ -22,13 +22,13 @@ import (
 // Proxies 必须同时包含本机代理与上游代理的全部可信网段。
 type ProxyRule struct {
 	// Header 是要读取的代理请求头名（如 "CF-Connecting-IP"、"X-Real-IP"、"X-Forwarded-For"）。
+	// 启动期会在内部副本上按 http.CanonicalHeaderKey 规范化，不修改调用方原切片。
 	Header string
 
 	// Proxies 是该头对应的可信代理列表，每项为单个 IP 或 CIDR（如 "127.0.0.1"、"10.0.0.0/8"）。
 	// 无固定代理网段的云平台可显式传入 "0.0.0.0/0" 与 "::/0"。
 	Proxies []string
 
-	header   string         // 由 New 填充的规范化头名，运行时只读
 	prefixes []netip.Prefix // 由 New 填充的可信网段（已 Unmap 且 Masked），运行时只读
 }
 
@@ -68,10 +68,11 @@ func compileProxyRules(rules []ProxyRule) []ProxyRule {
 			prefixes[j] = pfx
 		}
 
-		r.header = http.CanonicalHeaderKey(header)
+		r.Header = http.CanonicalHeaderKey(header)
 		r.prefixes = prefixes
 		out[i] = r
 	}
+
 	return out
 }
 
@@ -84,15 +85,18 @@ func parseProxyPrefix(raw string) (netip.Prefix, error) {
 		if err != nil {
 			return netip.Prefix{}, err
 		}
+
 		if pfx.Addr().Zone() != "" {
 			return netip.Prefix{}, fmt.Errorf("IPv6 zone is not allowed")
 		}
+
 		if pfx.Addr().Is4In6() {
 			if pfx.Bits() < 96 {
 				return netip.Prefix{}, fmt.Errorf("IPv4-mapped IPv6 prefix length %d < 96", pfx.Bits())
 			}
 			pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
 		}
+
 		return pfx.Masked(), nil
 	}
 
@@ -100,9 +104,11 @@ func parseProxyPrefix(raw string) (netip.Prefix, error) {
 	if err != nil {
 		return netip.Prefix{}, err
 	}
+
 	if addr.Zone() != "" {
 		return netip.Prefix{}, fmt.Errorf("IPv6 zone is not allowed")
 	}
+
 	addr = addr.Unmap()
 	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
@@ -131,23 +137,26 @@ func resolveRemoteIP(r *http.Request, rules []ProxyRule) string {
 		if !rule.trusts(peer) {
 			continue
 		}
-		// rule.header 已在启动期规范化，直接读 map 切片既避免重复规范化也防止 Header.Get 多行绕过。
-		vals := r.Header[rule.header]
+
+		// rule.Header 已在启动期规范化，直接读 map 切片既避免重复规范化也防止 Header.Get 多行绕过。
+		vals := r.Header[rule.Header]
 		if len(vals) == 0 {
 			continue
 		}
 
 		var ip netip.Addr
-		if rule.header == "X-Forwarded-For" {
+		if rule.Header == "X-Forwarded-For" {
 			ip, ok = extractXFF(vals, rule)
 		} else if len(vals) == 1 {
 			ip, ok = parseClientIP(vals[0])
 		} else {
 			ok = false
 		}
+
 		if ok {
 			return ip.String()
 		}
+
 		return peer.String()
 	}
 
@@ -167,13 +176,16 @@ func extractXFF(vals []string, rule *ProxyRule) (netip.Addr, bool) {
 			if !ok {
 				return netip.Addr{}, false
 			}
+
 			if !rule.trusts(ip) {
 				return ip, true
 			}
+
 			last, hasLast = ip, true
 			if idx < 0 {
 				break
 			}
+
 			line = line[:idx]
 		}
 	}
@@ -198,8 +210,10 @@ func parseClientIP(raw string) (netip.Addr, bool) {
 	} else {
 		addr, err = netip.ParseAddr(s)
 	}
+
 	if err != nil || addr.Zone() != "" {
 		return netip.Addr{}, false
 	}
+
 	return addr.Unmap(), true
 }

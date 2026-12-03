@@ -323,7 +323,7 @@ func TestCompileProxyRulesDoesNotMutateInput(t *testing.T) {
 	}
 	<-done
 	<-done
-	if shared[0].header != "" || shared[0].prefixes != nil {
+	if shared[0].Header != "x-real-ip" || shared[0].prefixes != nil {
 		t.Fatalf("input slice was mutated: %+v", shared[0])
 	}
 }
