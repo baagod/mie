@@ -37,7 +37,7 @@ type ProxyRule struct {
 	prefixes []netip.Prefix
 }
 
-// trusts 检查“某个 IP（比如递快递的人，或快递单上的某一站）是不是自家门卫”。
+// trusts 检查 “某个 IP（比如递快递的人，或快递单上的某一站）是不是自家门卫”。
 func (r *ProxyRule) trusts(ip netip.Addr) bool {
 	// 逐个检查这条规则里允许的所有网段（正常就 1~几个，循环非常快）。
 	for _, pfx := range r.prefixes {

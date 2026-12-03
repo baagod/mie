@@ -407,8 +407,7 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 
 // Next 把游标推进到下一个链元素并调用它；越过链尾后再调用返回错误。
 func (c *Ctx) Next() (err error) {
-	c.index++
-	if c.index >= len(c.chain) {
+	if c.index++; c.index >= len(c.chain) {
 		return errors.New("mie: next called after the end of the chain")
 	}
 	if err = c.chain[c.index](c); err != nil {
