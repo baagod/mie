@@ -16,6 +16,19 @@
 
 ---
 
+## 和 Gin、Echo、Chi 的差别
+
+**处理器签名就是输入输出。** `func(c *mie.Ctx, in User) User`：输入按 tag 绑定，返回值直接编码。不用先 `ShouldBind` 再 `c.JSON`，那两步在 mie 里是同一个签名的组成部分。
+
+**内容协商是框架职责。** 同一个处理器按 `Accept` 返回 JSON、XML，或你用 `Codecs` 注册的任意格式；`Order` 决定 `Accept: */*` 时的顺序。Gin 里要自己拿 `c.NegotiateFormat` 判断再写响应，Echo 同理。
+
+**零第三方依赖。** `go.mod` 只有 `module` 与 `go` 两条指令。`*App` 实现 `http.Handler`，可以挂进已有的 `http.Server`、嵌进别的路由器，或用 `httptest.NewServer(app)` 直接测。Chi 只做路由，没有绑定与协商；Gin、Echo 的生态与中间件更多。
+
+mie 不做的事分两类，需要时就地手写或换专门的库：
+
+- 周边设施：ORM、模板、任务队列。
+- 契约生成：参数校验、OpenAPI 生成。
+
 ## 安装
 
 先确认工具链，需要 **Go 1.27.4 或更高**（与 `go.mod` 一致）：
@@ -44,13 +57,13 @@ go get github.com/baagod/mie
 
 预期输出：
 
-```
+```text
 go: creating new go.mod: module hello
 go: downloading github.com/baagod/mie v0.11.0
 go: added github.com/baagod/mie v0.11.0
 ```
 
-模块已缓存时不会出现 `downloading` 那行。
+模块已缓存时不会出现 `downloading` 那行。版本号以 `go list -m github.com/baagod/mie` 的输出为准：模块索引可能比最新 tag 慢一拍，刚发布的版本要过一阵才能 `go get` 到。
 
 失败分支：打印 `not found` 或 `i/o timeout` 时，检查 `go env GOPROXY` 与网络。
 
@@ -106,7 +119,7 @@ curl -s localhost:8080/hello/mie
 
 预期输出：
 
-```
+```text
 {"message":"hello mie"}
 ```
 
@@ -120,7 +133,7 @@ curl -s -H 'Accept: application/xml' localhost:8080/hello/mie
 
 预期输出：
 
-```
+```text
 <GreetOut><Message>hello mie</Message></GreetOut>
 ```
 
@@ -130,20 +143,7 @@ curl -s -H 'Accept: application/xml' localhost:8080/hello/mie
 
 1. [处理器](#处理器) 与 [绑定来源](#绑定来源)
 2. [错误](#错误) 与 [服务器与限制](#服务器与限制)
-3. [和 Gin、Echo、Chi 的差别](#和-ginechochi-的差别)
-
-## 和 Gin、Echo、Chi 的差别
-
-**处理器签名就是输入输出。** `func(c *mie.Ctx, in User) User`：输入按 tag 绑定，返回值直接编码。不用先 `ShouldBind` 再 `c.JSON`，那两步在 mie 里是同一个签名的组成部分。
-
-**内容协商是框架职责。** 同一个处理器按 `Accept` 返回 JSON、XML，或你用 `Codecs` 注册的任意格式；`Order` 决定 `Accept: */*` 时的顺序。Gin 里要自己拿 `c.NegotiateFormat` 判断再写响应，Echo 同理。
-
-**零第三方依赖。** `go.mod` 只有 `module` 与 `go` 两行。`*App` 实现 `http.Handler`，可以挂进已有的 `http.Server`、嵌进别的路由器，或用 `httptest.NewServer(app)` 直接测。Chi 只做路由，没有绑定与协商；Gin、Echo 的生态与中间件更多。
-
-mie 不做的事分两类，需要时就地手写或换专门的库：
-
-- 周边设施：ORM、模板、任务队列。
-- 契约生成：参数校验、OpenAPI 生成。
+3. [响应](#响应)
 
 ## 处理器
 
@@ -162,7 +162,7 @@ func main() {
     r.Get("/hello/{name}", func(c *mie.Ctx, in User) string {
         return "hello " + in.Name
     })
-    
+
     log.Fatal(r.Run(":8080"))
 }
 ```
@@ -238,6 +238,8 @@ r.Handle("PROPFIND", "/dav/{path...}", propfind)
 应用状态（DB 句柄、当前用户、租户）可以在注册期声明一次，之后处理器直接收自己的上下文类型：
 
 ```go
+type userKey struct{} // 中间件用 c.Set(userKey{}, u) 写入
+
 type AppCtx struct {
     *mie.Ctx
     DB   *sql.DB
@@ -384,7 +386,7 @@ r := mie.New(mie.Config{Server: func(s *http.Server) {
 }})
 ```
 
-另外 `ReadHeaderTimeout 5s`、`IdleTimeout 90s`；`IdleTimeout` 必须大于前置代理的空闲超时（ALB、nginx 后端侧默认 60s）。收到 SIGINT / SIGTERM 后最多等 8s 排空在途请求，第二次 Ctrl+C 直接退出；Hijack 出去的连接（WebSocket、SSE）框架不再管。
+另外 `ReadHeaderTimeout 5s`、`IdleTimeout 90s`；`IdleTimeout` 必须大于前置代理的空闲超时，否则代理会在空闲连接上先断。收到 SIGINT / SIGTERM 后最多等 8s 排空在途请求，第二次 Ctrl+C 直接退出；Hijack 出去的连接（WebSocket、SSE）框架不再管。
 
 `Config.MaxBodyBytes` 限制非 multipart 请求体，零值 1 MiB，负值关闭；超限读 body 返回 413。multipart 不受它约束，上传路由用中间件自己限：
 
@@ -414,7 +416,7 @@ r := mie.New(mie.Config{
 
 ## 项目
 
-- 最新发布 `v0.11.1`，API 仍会随设计调整，版本到达 1.0 前不保证兼容，变更见 [CHANGELOG](CHANGELOG.md)。
+- 最新发布 `v0.11.1`（2026-12-04），API 仍会随设计调整，版本到达 1.0 前不保证兼容，变更见 [CHANGELOG](CHANGELOG.md)。
 - 设计文档：[Handler 契约](docs/design-handler.md)、[TypedRouter](docs/design-typed-router.md)、[客户端 IP](docs/design-ip.md)、[基准记录](docs/benchmark.md)。
-- 测试：`go test -race ./...`；CI 跑 `go vet ./...` 与 `go test -race -count=1 ./...`。
+- 测试：`go test -race ./...`；CI 跑 `go vet ./...` 与 `go test -race -shuffle=on -count=1 ./...`。
 - 许可证：[MIT](LICENSE)。
