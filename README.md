@@ -1,6 +1,6 @@
 # mie
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/baagod/mie.svg)](https://pkg.go.dev/github.com/baagod/mie)
+[![Go Reference](https://pkg.go.dev/badge/github.com/baagod/mie.svg)](https://pkg.go.dev/github.com/baagod/mie) [![Go Version](https://img.shields.io/github/go-mod/go-version/baagod/mie)](go.mod) [![CI](https://github.com/baagod/mie/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/baagod/mie/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/baagod/mie)](LICENSE)
 
 一个基于 `net/http` 的 Go HTTP 框架，提供更简洁的 API 设计与开发体验。
 
@@ -140,7 +140,10 @@ curl -s -H 'Accept: application/xml' localhost:8080/hello/mie
 
 **零第三方依赖。** `go.mod` 只有 `module` 与 `go` 两行。`*App` 实现 `http.Handler`，可以挂进已有的 `http.Server`、嵌进别的路由器，或用 `httptest.NewServer(app)` 直接测。Chi 只做路由，没有绑定与协商；Gin、Echo 的生态与中间件更多。
 
-mie 不做的事：参数校验、OpenAPI 生成、ORM、模板、任务队列。需要这些，用专门的库，或者就在处理器里手写。
+mie 不做的事分两类，需要时就地手写或换专门的库：
+
+- 周边设施：ORM、模板、任务队列。
+- 契约生成：参数校验、OpenAPI 生成。
 
 ## 处理器
 
@@ -259,11 +262,27 @@ app.Get("/users/{id}", func(c *AppCtx, in GetUserIn) *mie.Result[*User] {
 - `AppCtx` 必须**指针嵌入** `*mie.Ctx`：值嵌入编译不过，因为 `mieCtx()` 只提升到指针。
 - 工厂只做组装。要拒绝请求，在中间件里返回错误、不调 `c.Next()`。
 
+### TypedRouter
+
+`r.WithContext(factory)` 的返回值是 `*TypedRouter[*AppCtx]`：注册方法与 `*Router` 一致，处理器签名换成 `func(c *AppCtx, in IN) OUT`，可以继续 `Group`、`Use`、`WithContext` 派生更具体的上下文。
+
+```go
+app := r.WithContext(func(c *mie.Ctx) *AppCtx { return &AppCtx{Ctx: c, DB: db} })
+api := app.Group("/api")
+
+api.Get("/users/{id}", func(c *AppCtx, in GetUserIn) *User {
+    return findUser(c.DB, in.ID)
+})
+```
+
+- `Use` 的中间件有两种形状：`func(*Ctx, IN) error` 直接进链、不构造上下文，`func(P, IN) OUT` 在当前位置构造上下文再调用；其它形状注册期 panic。
+- 带上下文的中间件同样要调 `c.Next()` 才会继续，`c` 上的 `Next` 由嵌入的 `*mie.Ctx` 提供。
+
 ## 响应
 
 mie 处理器根据请求头 Accept 返回对应格式的响应体数据，**默认仅支持 JSON、XML**。
 
-对未指定 Accept 的请求默认返回 JSON，对 `string` 、`[]byte` 保持原样返回。
+对未指定 Accept 的请求默认返回 JSON，对 `string`、`[]byte` 保持原样返回。
 
 通过配置 `Codecs`，可统一编解码出口，并改变处理器默认返回格式：
 
