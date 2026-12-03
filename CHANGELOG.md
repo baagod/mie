@@ -4,6 +4,12 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+**破坏性变更：`Ctx.RemoteIP` 改名为 `Ctx.IP`。** 旧方法已删除，未配置代理时返回值不变，仍是 `RemoteAddr` 的主机部分。迁移：把 `c.RemoteIP()` 改成 `c.IP()`。
+
+### Added
+
+- **`Config.TrustedProxies` 让反代后的请求能取到真实客户端 IP。** 每条 `mie.ProxyRule{Header, Proxies}` 把请求头与可信网段绑定，只有 TCP 直连对端（`r.RemoteAddr`）落在该规则的 `Proxies` 内才采信头值，否则回退直连对端。规则按顺序匹配，头缺失时继续下一条，头存在但值非法时立即回退。`X-Forwarded-For` 合并全部同名行后从右往左剥离可信代理，返回离可信边界最近的合法 IP，全链都可信时返回最左的合法 IP；其它头按单值处理，出现多行或逗号分隔值即拒绝。`Header` 或 `Proxies` 为空、IP 或 CIDR 非法（含带网卡 zone）都在 `mie.New` 期 panic。`Ctx.IP()` 在同一请求内只解析一次。
+
 ## [0.10.1] - 2026-12-03
 
 ### Fixed
