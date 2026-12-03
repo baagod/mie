@@ -4,6 +4,12 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-04
+
+### Fixed
+
+- **包装 Reader 返回的 EOF 不再被判成读取失败。** 中间件替换 `c.R.Body` 后，读到末尾可能返回包装了 `io.EOF` 的错误；旧判断用 `==` 只认原值，于是 `Body()` 把它当成真错误，正常请求在 `Bind` 阶段得到 400。现在按 `errors.Is` 判断，包装过的 EOF 与直接返回的 EOF 一样归一为正常结束。
+
 ## [0.11.0] - 2026-12-03
 
 **破坏性变更：`Ctx.RemoteIP` 改名为 `Ctx.IP`。** 旧方法已删除，未配置代理时返回值不变，仍是 `RemoteAddr` 的主机部分。迁移：把 `c.RemoteIP()` 改成 `c.IP()`。

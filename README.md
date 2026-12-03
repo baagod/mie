@@ -414,7 +414,7 @@ r := mie.New(mie.Config{
 
 ## 项目
 
-- 最新发布 `v0.11.0`，API 仍会随设计调整，版本到达 1.0 前不保证兼容，变更见 [CHANGELOG](CHANGELOG.md)。
+- 最新发布 `v0.11.1`，API 仍会随设计调整，版本到达 1.0 前不保证兼容，变更见 [CHANGELOG](CHANGELOG.md)。
 - 设计文档：[Handler 契约](docs/design-handler.md)、[TypedRouter](docs/design-typed-router.md)、[客户端 IP](docs/design-ip.md)、[基准记录](docs/benchmark.md)。
 - 测试：`go test -race ./...`；CI 跑 `go vet ./...` 与 `go test -race -count=1 ./...`。
 - 许可证：[MIT](LICENSE)。
