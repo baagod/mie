@@ -15,7 +15,8 @@ import (
 func TestSendJSON(t *testing.T) {
 	r := New()
 	r.Handle(http.MethodGet, "/user", func(c *Ctx, _ struct{}) error {
-		return c.Send(map[string]string{"name": "alice"})
+		c.Send(map[string]string{"name": "alice"})
+		return nil
 	})
 
 	rec := httptest.NewRecorder()
@@ -36,7 +37,8 @@ func TestSendCommitsPresetStatus(t *testing.T) {
 	r := New()
 	r.Handle(http.MethodGet, "/created", func(c *Ctx, _ struct{}) error {
 		c.Status(http.StatusCreated)
-		return c.Send(map[string]int{"id": 1})
+		c.Send(map[string]int{"id": 1})
+		return nil
 	})
 
 	rec := httptest.NewRecorder()
@@ -52,7 +54,7 @@ func TestSendAfterInformationalWritesBodyWithFinalStatus(t *testing.T) {
 	c := newTestCtx(spy, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	c.Status(http.StatusEarlyHints)
-	if err := c.Send(map[string]int{"id": 1}); err != nil {
+	if err := c.send(map[string]int{"id": 1}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -67,7 +69,8 @@ func TestSendAfterInformationalWritesBodyWithFinalStatus(t *testing.T) {
 func TestSendJSONMarshalError(t *testing.T) {
 	r := New()
 	r.Handle(http.MethodGet, "/bad", func(c *Ctx, _ struct{}) error {
-		return c.Send(make(chan int))
+		c.Send(make(chan int))
+		return nil
 	})
 
 	rec := httptest.NewRecorder()
@@ -111,7 +114,8 @@ func (w *failOnceWriter) Write(p []byte) (int, error) {
 func TestSendWriteErrorIsNotSwallowed(t *testing.T) {
 	r := New()
 	r.Handle(http.MethodGet, "/broken", func(c *Ctx, _ struct{}) error {
-		return c.Send(map[string]string{"name": "alice"})
+		c.Send(map[string]string{"name": "alice"})
+		return nil
 	})
 
 	w := &failOnceWriter{h: make(http.Header)}
@@ -352,7 +356,8 @@ func TestSendExplicitSuffixMediaUsesBaseEncoder(t *testing.T) {
 	r := New()
 	r.Get("/problem", func(c *Ctx, _ struct{}) error {
 		c.Type("application/problem+json")
-		return c.Send(map[string]string{"title": "boom"})
+		c.Send(map[string]string{"title": "boom"})
+		return nil
 	})
 
 	rec := httptest.NewRecorder()
@@ -676,38 +681,42 @@ func TestSendRespectsPresetContentType(t *testing.T) {
 	}{
 		{
 			name:   "plain string",
-			send:   func(c *Ctx) error { c.Type(MIMEText); return c.Send("ok") },
+			send:   func(c *Ctx) error { c.Type(MIMEText); c.Send("ok"); return nil },
 			wantCT: MIMEText,
 			body:   "ok",
 		},
 		{
 			name:   "json keeps encoder",
-			send:   func(c *Ctx) error { c.Type(MIMEJSON); return c.Send("ok") },
+			send:   func(c *Ctx) error { c.Type(MIMEJSON); c.Send("ok"); return nil },
 			wantCT: MIMEJSON,
 			body:   `"ok"`,
 		},
 		{
 			name:   "raw bytes",
-			send:   func(c *Ctx) error { c.Type("image/png"); return c.Send(png) },
+			send:   func(c *Ctx) error { c.Type("image/png"); c.Send(png); return nil },
 			wantCT: "image/png",
 			body:   string(png),
 		},
 		{
-			name:   "json with parameters",
-			send:   func(c *Ctx) error { c.Type(MIMEJSON + "; charset=utf-8"); return c.Send(struct{ Name string }{"bob"}) },
+			name: "json with parameters",
+			send: func(c *Ctx) error {
+				c.Type(MIMEJSON + "; charset=utf-8")
+				c.Send(struct{ Name string }{"bob"})
+				return nil
+			},
 			wantCT: MIMEJSON + "; charset=utf-8",
 			body:   `{"Name":"bob"}`,
 		},
 		{
 			name:   "json uppercase",
-			send:   func(c *Ctx) error { c.Type("Application/JSON"); return c.Send(struct{ Name string }{"bob"}) },
+			send:   func(c *Ctx) error { c.Type("Application/JSON"); c.Send(struct{ Name string }{"bob"}); return nil },
 			wantCT: "Application/JSON",
 			body:   `{"Name":"bob"}`,
 		},
 		{
 			name:   "preset wins over accept",
 			accept: MIMEJSON,
-			send:   func(c *Ctx) error { c.Type(MIMEHTML); return c.Send("<b>x</b>") },
+			send:   func(c *Ctx) error { c.Type(MIMEHTML); c.Send("<b>x</b>"); return nil },
 			wantCT: MIMEHTML,
 			body:   "<b>x</b>",
 		},
@@ -756,7 +765,8 @@ func TestSendPresetContentTypeWithoutEncoderFails(t *testing.T) {
 			media: MIMEHTML,
 			send: func(c *Ctx) error {
 				c.Type(MIMEHTML)
-				return c.Send(struct{ A int }{1})
+				c.Send(struct{ A int }{1})
+				return nil
 			},
 		},
 		{
@@ -764,7 +774,8 @@ func TestSendPresetContentTypeWithoutEncoderFails(t *testing.T) {
 			media: MIMETOML,
 			send: func(c *Ctx) error {
 				c.Type(MIMETOML)
-				return c.Send("x")
+				c.Send("x")
+				return nil
 			},
 		},
 	}
@@ -852,4 +863,129 @@ func TestCodecsEntriesCoversEveryMedia(t *testing.T) {
 	if fields != len(mediaOffers) {
 		t.Fatalf("Codecs has %d Codec fields, mediaOffers lists %d", fields, len(mediaOffers))
 	}
+}
+
+func TestSendGenericChain(t *testing.T) {
+	type User struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	}
+
+	t.Run("裸结构体 OUT=User 链式 Status+Header+Send 不双写", func(t *testing.T) {
+		app := New()
+		app.Post("/users", func(c *Ctx, _ struct{}) User {
+			return c.Status(201).Header("Location", "/users/7").Type(MIMEJSON).Send(User{ID: 7, Name: "ada"})
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/users", nil)
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+
+		if rec.Code != 201 {
+			t.Fatalf("status = %d, want 201", rec.Code)
+		}
+		if got := rec.Header().Get("Location"); got != "/users/7" {
+			t.Fatalf("Location = %q, want /users/7", got)
+		}
+		if got := rec.Body.String(); got != `{"id":7,"name":"ada"}` {
+			t.Fatalf("body = %q, want single JSON", got)
+		}
+	})
+
+	t.Run("OUT=*Result[User] 链式 Send 且业务出错时回流 ErrorHandler 并覆盖状态码", func(t *testing.T) {
+		var caught error
+		app := New(Config{
+			ErrorHandler: func(c *Ctx, err error) error {
+				caught = err
+				return err
+			},
+		})
+		app.Post("/fail", func(c *Ctx, _ struct{}) (out *Result[User]) {
+			return c.Status(201).Type(MIMEJSON).Send(out.With(User{}, Status409Conflict("exists")))
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/fail", nil)
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+
+		if rec.Code != 409 {
+			t.Fatalf("status = %d, want 409", rec.Code)
+		}
+		if caught == nil || caught.Error() != "exists" {
+			t.Fatalf("ErrorHandler caught = %v, want exists", caught)
+		}
+		if ct := rec.Header().Get(HeaderContentType); ct != "text/plain; charset=utf-8" {
+			t.Fatalf("Content-Type = %q, want text/plain; charset=utf-8", ct)
+		}
+	})
+
+	t.Run("OUT=User 链式 Send 触发 406 时错误完整回流 ErrorHandler", func(t *testing.T) {
+		var caught error
+		app := New(Config{
+			ErrorHandler: func(c *Ctx, err error) error {
+				caught = err
+				return err
+			},
+		})
+		app.Get("/u", func(c *Ctx, _ struct{}) User {
+			return c.Status(201).Send(User{ID: 1, Name: "bob"})
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/u", nil)
+		req.Header.Set("Accept", "application/yaml")
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+
+		if rec.Code != 406 {
+			t.Fatalf("status = %d, want 406", rec.Code)
+		}
+		var ce *Error
+		if !errors.As(caught, &ce) || ce.Status != http.StatusNotAcceptable {
+			t.Fatalf("ErrorHandler caught = %v, want *Error 406", caught)
+		}
+	})
+
+	t.Run("ErrorHandler 里调 c.Send 编码失败时不静默吞错", func(t *testing.T) {
+		app := New(Config{
+			ErrorHandler: func(c *Ctx, err error) error {
+				c.Status(400).Type(MIMEJSON).Send(make(chan int))
+				return nil
+			},
+		})
+		app.Get("/err", func(c *Ctx, _ struct{}) error {
+			return errors.New("boom")
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/err", nil)
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+
+		if rec.Code != 500 {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+	})
+
+	t.Run("OUT=error 处理器里 Send 失败时错误交给 ErrorHandler", func(t *testing.T) {
+		var caught error
+		app := New(Config{
+			ErrorHandler: func(c *Ctx, err error) error {
+				caught = err
+				return err
+			},
+		})
+		app.Get("/bad", func(c *Ctx, _ struct{}) error {
+			c.Type(MIMEJSON).Send(make(chan int))
+			return nil
+		})
+
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/bad", nil))
+
+		if caught == nil {
+			t.Fatalf("Send 错误没有到达 ErrorHandler")
+		}
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+	})
 }

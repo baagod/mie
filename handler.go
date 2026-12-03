@@ -22,11 +22,22 @@ func handler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 		}
 
 		if isErr {
-			// OUT 精确为 error：把值交回链，nil 与 typed nil 在交链前归零。
+			// OUT 精确为 error：把值交回链，nil 与 typed nil 在交链前归零；
+			// Send 的错误经返回值送进链，和处理器自身错误一样交给 ErrorHandler。
 			err, _ := any(h(c, in)).(error)
-			return nilErr(err)
+			sendErr := c.takeSendErr()
+			if err = nilErr(err); err != nil {
+				return err
+			}
+			return sendErr
 		}
 
-		return c.Send(h(c, in))
+		// sent 为真表示本请求内已有处理器 Send 过：忽略返回值，避免二次写。
+		out := h(c, in)
+		if c.sent {
+			return c.takeSendErr()
+		}
+
+		return c.send(out)
 	}
 }

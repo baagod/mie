@@ -22,7 +22,8 @@ func TestCtxReuseResetsState(t *testing.T) {
 			firstTrace = c.TraceID()
 			c.Set("leak", "x")
 			c.Status(http.StatusCreated)
-			return c.Send("one")
+			c.Send("one")
+			return nil
 		}
 
 		if v := c.Get[string]("leak"); v != "" {
@@ -34,7 +35,8 @@ func TestCtxReuseResetsState(t *testing.T) {
 		if got := c.StatusCode(); got != http.StatusOK {
 			t.Errorf("status = %d, want 200", got)
 		}
-		return c.Send("two")
+		c.Send("two")
+		return nil
 	})
 
 	for i := range 50 {
@@ -72,7 +74,8 @@ func TestCtxReuseAfterPanic(t *testing.T) {
 		if got := c.StatusCode(); got != http.StatusOK {
 			t.Errorf("status after panic = %d, want 200", got)
 		}
-		return c.Send("ok")
+		c.Send("ok")
+		return nil
 	})
 
 	rec := httptest.NewRecorder()

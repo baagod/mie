@@ -46,13 +46,14 @@ type Ctx struct {
 	start   time.Time
 	store   map[any]any // 用户键值：只由 Set/Get 读写
 
-	bound []boundSlot // Bind 缓存：同一 IN 每请求只解码一次
-	typed []typedSlot // TypedRouter 上下文：每层一个
-	body  reqBody
-	form  bind.FormCache
-	ip    string
-	ct    string // ContentType(true) 的解析结果
-	ctRaw string // 上次解析用的原始头，头被改写时据此重解析
+	bound     []boundSlot // Bind 缓存：同一 IN 每请求只解码一次
+	typed     []typedSlot // TypedRouter 上下文：每层一个
+	body      reqBody
+	form      bind.FormCache
+	ip        string
+	ct, ctRaw string // ContentType(true) 的解析结果及原始缓存
+	sent      bool   // 本请求内是否已调用过 Send，用于 handler 层防双写
+	sendErr   error  // Send 产生的错误，由框架在出口经 takeSendErr 统一接管
 }
 
 // newCtx 从池中取上下文（没有则新建），并装上本次请求。
@@ -252,10 +253,27 @@ func (c *Ctx) StatusCode() int {
 	return c.W.StatusCode()
 }
 
+// Send 立刻编码并写出 out，返回 T 的零值以匹配处理器签名 OUT；
+// 处理器调用过 Send 后，返回值不再被编码（OUT = error 应返回 nil，写后再返错会追加错误文本）。
+// 写出过程中的错误（如 406、编码失败）由框架在出口统一接管，不经返回值暴露。
+func (c *Ctx) Send[T any](out T) (zero T) {
+	c.sent = true
+	c.sendErr = c.send(out)
+	return
+}
+
+// takeSendErr 取出并清空 Send 暂存的错误，保证同一条发送错误只被消费一次，
+// 避免残留到后续的 ErrorHandler 或 finish 中被重复处理。
+func (c *Ctx) takeSendErr() (err error) {
+	err = c.sendErr
+	c.sendErr = nil
+	return
+}
+
 // Send 输出 v：nil 只提交状态码、不写 body；类型化 nil 数据指针交给编码器（JSON 下是 null）。
 // nil 载体（*Result）同样不写 body：指针载体的 isNil 断言在 Split 之前拦下。
 // 格式按 As 声明的媒体、已设 Content-Type、Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
-func (c *Ctx) Send(out any) (err error) {
+func (c *Ctx) send(out any) (err error) {
 	if out == nil {
 		return
 	}
@@ -429,6 +447,9 @@ func (c *Ctx) Value(key any) any {
 // 取消引起的错误不写响应、记 499；其他错误照常写。handlePanic 的中止路径不经过 finish。
 func (c *Ctx) finish(err error) {
 	c.index = len(c.chain) // 请求终态：链不再推进
+	if sendErr := c.takeSendErr(); err == nil {
+		err = sendErr
+	}
 
 	// 客户端已取消，而且服务器没出错，才记 499。
 	if c.IsCanceled() && (err == nil || errors.Is(err, context.Canceled)) {

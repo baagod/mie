@@ -111,7 +111,7 @@ r.Use(func(c *Ctx, _ struct{}) error {
 
 | OUT 静态类型 | 语义 | 典型写法 |
 |---|---|---|
-| `error` | 非 nil 走错误通道；nil 与 `*Error` 的类型化 nil 都不写 body | `return Status400BadRequest()` / `return c.Send(user)` |
+| `error` | 非 nil 走错误通道；nil 与 `*Error` 的类型化 nil 都不写 body | `return Status400BadRequest()` / `c.Send(user); return nil` |
 | `Result[T]` / `*Result[T]` | 拆成 `(data, err)`：err 非 nil 走错误通道，否则按 data 渲染；nil `*Result` 与 nil 接口一样不写 body（见 4.2） | 指针：`return res.With(db.Find(in.ID))`；值：`return *res.With(db.Find(in.ID))` |
 | `struct{}` | 普通值，编码成 `{}` | `return struct{}{}` |
 | 其他 `T` | 数据，交给 `Send` 编码；实现了 `error` 的具体类型（如 `*Error`）也在这里，误写会得到 200 而不是错误响应 | `return "hello " + in.Name` |
@@ -143,14 +143,14 @@ func (r *Result[T]) Err() error
 - `isNil` 挂指针接收者，只用来在 nil 指针上提前返回；值载体没有这个方法，本来也不可能为 nil。
 - `*Result[T]` 零值不写 body，与 nil 接口同一语义：值接收者方法在 nil 上会 panic，`Send` 在拆包前先认出，不再交给 `handlePanic`。
 - `Result` 不实现 `error`：接口值不能赋给结构体类型，`return res` 在 `OUT = error` 的函数里编译不过。
-- 二选一：自己写 body 用 `OUT = error` 加 `return c.Send(...)`；数据加错误用 `Result`，处理器里不调 `Send`。写了 body 又返回非 error 值会让 body 写两遍（见 4.3）。
+- 二选一：自己写 body 用 `OUT = error` 加 `c.Send(v); return nil`（`Send` 返回 OUT 零值，不能 `return c.Send(...)`）；数据加错误用 `Result`，处理器里不调 `Send`。用 `c.Send` 写过 body 后再返回 OUT 值，该值会被忽略，不会双写（见 4.3）。
 - 错误路由在 `handler` 注册期决定（看 `OUT` 是否精确为 `error`），`Send` 只负责数据与 `Result` 拆包。
 
 ### 4.3 `Send` 判定顺序
 
 错误在进入 `Send` 之前已经分流：`handler` 按 `OUT` 的静态类型判断，声明为 `error` 的直接 `return nilErr(err)` 交回链，不经过这里。所以 `Send` 只处理数据。
 
-1. `v == nil`（`c.Send(nil)` 或 nil 接口值）：不写 body。
+1. `v == nil`（`c.Send[any](nil)` 或 nil 接口值）：不写 body。
 2. `splitter` 载体（`Result`、`*Result`）：拆出 `(data, err)`。err 非 nil 交回链；data 为 nil 不写 body；否则读 `Media()`（空串表示未声明）。
 3. 101、204、304：跳过编码。101 是唯一作为最终响应的 1xx，其余 1xx 有后续 body。
 4. `Media()` 非空（`render.JSON(v)` 等构造器或 `res.As(media)`）：用该媒体编码，忽略 `Accept`，覆盖已设的 `Content-Type`，不设 `Vary`；缺编码器报错。
@@ -159,8 +159,8 @@ func (r *Result[T]) Err() error
 拆包细节：`sealed()` 让包外类型无法满足接口，撞名的 `Split()` 不算。nil 指针在 `Split` 之前由可选断言 `interface{ isNil() bool }` 拦下；值载体没有这个方法，照常拆包。第 3 步排在拆包之后，`Result` 里的错误不会被 204/304 吞掉。
 
 - 普通值零次接口断言；命中 `Result` 时一次（`Split` 与 `Media` 在同一个接口里）。`handler` 只在注册期算一次 `noInput` 与 `isErr`。
-- 处理器自己写过 body 又返回非 nil OUT：body 写两遍，属于违约，不加守卫。
-- 钩子返回值契约：`ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 的返回值由用户写出，框架不替它归一；必须是 nil 或真实错误，typed nil 会在 `writeError` 解引用时 panic。
+- 处理器用 `c.Send` 写过 body 又返回非 nil OUT：返回的 OUT 被忽略，body 只写一次；直接写 `c.W` 再返回 OUT 不受此守卫保护，仍会双写。
+- 钩子返回值契约：`ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 的返回值由用户写出，框架不替它归一；必须是 nil 或真实错误，typed nil 会在 `writeError` 解引用时 panic。用 `c.Send` 写过响应后只能返回 nil；写后再返错按 4.5 追加错误文本。
 
 ### 4.4 编码细节
 
