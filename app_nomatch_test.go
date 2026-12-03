@@ -173,8 +173,7 @@ func TestRecoverHandlerWritesAfterNoMatchDiscard(t *testing.T) {
 		NoMatchHandler: func(*Ctx) error { return NewError(http.StatusEarlyHints, "hint") },
 		RecoverHandler: func(c *Ctx, _ *Panic) error {
 			c.Type(MIMEJSON) // 接管后响应头归钩子；http.Error 留下的 text/plain 会被当成编码目标
-			c.Send(map[string]string{"error": "recovered"})
-			return nil
+			return c.Send(map[string]string{"error": "recovered"})
 		},
 	})
 
@@ -195,8 +194,7 @@ func TestRecoverHandlerWritesAfterNoMatchOnWire(t *testing.T) {
 		NoMatchHandler: func(*Ctx) error { return NewError(http.StatusEarlyHints, "hint") },
 		RecoverHandler: func(c *Ctx, _ *Panic) error {
 			c.Type(MIMEJSON)
-			c.Send(map[string]string{"error": "recovered"})
-			return nil
+			return c.Send(map[string]string{"error": "recovered"})
 		},
 	})
 

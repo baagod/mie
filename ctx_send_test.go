@@ -15,8 +15,7 @@ import (
 func TestSendJSON(t *testing.T) {
 	r := New()
 	r.Handle(http.MethodGet, "/user", func(c *Ctx, _ struct{}) error {
-		c.Send(map[string]string{"name": "alice"})
-		return nil
+		return c.Send(map[string]string{"name": "alice"})
 	})
 
 	rec := httptest.NewRecorder()
@@ -37,8 +36,7 @@ func TestSendCommitsPresetStatus(t *testing.T) {
 	r := New()
 	r.Handle(http.MethodGet, "/created", func(c *Ctx, _ struct{}) error {
 		c.Status(http.StatusCreated)
-		c.Send(map[string]int{"id": 1})
-		return nil
+		return c.Send(map[string]int{"id": 1})
 	})
 
 	rec := httptest.NewRecorder()
@@ -54,7 +52,7 @@ func TestSendAfterInformationalWritesBodyWithFinalStatus(t *testing.T) {
 	c := newTestCtx(spy, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	c.Status(http.StatusEarlyHints)
-	if err := c.send(map[string]int{"id": 1}); err != nil {
+	if err := c.Send(map[string]int{"id": 1}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -69,8 +67,7 @@ func TestSendAfterInformationalWritesBodyWithFinalStatus(t *testing.T) {
 func TestSendJSONMarshalError(t *testing.T) {
 	r := New()
 	r.Handle(http.MethodGet, "/bad", func(c *Ctx, _ struct{}) error {
-		c.Send(make(chan int))
-		return nil
+		return c.Send(make(chan int))
 	})
 
 	rec := httptest.NewRecorder()
@@ -114,8 +111,7 @@ func (w *failOnceWriter) Write(p []byte) (int, error) {
 func TestSendWriteErrorIsNotSwallowed(t *testing.T) {
 	r := New()
 	r.Handle(http.MethodGet, "/broken", func(c *Ctx, _ struct{}) error {
-		c.Send(map[string]string{"name": "alice"})
-		return nil
+		return c.Send(map[string]string{"name": "alice"})
 	})
 
 	w := &failOnceWriter{h: make(http.Header)}
@@ -356,8 +352,7 @@ func TestSendExplicitSuffixMediaUsesBaseEncoder(t *testing.T) {
 	r := New()
 	r.Get("/problem", func(c *Ctx, _ struct{}) error {
 		c.Type("application/problem+json")
-		c.Send(map[string]string{"title": "boom"})
-		return nil
+		return c.Send(map[string]string{"title": "boom"})
 	})
 
 	rec := httptest.NewRecorder()
@@ -681,42 +676,38 @@ func TestSendRespectsPresetContentType(t *testing.T) {
 	}{
 		{
 			name:   "plain string",
-			send:   func(c *Ctx) error { c.Type(MIMEText); c.Send("ok"); return nil },
+			send:   func(c *Ctx) error { c.Type(MIMEText); return c.Send("ok") },
 			wantCT: MIMEText,
 			body:   "ok",
 		},
 		{
 			name:   "json keeps encoder",
-			send:   func(c *Ctx) error { c.Type(MIMEJSON); c.Send("ok"); return nil },
+			send:   func(c *Ctx) error { c.Type(MIMEJSON); return c.Send("ok") },
 			wantCT: MIMEJSON,
 			body:   `"ok"`,
 		},
 		{
 			name:   "raw bytes",
-			send:   func(c *Ctx) error { c.Type("image/png"); c.Send(png); return nil },
+			send:   func(c *Ctx) error { c.Type("image/png"); return c.Send(png) },
 			wantCT: "image/png",
 			body:   string(png),
 		},
 		{
-			name: "json with parameters",
-			send: func(c *Ctx) error {
-				c.Type(MIMEJSON + "; charset=utf-8")
-				c.Send(struct{ Name string }{"bob"})
-				return nil
-			},
+			name:   "json with parameters",
+			send:   func(c *Ctx) error { c.Type(MIMEJSON + "; charset=utf-8"); return c.Send(struct{ Name string }{"bob"}) },
 			wantCT: MIMEJSON + "; charset=utf-8",
 			body:   `{"Name":"bob"}`,
 		},
 		{
 			name:   "json uppercase",
-			send:   func(c *Ctx) error { c.Type("Application/JSON"); c.Send(struct{ Name string }{"bob"}); return nil },
+			send:   func(c *Ctx) error { c.Type("Application/JSON"); return c.Send(struct{ Name string }{"bob"}) },
 			wantCT: "Application/JSON",
 			body:   `{"Name":"bob"}`,
 		},
 		{
 			name:   "preset wins over accept",
 			accept: MIMEJSON,
-			send:   func(c *Ctx) error { c.Type(MIMEHTML); c.Send("<b>x</b>"); return nil },
+			send:   func(c *Ctx) error { c.Type(MIMEHTML); return c.Send("<b>x</b>") },
 			wantCT: MIMEHTML,
 			body:   "<b>x</b>",
 		},
@@ -765,8 +756,7 @@ func TestSendPresetContentTypeWithoutEncoderFails(t *testing.T) {
 			media: MIMEHTML,
 			send: func(c *Ctx) error {
 				c.Type(MIMEHTML)
-				c.Send(struct{ A int }{1})
-				return nil
+				return c.Send(struct{ A int }{1})
 			},
 		},
 		{
@@ -774,8 +764,7 @@ func TestSendPresetContentTypeWithoutEncoderFails(t *testing.T) {
 			media: MIMETOML,
 			send: func(c *Ctx) error {
 				c.Type(MIMETOML)
-				c.Send("x")
-				return nil
+				return c.Send("x")
 			},
 		},
 	}
@@ -865,16 +854,17 @@ func TestCodecsEntriesCoversEveryMedia(t *testing.T) {
 	}
 }
 
-func TestSendGenericChain(t *testing.T) {
+// Out 只把 v 返回、不写响应；实际编码由框架统一完成，错误交给 ErrorHandler。
+func TestOutChain(t *testing.T) {
 	type User struct {
 		ID   int    `json:"id"`
 		Name string `json:"name"`
 	}
 
-	t.Run("裸结构体 OUT=User 链式 Status+Header+Send 不双写", func(t *testing.T) {
+	t.Run("裸结构体 OUT=User 链式 Status+Header+Out 不双写", func(t *testing.T) {
 		app := New()
 		app.Post("/users", func(c *Ctx, _ struct{}) User {
-			return c.Status(201).Header("Location", "/users/7").Type(MIMEJSON).Send(User{ID: 7, Name: "ada"})
+			return c.Status(201).Header("Location", "/users/7").Type(MIMEJSON).Out(User{ID: 7, Name: "ada"})
 		})
 
 		req := httptest.NewRequest(http.MethodPost, "/users", nil)
@@ -892,7 +882,7 @@ func TestSendGenericChain(t *testing.T) {
 		}
 	})
 
-	t.Run("OUT=*Result[User] 链式 Send 且业务出错时回流 ErrorHandler 并覆盖状态码", func(t *testing.T) {
+	t.Run("OUT=*Result[User] 链式 Out 且业务出错时回流 ErrorHandler 并覆盖状态码", func(t *testing.T) {
 		var caught error
 		app := New(Config{
 			ErrorHandler: func(c *Ctx, err error) error {
@@ -901,7 +891,7 @@ func TestSendGenericChain(t *testing.T) {
 			},
 		})
 		app.Post("/fail", func(c *Ctx, _ struct{}) (out *Result[User]) {
-			return c.Status(201).Type(MIMEJSON).Send(out.With(User{}, Status409Conflict("exists")))
+			return c.Status(201).Type(MIMEJSON).Out(out.With(User{}, Status409Conflict("exists")))
 		})
 
 		req := httptest.NewRequest(http.MethodPost, "/fail", nil)
@@ -919,7 +909,7 @@ func TestSendGenericChain(t *testing.T) {
 		}
 	})
 
-	t.Run("OUT=User 链式 Send 触发 406 时错误完整回流 ErrorHandler", func(t *testing.T) {
+	t.Run("OUT=User 链式 Out 触发 406 时错误完整回流 ErrorHandler", func(t *testing.T) {
 		var caught error
 		app := New(Config{
 			ErrorHandler: func(c *Ctx, err error) error {
@@ -928,7 +918,7 @@ func TestSendGenericChain(t *testing.T) {
 			},
 		})
 		app.Get("/u", func(c *Ctx, _ struct{}) User {
-			return c.Status(201).Send(User{ID: 1, Name: "bob"})
+			return c.Status(201).Out(User{ID: 1, Name: "bob"})
 		})
 
 		req := httptest.NewRequest(http.MethodGet, "/u", nil)
@@ -948,8 +938,7 @@ func TestSendGenericChain(t *testing.T) {
 	t.Run("ErrorHandler 里调 c.Send 编码失败时不静默吞错", func(t *testing.T) {
 		app := New(Config{
 			ErrorHandler: func(c *Ctx, err error) error {
-				c.Status(400).Type(MIMEJSON).Send(make(chan int))
-				return nil
+				return c.Status(400).Type(MIMEJSON).Send(make(chan int))
 			},
 		})
 		app.Get("/err", func(c *Ctx, _ struct{}) error {
@@ -974,8 +963,7 @@ func TestSendGenericChain(t *testing.T) {
 			},
 		})
 		app.Get("/bad", func(c *Ctx, _ struct{}) error {
-			c.Type(MIMEJSON).Send(make(chan int))
-			return nil
+			return c.Type(MIMEJSON).Send(make(chan int))
 		})
 
 		rec := httptest.NewRecorder()

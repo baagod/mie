@@ -17,7 +17,7 @@ func TestSendNothingWritesNoBody(t *testing.T) {
 	}{
 		{"nil interface", func(r *App) {
 			r.Handle(http.MethodGet, "/empty", func(c *Ctx, _ struct{}) error {
-				return c.send(nil)
+				return c.Send(nil)
 			})
 		}, "/empty"},
 		{"nil carrier pointer", func(r *App) {
