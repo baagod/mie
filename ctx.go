@@ -9,7 +9,6 @@ import (
 	"io"
 	"math/rand/v2"
 	"mime"
-	"net"
 	"net/http"
 	"reflect"
 	"strings"
@@ -51,6 +50,7 @@ type Ctx struct {
 	typed []typedSlot // TypedRouter 上下文：每层一个
 	body  reqBody
 	form  bind.FormCache
+	ip    string
 	ct    string // ContentType(true) 的解析结果
 	ctRaw string // 上次解析用的原始头，头被改写时据此重解析
 }
@@ -191,12 +191,13 @@ func (c *Ctx) Form[T any](name string) (v T) {
 	return
 }
 
-// RemoteIP 取 RemoteAddr 的主机部分；解析失败时返回原值。
-func (c *Ctx) RemoteIP() string {
-	if host, _, err := net.SplitHostPort(c.R.RemoteAddr); err == nil {
-		return host
+// IP 返回客户端 IP：未配置 Config.TrustedProxies 时取 RemoteAddr 主机部分；
+// 配置后按规则校验可信代理并提取。
+func (c *Ctx) IP() string {
+	if c.ip == "" {
+		c.ip = resolveRemoteIP(c.R, c.app.config.TrustedProxies)
 	}
-	return c.R.RemoteAddr
+	return c.ip
 }
 
 // Header 设置响应头，返回 Ctx 以便链式调用。

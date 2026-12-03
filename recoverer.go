@@ -50,7 +50,7 @@ func NewPanic(c *Ctx, err any) *Panic {
 		Host:        c.R.Host,
 		Path:        c.R.URL.Path,
 		ContentType: canonHeader(c.R.Header, HeaderContentType),
-		IP:          c.RemoteIP(),
+		IP:          c.IP(),
 		TraceID:     c.TraceID(),
 		Error:       fmt.Sprint(err),
 		Value:       err,

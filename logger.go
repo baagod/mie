@@ -44,7 +44,7 @@ func (c *Ctx) logAccess(err error, panicked bool) {
 		slog.String("pattern", c.Pattern()),
 		slog.Duration("latency", time.Since(c.start)),
 		slog.String("traceid", c.TraceID()),
-		slog.String("ip", c.RemoteIP()),
+		slog.String("ip", c.IP()),
 	}
 
 	if err != nil {

@@ -47,6 +47,10 @@ type Config struct {
 
 	// Server 在 Server 建好后，开始服务前调用。
 	Server func(*http.Server)
+
+	// TrustedProxies 按顺序声明可信反向代理与对应客户端 IP 请求头。
+	// 零值不信任任何代理头，RemoteIP 直接返回 r.RemoteAddr 的主机部分。
+	TrustedProxies []ProxyRule
 }
 
 // App 是注册面与 http.Handler 的合体：内嵌 *Router 提供路由注册，ServeHTTP
@@ -88,6 +92,7 @@ func New(cfg ...Config) *App {
 	}
 
 	c.Codecs.resolve()
+	c.TrustedProxies = compileProxyRules(c.TrustedProxies)
 
 	a := &App{mux: http.NewServeMux(), config: c}
 	a.Router = &Router{app: a}
