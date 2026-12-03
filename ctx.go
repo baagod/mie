@@ -255,19 +255,19 @@ func (c *Ctx) StatusCode() int {
 // Send 输出 v：nil 只提交状态码、不写 body；类型化 nil 数据指针交给编码器（JSON 下是 null）。
 // nil 载体（*Result）同样不写 body：指针载体的 isNil 断言在 Split 之前拦下。
 // 格式按 As 声明的媒体、已设 Content-Type、Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
-func (c *Ctx) Send(out any) (err error) {
-	if out == nil {
+func (c *Ctx) Send(v any) (err error) {
+	if v == nil {
 		return
 	}
 
 	// Result 在状态码判定前拆包：错误先回链，数据才由状态码决定写不写。
 	// sealed() 防止包外类型靠 Split 撞名冒充载体；isNil 只拦 nil 指针。
 	var media string
-	if r, ok := out.(splitter); ok {
+	if r, ok := v.(splitter); ok {
 		if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
 			return
 		}
-		if out, err = r.Split(); err != nil || out == nil {
+		if v, err = r.Split(); err != nil || v == nil {
 			return
 		}
 		media = r.Media()
@@ -290,7 +290,7 @@ func (c *Ctx) Send(out any) (err error) {
 				wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
 			}
 			accept := strings.Join(c.R.Header[HeaderAccept], ",") // Accept 允许多行，语义等于逗号合并。
-			if media = negotiate(accept, mediaOf(out), c.app.config.Codecs.parsed); media == "" {
+			if media = negotiate(accept, mediaOf(v), c.app.config.Codecs.parsed); media == "" {
 				return Status406NotAcceptable() // 唯一表示「没有可满足类型」的信号
 			}
 		}
@@ -298,21 +298,21 @@ func (c *Ctx) Send(out any) (err error) {
 
 	if codec, ok := c.app.config.Codecs.lookup(media); ok {
 		if codec.Encode != nil {
-			b, err := codec.Encode(out)
+			b, err := codec.Encode(v)
 			if err == nil {
 				_, err = c.Type(media).W.Write(b)
 			}
 			return err
 		}
 	} else {
-		switch x := out.(type) {
+		switch x := v.(type) {
 		case string:
 			return c.Type(media).writeString(x)
 		case []byte:
 			return c.Type(media).writeBytes(x)
 		default:
 			// 只在这里看底层类型：编码器分支必须拿到原值，否则自定义 MarshalJSON 会被绕过。
-			switch rv := reflect.ValueOf(out); {
+			switch rv := reflect.ValueOf(v); {
 			case rv.Kind() == reflect.String:
 				return c.Type(media).writeString(rv.String())
 			case rv.Type().AssignableTo(reflect.TypeFor[[]byte]()):
