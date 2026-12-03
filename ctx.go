@@ -106,7 +106,7 @@ func (c *Ctx) Body() (b []byte, err error) {
 			var m int
 			m, err = c.R.Body.Read(b[len(b):cap(b)])
 			if b = b[:len(b)+m]; err != nil {
-				if err == io.EOF {
+				if errors.Is(err, io.EOF) {
 					err = nil
 				}
 				break
