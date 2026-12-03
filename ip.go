@@ -13,6 +13,7 @@
 package mie
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -20,6 +21,9 @@ import (
 	"slices"
 	"strings"
 )
+
+// errIPv6Zone 拒绝带网卡后缀的 IPv6 地址：门卫规则只认网段，不能绑到某块本机网卡。
+var errIPv6Zone = errors.New("IPv6 zone is not allowed")
 
 // ProxyRule 就是一条“门卫规则”：
 // 如果递快递的人（直连对端）在 Proxies 名单里，就去读 Header 里的真实用户 IP。
@@ -145,7 +149,7 @@ func parseProxyPrefix(raw string) (netip.Prefix, error) {
 		// Zone 是 IPv6 本地网卡后缀，比如 "fe80::1%eth0" 里的 "eth0"。
 		// 网段规则里不允许带本机网卡名，遇到直接报错。
 		if pfx.Addr().Zone() != "" {
-			return netip.Prefix{}, fmt.Errorf("IPv6 zone is not allowed")
+			return netip.Prefix{}, errIPv6Zone
 		}
 
 		// 什么叫 Is4In6（IPv4-mapped IPv6）？
@@ -172,7 +176,7 @@ func parseProxyPrefix(raw string) (netip.Prefix, error) {
 
 	// 同样拒绝带网卡 zone 的地址。
 	if addr.Zone() != "" {
-		return netip.Prefix{}, fmt.Errorf("IPv6 zone is not allowed")
+		return netip.Prefix{}, errIPv6Zone
 	}
 
 	// Unmap()：如果用户写了 "::ffff:127.0.0.1"，还原成纯 IPv4 的 "127.0.0.1"。

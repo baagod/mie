@@ -90,7 +90,7 @@ func (p *Panic) JSON() string {
 // 例如 writeError 里的 nil 解引用），其余按 skipPanicFrame 过滤，总数不超过 maxPanicFrames。
 func captureFrames() []Frame {
 	pcs := make([]uintptr, 64)
-	n := runtime.Callers(3, pcs[:])
+	n := runtime.Callers(3, pcs)
 	iter := runtime.CallersFrames(pcs[:n])
 
 	after, crash := false, false
