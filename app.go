@@ -215,7 +215,7 @@ func (a *App) serve(run func(*http.Server) error) error {
 		defer cancel()
 
 		// Shutdown 超时只表示不再等，不关活跃连接，这里关闭。
-		// Close 也不管 Hijack 出去的连接（WebSocket/SSE），只能靠进程退出或调用方自己关。
+		// Close 也不管 Hijack 出去的连接（如 WebSocket），只能靠进程退出或调用方自己关。
 		err := s.Shutdown(ctx)
 		if err != nil {
 			_ = s.Close()

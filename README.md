@@ -59,8 +59,8 @@ go get github.com/baagod/mie
 
 ```text
 go: creating new go.mod: module hello
-go: downloading github.com/baagod/mie v0.11.0
-go: added github.com/baagod/mie v0.11.0
+go: downloading github.com/baagod/mie v0.11.1
+go: added github.com/baagod/mie v0.11.1
 ```
 
 模块已缓存时不会出现 `downloading` 那行。版本号以 `go list -m github.com/baagod/mie` 的输出为准：模块索引可能比最新 tag 慢一拍，刚发布的版本要过一阵才能 `go get` 到。
@@ -149,27 +149,16 @@ curl -s -H 'Accept: application/xml' localhost:8080/hello/mie
 
 Go 已经有很多成熟、且性能很好的 HTTP 框架。不过，它们大多数的处理器都只是一个简单回调。如果我们想要自动绑定输入，并通过 `return` 返回响应体时，需要在原始处理器之上包装一层。
 
-在 mie 中，你可以这样写处理器：
+mie 的注册口只接受一种形状：`func(*mie.Ctx, IN) OUT`。合法组合由 `IN` 和 `OUT` 决定：
 
-```go
-type User struct {
-    Name string `path:"name"`
-}
+| `IN` | `OUT` | 行为 |
+| --- | --- | --- |
+| `struct{}` | 可编码类型 | 不绑定，返回值按内容协商编码 |
+| 带 tag 的 struct | 可编码类型 | 先绑定再编码，规则见下面的「绑定来源」 |
+| 任意 | `error` | 绑定后把错误交给 `Config.ErrorHandler` |
+| 任意 | `*mie.Result[T]` | 数据与错误一起返回，err 非 nil 走错误通道 |
 
-func main() {
-    r := mie.New()
-
-    r.Get("/hello/{name}", func(c *mie.Ctx, in User) string {
-        return "hello " + in.Name
-    })
-
-    log.Fatal(r.Run(":8080"))
-}
-```
-
-mie 会根据 `IN` 字段的 `tag` 绑定输入，规则见下面的「绑定来源」。
-
-当无需绑定输入，且必须返回错误时，通过将输入类型定为 `struct{}`，即可忽略绑定：
+不需要输入、只返回错误时，把 `IN` 写成 `struct{}`：
 
 ```go
 r.Get("/hello", func(c *mie.Ctx, _ struct{}) error {
@@ -185,7 +174,7 @@ r.Get("/hello", func(c *mie.Ctx, _ struct{}) error {
 | --- | --- | --- |
 | 1（最低） | body | 按 `Content-Type` 解码整个请求体，默认 JSON |
 | 2 | `form:"page"` | 先查 URL 查询串，未命中再查表单体 |
-| 3 | `cookie:"lang"` | 只按字符串读 |
+| 3 | `cookie:"lang"` | 请求 Cookie；同名多值按切片读 |
 | 4 | `header:"Authorization"` | 请求头 |
 | 5（最高） | `path:"id"` | 路由 pattern 里的 `{id}` |
 
@@ -361,7 +350,7 @@ r.Get("/login", func(c *mie.Ctx, in LoginIn) error {
 - 错误响应固定 `text/plain; charset=utf-8` 加 `X-Content-Type-Options: nosniff`，body 是 `err.Error()`。要 JSON 错误体，在 `ErrorHandler` 里自己 `Send` 后返回 nil。
 - 状态码小于 200（比如 1xx）会让写错误的过程 panic，由 `RecoverHandler` 接住转 500；要发 1xx 用 `c.W.SetStatus`。
 - panic 走 `RecoverHandler`（默认记日志、返回 500）。响应已写出后再 panic，框架中止连接，不往半截响应里追加内容。
-- 客户端断开时 `c.IsCanceled()` 为真，框架不写错误响应，访问日志记 499。
+- 客户端断开、且处理器没返回其他错误时（`err` 为 nil 或 `context.Canceled`），框架不写错误响应，访问日志记 499；返回真实错误时照常写响应并记录该错误。
 - 404 / 405 默认交给 `net/http` 的文本；配了 `Config.NoMatchHandler` 就先接管，接管时 `Content-Type` 已是 `text/plain`，要改类型自己设。
 
 ## 服务器与限制
@@ -386,7 +375,7 @@ r := mie.New(mie.Config{Server: func(s *http.Server) {
 }})
 ```
 
-另外 `ReadHeaderTimeout 5s`、`IdleTimeout 90s`；`IdleTimeout` 必须大于前置代理的空闲超时，否则代理会在空闲连接上先断。收到 SIGINT / SIGTERM 后最多等 8s 排空在途请求，第二次 Ctrl+C 直接退出；Hijack 出去的连接（WebSocket、SSE）框架不再管。
+另外 `ReadHeaderTimeout 5s`、`IdleTimeout 90s`；`IdleTimeout` 必须大于前置代理的空闲超时，否则代理会在空闲连接上先断。收到 SIGINT / SIGTERM 后最多等 8s 排空在途请求，第二次 Ctrl+C 直接退出；Hijack 出去的连接（如 WebSocket）框架不再管，SSE 走普通长连接、属于在途请求，排空期会等它。
 
 `Config.MaxBodyBytes` 限制非 multipart 请求体，零值 1 MiB，负值关闭；超限读 body 返回 413。multipart 不受它约束，上传路由用中间件自己限：
 
