@@ -4,7 +4,7 @@
 
 - 模块：`github.com/baagod/mie`（Go 1.27.4）
 - 核心类型：`App`（实现 `http.Handler`）、`Router`、`Ctx`、`Config`、`Format[T, M]`（`Result[T]`/`JSON[T]`/`HTML[T]` 等别名）、`Media`、`Header`
-- 设计文档：`docs/design-handler.md`、`docs/design-render.md`、`docs/design-typed-router.md`、`docs/design-ip.md`
+- 设计文档：`docs/design-handler.md`、`docs/design-format.md`、`docs/design-typed-router.md`、`docs/design-ip.md`
 - 变更记录：`CHANGELOG.md`
 
 ## Go 系列 Agent Skills 与使用时机
