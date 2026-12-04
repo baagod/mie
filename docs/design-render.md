@@ -1,6 +1,6 @@
 # 类型化响应与 `Format[T, M]` 设计
 
-状态：**已实施**（`result.go` / `ctx.go` / `router.go` / `format_test.go`）。
+状态：**已实施**（`format.go` / `ctx.go` / `router.go` / `format_test.go`）。
 
 处理器契约（绑定、`OUT`、`Send`、错误出口）见 [design-handler.md](design-handler.md)。
 

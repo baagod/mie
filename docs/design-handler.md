@@ -145,7 +145,7 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 - `With` 的两个参数正好接 `(v, err)`：`return res.Status(201).Header("Location", loc).With(db.Create(in))`。
 - `Status` / `Header` / `Headers` 仅在 `err == nil` 时写入 `c.W`（覆盖 `c.Status` / `c.Header` 预设），出错自动丢弃，不污染错误响应；`Headers` 使用 `slices.Clip(h)` 整体替换且不污染外部切片（空切片保持原头不变）。
 - `Media` 接口公开，业务方可自定义具名格式（如 `type CSV[T ~string | ~[]byte] = mie.Format[T, fmtCSV]`）。
-- `Split` / `Media` / `applyMeta` / `sealed` 均为值接收者，`Format` 值与指针同时满足 `splitter`；nil 指针由 `isNil()` 提前拦下。
+- `Split` / `Media` / `applyMeta` 均为值接收者，`Format` 值与指针同时满足 `splitter`；nil 指针由 `isNil()` 提前拦下。
 - `Format` 不实现 `error`：接口值不能赋给结构体类型，`return res` 在 `OUT = error` 的函数里编译不过。
 - 错误路由在 `handler` 注册期决定（看 `OUT` 是否精确为 `error`），`Send` 只负责数据与 `Format` 拆包。
 
@@ -159,7 +159,7 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 4. `Media()` 非空（如 `*JSON[T]`、`*HTML[T]`）：用该媒体编码，忽略 `Accept`，覆盖已设的 `Content-Type`，不设 `Vary`；缺编码器报错（注册期已先行校验）。
 5. 其余：处理器设了 `Content-Type` 以它为准，否则按 `Accept` 协商；无法满足时 406 加 `Vary: Accept`。
 
-拆包细节：`sealed()` 让包外类型无法满足接口，撞名的 `Split()` 不算。nil 指针在 `Split` 之前由可选断言 `interface{ isNil() bool }` 拦下；值载体没有这个方法，照常拆包。第 3 步排在拆包之后，`Format` 里的错误不会被 204/304 吞掉。
+拆包细节：未导出方法 `applyMeta(c *Ctx)` 让包外类型无法满足 `splitter`，撞名的 `Split()` 不算。nil 指针在 `Split` 之前由可选断言 `interface{ isNil() bool }` 拦下；值载体没有这个方法，照常拆包。第 3 步排在拆包之后，`Format` 里的错误不会被 204/304 吞掉。
 
 - 普通值零次接口断言；命中 `Format` 时一次（`Split`、`Media`、`applyMeta` 在同一个接口里）。`handler` 只在注册期算一次 `noInput` 与 `isErr`。
 - `OUT = T` 里直接调 `c.Send` 写完再返回值会写两遍 body；一行链式设置用 `return c.Out(v)`，`Out` 只返回该值，发送由 `handler` 统一完成。直接用 `c.W` 写也一样绕不过重复写。
