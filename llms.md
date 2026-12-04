@@ -3,7 +3,7 @@
 > mie 是建立在 net/http 上的类型化 Go HTTP 框架，零外部依赖。处理器在注册期声明输入输出类型：输入按 Content-Type 解码并被路径、查询、请求头上的 tag 覆盖，输出按显式媒体或 Accept 协商编码。
 
 - 模块：`github.com/baagod/mie`（Go 1.27.4）
-- 核心类型：`App`（实现 `http.Handler`）、`Router`、`Ctx`、`Config`、`Result[T]`
+- 核心类型：`App`（实现 `http.Handler`）、`Router`、`Ctx`、`Config`、`Format[T, M]`（`Result[T]`/`JSON[T]`/`HTML[T]` 等别名）、`Media`、`Header`
 - 设计文档：`docs/design-handler.md`、`docs/design-typed-router.md`、`docs/design-ip.md`
 - 变更记录：`CHANGELOG.md`
 

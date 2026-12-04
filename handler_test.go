@@ -173,9 +173,9 @@ func TestDeclaredMediaSkipsBodyForNoBodyStatus(t *testing.T) {
 	for _, status := range []int{http.StatusNoContent, http.StatusNotModified} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			r := New()
-			r.Get("/x", func(c *Ctx, _ struct{}) *Result[map[string]string] {
+			r.Get("/x", func(c *Ctx, _ struct{}) (res *JSON[map[string]string]) {
 				c.Status(status)
-				return new(Result[map[string]string]).Data(map[string]string{"name": "bob"}).As(MIMEJSON)
+				return res.Data(map[string]string{"name": "bob"})
 			})
 
 			rec := httptest.NewRecorder()

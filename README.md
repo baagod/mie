@@ -213,16 +213,16 @@ r.Post("/users", func(c *mie.Ctx, in CreateIn) User {
 	return c.Status(201).Header("Location", "/users/1").Out(createUser(in))
 })
 
-// 2. 显式声明格式：用 c.Type 配合 Out / Send，或直接用 render.<Format>(v)
-r.Get("/page", func(c *mie.Ctx, _ struct{}) string {
-	return c.Type(mie.MIMEHTML).Out("<h1>hello</h1>")
+// 2. 类型化显式格式（Format[T, M] 别名）：一路链到底，注册期校验编码器
+r.Post("/users/json", func(c *mie.Ctx, in CreateIn) (res *mie.JSON[User]) {
+	return res.Status(201).Header("Location", "/users/1").With(db.Create(in))
 })
-r.Get("/json", func(c *mie.Ctx, _ struct{}) *mie.Result[User] {
-	return render.JSON(User{Name: "mie"})
+r.Get("/page", func(c *mie.Ctx, _ struct{}) (res *mie.HTML[string]) {
+	return res.Header("Cache-Control", "public, max-age=60").Data("<h1>hello</h1>")
 })
 ```
 
-- **数据与错误同返（`Result[T]`）**：推荐配合命名返回值 `(res *mie.Result[T])`——`res` 零值为 `nil`，`res.With(v, err)`、`res.Error(err)`、`res.Data(v, media...)`、`res.As(media)` 均支持在 `nil` 上直接调用并返回新指针，多分支返回无需手动 `new`。
+- **数据、错误与成功态元数据（`Format[T, M]` / `Result[T]`）**：`Result[T]`、`JSON[T]`、`XML[T]`、`HTML[T]` 等均为 `Format[T, M]` 的类型别名。推荐配合命名返回值 `(res *mie.JSON[T])`——`res` 零值为 `nil`，`With`、`Data`、`Error`、`Status`、`Header`、`Headers` 均支持 `nil` 自愈；`Status` / `Header` 仅在无错时写入，出错自动丢弃，不污染错误响应。
 - **空响应**：`OUT = error` 时 `return nil` 只提交状态码、不写 body（`struct{}` 会被编码成 `{}`）；`204` / `304` / `101` 按 HTTP 规范自动跳过 body 编码；`nil` 接口不写 body，类型化 `nil` 指针交给编码器（JSON 下为 `null`）。
 
 ---

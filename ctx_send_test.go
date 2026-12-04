@@ -504,8 +504,8 @@ func TestSendFormattedUsesConfiguredEncoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{Msgpack: Codec{Encode: func(any) ([]byte, error) {
 		return []byte("msgpack"), nil
 	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) *Result[map[string]string] {
-		return new(Result[map[string]string]).Data(map[string]string{"name": "bob"}).As(MIMEMsgpack)
+	r.Get("/user", func(c *Ctx, _ struct{}) (res *Msgpack[map[string]string]) {
+		return res.Data(map[string]string{"name": "bob"})
 	})
 
 	rec := httptest.NewRecorder()

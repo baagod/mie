@@ -254,22 +254,30 @@ func (c *Ctx) StatusCode() int {
 
 // Send 输出 v：nil 只提交状态码、不写 body；类型化 nil 数据指针交给编码器（JSON 下是 null）。
 // nil 载体（*Result）同样不写 body：指针载体的 isNil 断言在 Split 之前拦下。
-// 格式按 As 声明的媒体、已设 Content-Type、Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
+// 格式按 Format 声明的媒体、已设 Content-Type、Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
 func (c *Ctx) Send(v any) (err error) {
 	if v == nil {
 		return
 	}
 
-	// Result 在状态码判定前拆包：错误先回链，数据才由状态码决定写不写。
-	// sealed() 防止包外类型靠 Split 撞名冒充载体；isNil 只拦 nil 指针。
+	// Format 在状态码判定前拆包：错误先回链（状态码与响应头丢弃），确认无错后再刷元数据。
+	// applyMeta() 防止包外类型靠 Split 撞名冒充载体；isNil 只拦 nil 指针。
 	var media string
 	if r, ok := v.(splitter); ok {
 		if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
 			return
 		}
-		if v, err = r.Split(); err != nil || v == nil {
+
+		if v, err = r.Split(); err != nil {
 			return
 		}
+
+		// 排在 v == nil 与 204/304 判定之前：无 body 的成功响应（如 res.Status(201) 或 res.Status(204)）
+		// 也要写入状态码与响应头，同时让后续 204/304 分支能读到刚设置的状态码。
+		if r.applyMeta(c); v == nil {
+			return
+		}
+
 		media = r.Media()
 	}
 

@@ -34,6 +34,7 @@ func (r *Router) Use[IN, OUT any](m HandlerFunc[IN, OUT]) *Router {
 		r.in = in
 	}
 
+	r.checkStaticMedia[OUT]("Use")
 	r.middlewares = append(r.middlewares, handler(m))
 	return r
 }
@@ -84,6 +85,7 @@ func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, O
 	if err := bind.Validate(in); err != nil {
 		panic("mie: " + method + " " + pattern + ": " + err.Error())
 	}
+	r.checkStaticMedia[OUT](method + " " + pattern)
 
 	chain := slices.Concat(r.middlewares, []Handler{handler(h)})
 	r.app.mux.Handle(method+" "+r.join(pattern), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -135,4 +137,21 @@ func (r *Router) join(pattern string) string {
 	}
 
 	return joined
+}
+
+// checkStaticMedia 在注册期校验 OUT：拒绝多重指针，并在声明了表内固定媒体时确认编码器已配置。
+func (r *Router) checkStaticMedia[OUT any](label string) {
+	t := reflect.TypeFor[OUT]()
+	if t.Kind() == reflect.Pointer {
+		if t = t.Elem(); t.Kind() == reflect.Pointer {
+			panic("mie: " + label + " output " + reflect.TypeFor[OUT]().String() + " must not be a multi-level pointer")
+		}
+	}
+	if s, ok := reflect.Zero(t).Interface().(splitter); ok {
+		if m := s.Media(); m != "" {
+			if codec, ok := r.app.config.Codecs.lookup(m); ok && codec.Encode == nil {
+				panic("mie: " + label + " requires encoder for " + m)
+			}
+		}
+	}
 }
