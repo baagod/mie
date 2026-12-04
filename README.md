@@ -24,6 +24,16 @@
 
 **零第三方依赖。** `go.mod` 只有 `module` 与 `go` 两条指令。`*App` 实现 `http.Handler`，可以挂进已有的 `http.Server`、嵌进别的路由器，或用 `httptest.NewServer(app)` 直接测。Chi 只做路由，没有绑定与协商；Gin、Echo 的生态与中间件更多。
 
+**快多少有数。** 同一 harness、同机、关访问日志；数字是 ns，括号内是 B/op 与 allocs/op：
+
+| 场景 | mie | huma | gin | fuego |
+|---|---|---|---|---|
+| 空 GET | 519（17 / 2） | 1355（280 / 9） | 337（33 / 3） | 1750（641 / 18） |
+| JSON body | 1994（321 / 6） | 9063（1137 / 38） | 3002（881 / 19） | 5483（2138 / 35） |
+| 四种来源 | 3277（1002 / 12） | 11182（1810 / 48） | 4952（1626 / 29） | 7206（3019 / 43） |
+
+JSON 比 huma 快 4.5 倍、比 fuego 快 2.7 倍，分配 6 次对 38 次与 35 次；纯路由 gin 更快（337 对 519）。一次性测量，方法与原始输出见 [基准记录](docs/benchmark.md)。
+
 mie 不做的事分两类，需要时就地手写或换专门的库：
 
 - 周边设施：ORM、模板、任务队列。
@@ -243,12 +253,16 @@ app := r.WithContext(func(c *mie.Ctx) *AppCtx {
     return &AppCtx{Ctx: c, DB: db, User: c.Get[*User](userKey{})}
 })
 
-app.Get("/users/{id}", func(c *AppCtx, in GetUserIn) *mie.Result[*User] {
-    return new(mie.Result[*User]).With(findUser(c.DB, in.ID))
+app.Get("/users/{id}", func(c *AppCtx, in GetUserIn) (res *mie.Result[*User]) {
+    if c.User == nil {
+        return res.Error(mie.Status403Forbidden())
+    }
+    return res.With(findUser(c.DB, in.ID))
 })
 ```
 
 - 工厂每请求最多跑一次，链上与处理器共享同一个实例；还能从 `*AppCtx` 继续 `WithContext` 派生更具体的上下文。
+- 命名返回值 `res` 的零值是 nil；`res.Error(...)`、`res.With(...)` 在 nil 上会自动初始化并返回新指针，所以多分支返回时不用先 `new(mie.Result[T])`。
 - 跨中间件传值用 `c.Set(key, value)` 与 `c.Get[T](key)`，要按类型取回就用 `c.Get[*User](userKey{})`，key 用私有空 struct 避免撞车。
 - `AppCtx` 必须**指针嵌入** `*mie.Ctx`：值嵌入编译不过，因为 `mieCtx()` 只提升到指针。
 - 工厂只做组装。要拒绝请求，在中间件里返回错误、不调 `c.Next()`。
@@ -314,12 +328,19 @@ r.Get("/page", func(c *mie.Ctx, _ struct{}) *mie.Result[User] {
 ### Result：数据与错误一起返回
 
 ```go
-r.Get("/users/{id}", func(c *mie.Ctx, in GetUserIn) *mie.Result[*User] {
-    return new(mie.Result[*User]).With(findUser(db, in.ID))
+r.Get("/users/{id}", func(c *mie.Ctx, in GetUserIn) (res *mie.Result[*User]) {
+    if in.ID <= 0 {
+        return res.Error(mie.Status400BadRequest("id 不合法"))
+    }
+    return res.With(findUser(db, in.ID))
 })
 ```
 
-`With` 的两个入参正好接 `(v, err)`：err 非 nil 走错误通道，否则按 data 与声明的媒体渲染。构造捷径是 `render.<Format>(v)`；需要链式声明媒体时用 `new(mie.Result[T]).Data(v, mie.MIMEJSON)` 或 `.As(media)`。
+`With` 的两个入参正好接 `(v, err)`：err 非 nil 走错误通道，否则按 data 与声明的媒体渲染。
+
+示例用命名返回值 `res`：它的零值是 nil，`res.Error(...)` 与 `res.With(...)` 在 nil 上自愈、返回新指针，所以多分支不需要先 `new(mie.Result[T])`。
+
+构造捷径是 `render.<Format>(v)`。一次带上数据和媒体用 `res.Data(v, mie.MIMEJSON)`；`.With` 之后改媒体用 `.As(media)`。
 
 ### 空响应与状态码
 
