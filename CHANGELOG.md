@@ -2,13 +2,18 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
-## [Unreleased]
+## [0.12.0] - 2026-12-05
 
-**破坏性变更：删除 `render` 子包，以及 `Result.As` 和 `Result.Data` 的 `media` 变参。** 显式响应格式收口到顶包 `mie.Format[T, M]` 与具名泛型别名（`mie.JSON[T]`、`mie.HTML[T]` 等）。迁移：把 `render.JSON(v)` 改为 `res.Data(v)`（处理器签名用 `*mie.JSON[T]`），把 `res.With(...).As(mie.MIMEJSON)` 改为在签名中直接声明 `*mie.JSON[T]` 并调 `res.With(...)`。
+**破坏性变更：删除 `render` 子包、`Result.As` 及 `Result.Data` 的 `media` 变参。** 显式响应格式已收口到顶包 `mie.Format[T, M]` 与具名别名。迁移：把处理器返回类型从 `*mie.Result[T]` 改为对应格式（如 `*mie.JSON[T]`、`*mie.HTML[string]`），纯数据从 `render.JSON(v)` 改为 `res.Data(v)`，带错误从 `res.With(...).As(mie.MIMEJSON)` 改为直接 `res.With(...)`。
 
 ### Added
 
-- **`Format[T, M]` 统一具名响应格式并支持成功态 `Status` / `Header` / `Headers`。** 顶包提供 `Result[T]`（协商）、8 种编解码器别名（`JSON` / `XML` / `TOML` / `YAML` / `Msgpack` / `Protobuf` / `CBOR` / `BSON`）与 3 种文本别名（`HTML` / `Text` / `Markdown`），并公开 `Media` 接口供业务自定义具名格式。`Status` / `Header` / `Headers` 仅在 `err == nil` 时写入 `c.W`，出错自动丢弃不污染错误响应。路由与中间件注册期校验 `OUT` 不能为多重指针 `**T`，并在声明表内固定媒体时确认对应 `Codecs` 编码器已配置。
+- **`Format[T, M]` 与具名别名让处理器签名直接固定响应格式。** 顶包提供 `Result[T]`（按 `Accept` 协商）、8 种编解码器别名（`JSON`、`XML`、`TOML`、`YAML`、`Msgpack`、`Protobuf`、`CBOR`、`BSON`）与 3 种文本别名（`HTML`、`Text`、`Markdown`）；公开 `Media` 接口支持业务自定义具名格式。路由与中间件注册期会直接校验 `OUT` 非多重指针，且声明的表内媒体已配置 `Codecs` 编码器，缺失即 `panic`。
+- **`Format` 支持成功态 `Status`、`Header` 与 `Headers`，出错时不污染错误响应。** `res.Status(201).Header("Location", loc).With(db.Create(in))` 可一路链式写完；状态码与响应头仅在 `err == nil` 时写入 `c.W`，返回错误时自动丢弃。
+
+### Removed
+
+- **删除 `render` 子包、`Result.As` 与 `Result.Data` 的 `media` 变参。** 显式格式不再分散在子包、载体字段与方法参数三处，统一由类型参数 `M` 声明。
 
 ## [0.11.1] - 2026-12-04
 
