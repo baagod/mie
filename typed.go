@@ -86,17 +86,6 @@ func (r *TypedRouter[C]) Handle[IN, OUT any](method, pattern string, h TypedHand
 	return r
 }
 
-// typedHandler 把应用签名的处理器包成普通处理器：C 由工厂构造并缓存，IN 用绑定好的那份。
-// 缓存键是这一层 TypedRouter 独有的 key，整条请求链共享同一实例。
-func typedHandler[C any, IN, OUT any](key *int, factory func(*Ctx) C, h TypedHandler[C, IN, OUT]) HandlerFunc[IN, OUT] {
-	if h == nil {
-		panic("mie: TypedHandler must not be nil")
-	}
-	return func(c *Ctx, in IN) OUT {
-		return h(typedContext(c, key, factory), in)
-	}
-}
-
 // typedContext 取本次请求的 C：首次用到时由 factory 构造并缓存，整条请求链共享同一实例。
 func typedContext[C any](c *Ctx, key *int, factory func(*Ctx) C) C {
 	for _, s := range c.typed {

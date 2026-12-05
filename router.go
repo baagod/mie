@@ -35,7 +35,7 @@ func (r *Router) Use[IN, OUT any](m HandlerFunc[IN, OUT]) *Router {
 	}
 
 	r.checkStaticMedia[OUT]("Use")
-	r.middlewares = append(r.middlewares, handler(m))
+	r.middlewares = append(r.middlewares, ctxHandler(m))
 	return r
 }
 
@@ -87,7 +87,7 @@ func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, O
 	}
 	r.checkStaticMedia[OUT](method + " " + pattern)
 
-	chain := slices.Concat(r.middlewares, []Handler{handler(h)})
+	chain := slices.Concat(r.middlewares, []Handler{ctxHandler(h)})
 	r.app.mux.Handle(method+" "+r.join(pattern), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.(*ResponseWriter).mux.chain = chain
 	}))

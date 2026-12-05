@@ -57,10 +57,9 @@ type Config struct {
 // 执行请求；由 New 构造，Run 或 RunListen 负责监听与服务生命周期。
 type App struct {
 	*Router
-	mux        *http.ServeMux
-	config     Config
-	pool       sync.Pool
-	discardLog bool
+	mux    *http.ServeMux
+	config Config
+	pool   sync.Pool
 }
 
 // New 最多接受一个 Config，多传 panic。
@@ -95,7 +94,7 @@ func New(cfg ...Config) *App {
 	c.Codecs.resolve()
 	c.TrustedProxies = compileProxyRules(c.TrustedProxies)
 
-	a := &App{mux: http.NewServeMux(), config: c, discardLog: c.Logger.Handler() == slog.DiscardHandler}
+	a := &App{mux: http.NewServeMux(), config: c}
 	a.Router = &Router{app: a}
 	return a
 }

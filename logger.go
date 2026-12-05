@@ -13,9 +13,10 @@ const LevelTrace = slog.LevelDebug - 4
 // logAccess 每个请求调用一次，按状态码分级写访问日志。
 // Hijack 后 StatusCode 为 0；panicked 表示响应已发出后 panic，状态不可信但必须留下一条。
 func (c *Ctx) logAccess(err error, panicked bool) {
-	if c.app.discardLog {
+	if c.start.IsZero() {
 		return
 	}
+
 	level := LevelTrace
 	status := c.StatusCode()
 

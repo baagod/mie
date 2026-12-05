@@ -977,3 +977,155 @@ func TestOutChain(t *testing.T) {
 		}
 	})
 }
+
+// 验证注册期 makeSender 4 路快路径（string / []byte / struct）在显式 c.Type、Accept 协商、
+// 101/204/304 无 body、Vary 去重及 OUT=any 动态返回下的全部边界语义。
+func TestMakeSenderPipelineEdges(t *testing.T) {
+	type item struct {
+		Name string `json:"name"`
+	}
+
+	t.Run("string 与 []byte 显式 c.Type(MIMEHTML) 不被覆盖也不写 Vary", func(t *testing.T) {
+		app := New()
+		app.Get("/s", func(c *Ctx, _ struct{}) string {
+			c.Type(MIMEHTML)
+			return "<h1>hi</h1>"
+		})
+		app.Get("/b", func(c *Ctx, _ struct{}) []byte {
+			c.Type(MIMEHTML)
+			return []byte("<h1>hi</h1>")
+		})
+
+		for _, path := range []string{"/s", "/b"} {
+			for _, accept := range []string{"text/html", MIMEAny, ""} {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				if accept != "" {
+					req.Header.Set(HeaderAccept, accept)
+				}
+				rec := httptest.NewRecorder()
+				app.ServeHTTP(rec, req)
+
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s Accept=%q: status = %d, want 200", path, accept, rec.Code)
+				}
+				if got := rec.Header().Get(HeaderContentType); got != MIMEHTML {
+					t.Fatalf("%s Accept=%q: Content-Type = %q, want %q", path, accept, got, MIMEHTML)
+				}
+				if got := rec.Header().Get(HeaderVary); got != "" {
+					t.Fatalf("%s Accept=%q: Vary = %q, want empty", path, accept, got)
+				}
+				if got := rec.Body.String(); got != "<h1>hi</h1>" {
+					t.Fatalf("%s Accept=%q: body = %q", path, accept, got)
+				}
+			}
+		}
+	})
+
+	t.Run("string 显式 c.Type(MIMEJSON) 走 JSON 编码器", func(t *testing.T) {
+		app := New()
+		app.Get("/js", func(c *Ctx, _ struct{}) string {
+			c.Type(MIMEJSON)
+			return "hello"
+		})
+
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/js", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != `"hello"` {
+			t.Fatalf("code=%d body=%q, want 200 \"hello\"", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("string 与 []byte 在 Accept: application/json 下命中表内编码器", func(t *testing.T) {
+		app := New()
+		app.Get("/s", func(c *Ctx, _ struct{}) string { return "hello" })
+		app.Get("/b", func(c *Ctx, _ struct{}) []byte { return []byte("hi") })
+
+		for _, tc := range []struct {
+			path string
+			want string
+		}{
+			{"/s", `"hello"`},
+			{"/b", `"aGk="`},
+		} {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set(HeaderAccept, MIMEJSON)
+			rec := httptest.NewRecorder()
+			app.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK || rec.Header().Get(HeaderContentType) != MIMEJSON || rec.Body.String() != tc.want {
+				t.Fatalf("%s: code=%d ct=%q body=%q, want 200 %q %q", tc.path, rec.Code, rec.Header().Get(HeaderContentType), rec.Body.String(), MIMEJSON, tc.want)
+			}
+		}
+	})
+
+	t.Run("204/304/101 对 string/[]byte/struct 跳过 body", func(t *testing.T) {
+		for _, code := range []int{http.StatusNoContent, http.StatusNotModified, http.StatusSwitchingProtocols} {
+			app := New()
+			app.Get("/s", func(c *Ctx, _ struct{}) string { c.Status(code); return "ignored" })
+			app.Get("/b", func(c *Ctx, _ struct{}) []byte { c.Status(code); return []byte("ignored") })
+			app.Get("/u", func(c *Ctx, _ struct{}) item { c.Status(code); return item{Name: "ignored"} })
+
+			for _, path := range []string{"/s", "/b", "/u"} {
+				rec := httptest.NewRecorder()
+				app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				if rec.Code != code || rec.Body.Len() != 0 {
+					t.Fatalf("code=%d %s: got code=%d body=%q", code, path, rec.Code, rec.Body.String())
+				}
+			}
+		}
+	})
+
+	t.Run("前置中间件已设 Vary: Accept 时不重复追加", func(t *testing.T) {
+		app := New()
+		app.Use(func(c *Ctx, _ struct{}) error {
+			c.W.Header().Add(HeaderVary, HeaderAccept)
+			return c.Next()
+		})
+		app.Get("/s", func(c *Ctx, _ struct{}) string { return "ok" })
+
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/s", nil))
+		if got := rec.Header().Values(HeaderVary); len(got) != 1 || got[0] != HeaderAccept {
+			t.Fatalf("Vary = %v, want [Accept]", got)
+		}
+	})
+
+	t.Run("OUT=any 动态返回多种形态", func(t *testing.T) {
+		app := New()
+		app.Get("/any", func(c *Ctx, _ struct{}) any {
+			switch c.R.URL.Query().Get("k") {
+			case "str":
+				return "hello"
+			case "struct":
+				return item{Name: "alice"}
+			case "json":
+				var res *JSON[item]
+				return res.Data(item{Name: "bob"})
+			case "result":
+				var res *Result[item]
+				return res.Status(http.StatusCreated).Data(item{Name: "carol"})
+			default:
+				return nil
+			}
+		})
+
+		cases := []struct {
+			q      string
+			status int
+			ct     string
+			body   string
+		}{
+			{"str", 200, MIMEText, "hello"},
+			{"struct", 200, MIMEJSON, `{"name":"alice"}`},
+			{"json", 200, MIMEJSON, `{"name":"bob"}`},
+			{"result", 201, MIMEJSON, `{"name":"carol"}`},
+			{"nil", 200, "", ""},
+		}
+		for _, tc := range cases {
+			rec := httptest.NewRecorder()
+			app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/any?k="+tc.q, nil))
+			if rec.Code != tc.status || rec.Header().Get(HeaderContentType) != tc.ct || rec.Body.String() != tc.body {
+				t.Fatalf("k=%s: got (%d, %q, %q), want (%d, %q, %q)", tc.q, rec.Code, rec.Header().Get(HeaderContentType), rec.Body.String(), tc.status, tc.ct, tc.body)
+			}
+		}
+	})
+}
