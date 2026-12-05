@@ -3,6 +3,7 @@ package mie
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -401,7 +402,7 @@ func TestTypedNilErrorNeverReachesErrorHandler(t *testing.T) {
 	}
 }
 
-// 中间件经 handler() 包装，同样走 Send：typed nil 也不能漏到 ErrorHandler。
+// 中间件经 ctxHandler() 包装，同样走 Send：typed nil 也不能漏到 ErrorHandler。
 func TestTypedNilMiddlewareErrorNeverReachesErrorHandler(t *testing.T) {
 	handler, got := errorHandlerProbe()
 	r := New(Config{ErrorHandler: handler})
@@ -436,5 +437,26 @@ func TestConcreteErrorTypeIsData(t *testing.T) {
 	}
 	if got.Status != Status400BadRequest().Status || got.Text == "" {
 		t.Fatalf("body=%q, want encoded *Error", w.Body.String())
+	}
+}
+
+// 锁定：ctxHandler 的裸 string 出口零堆分配。用动态字符串，常量即使装箱也不会分配，测不出回归。
+func TestCtxHandlerRawStringZeroAllocs(t *testing.T) {
+	app := New(Config{Logger: slog.New(slog.DiscardHandler)})
+	req := httptest.NewRequest(http.MethodGet, "/raw", nil)
+	rw := &discardRW{h: make(http.Header, 4)}
+	c := &Ctx{W: new(ResponseWriter)}
+	payload := strings.Repeat("x", 5)
+	h := ctxHandler(func(_ *Ctx, _ struct{}) string { return payload })
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		clear(rw.h)
+		c.reset(rw, req, app)
+		if err := h(c); err != nil {
+			t.Fatal(err)
+		}
+		c.release()
+	}); allocs != 0 {
+		t.Fatalf("ctxHandler[string] allocs = %v, want 0", allocs)
 	}
 }
