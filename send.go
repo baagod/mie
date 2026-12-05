@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/baagod/mie/internal/xtype"
 	"net/http"
 	"reflect"
 	"slices"
@@ -18,40 +19,28 @@ func (c *Ctx) Send(v any) error { return c.send(v) }
 // send 是唯一的响应输出流水线：通过泛型参数 T 让精确 string / []byte 跳过 any 装箱与 splitter，
 // 其余类型统一走 Format 拆包、内容协商与二元写出出口。
 func (c *Ctx) send[T any](v T) (err error) {
-	var (
-		val      any
-		rawStr   string
-		rawBytes []byte
-		isStr    bool
-		isBytes  bool
-		media    string
-	)
+	var out any
+	var media, ownMedia string
 
-	// 用 (*T)(nil) 静态识别精确 string / []byte（零装箱、跳过 splitter）；
-	// 其余类型按常规路径判 nil 与拆 Format（错误先回链、确认无错后再刷元数据）。
-	switch any((*T)(nil)).(type) {
-	case *string:
-		rawStr, isStr = any(v).(string), true
-	case *[]byte:
-		rawBytes, isBytes = any(v).([]byte), true
-	default:
-		val = v
-		if val == nil {
+	// 精确 string/[]byte 时跳过装箱与 splitter，避免直接分配 v。
+	isRaw := xtype.Is[T, string]() || xtype.Is[T, []byte]()
+	if !isRaw {
+		if out = v; out == nil {
 			return
 		}
 
-		if r, ok := val.(splitter); ok {
+		if r, ok := out.(splitter); ok {
 			if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
 				return
 			}
 
-			if val, err = r.Split(); err != nil {
+			if out, err = r.Split(); err != nil {
 				return
 			}
 
-			// 排在 val == nil 与 204/304 判定之前：无 body 的成功响应（如 res.Status(201) 或 res.Status(204)）
+			// 排在 out == nil 与 204/304 判定之前：无 body 的成功响应（如 res.Status(201) 或 res.Status(204)）
 			// 也要写入状态码与响应头，同时让后续 204/304 分支能读到刚设置的状态码。
-			if r.applyMeta(c); val == nil {
+			if r.applyMeta(c); out == nil {
 				return
 			}
 
@@ -66,7 +55,6 @@ func (c *Ctx) send[T any](v T) (err error) {
 		return
 	}
 
-	fromOwn := false
 	if media == "" {
 		if media = canonHeader(c.W.Header(), HeaderContentType); media == "" {
 			// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
@@ -76,91 +64,57 @@ func (c *Ctx) send[T any](v T) (err error) {
 				wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
 			}
 
-			var ownMedia string
-			switch {
-			case isStr:
-				ownMedia = MIMEText
-			case isBytes:
-				ownMedia = http.DetectContentType(rawBytes)
-			default:
-				ownMedia = mediaOf(val)
+			if isRaw {
+				ownMedia = mediaOf(v)
+			} else {
+				ownMedia = mediaOf(out)
 			}
 
 			accept := strings.Join(c.R.Header[HeaderAccept], ",") // Accept 允许多行，语义等于逗号合并。
 			if media = negotiate(accept, ownMedia, c.app.config.Codecs.parsed); media == "" {
 				return Status406NotAcceptable()
 			}
-
-			// Codecs 仅含 8 种结构化媒体，ownMedia 100% 为表外。
-			fromOwn = ownMedia != "" && media == ownMedia
 		}
 	}
 
-	if !fromOwn {
+	// Codecs 仅含 8 种结构化媒体，ownMedia 100% 为表外；走到这里 media 必非空。
+	if media != ownMedia {
 		if codec, ok := c.app.config.Codecs.lookup(media); ok {
 			if codec.Encode == nil {
 				return errors.New("mie: no encoder for " + media)
 			}
 
-			if isStr {
-				val = rawStr
-			} else if isBytes {
-				val = rawBytes
+			if isRaw {
+				out = v
 			}
 
-			b, err := codec.Encode(val)
+			b, err := codec.Encode(out)
 			if err != nil {
 				return err
 			}
 
-			return c.Type(media).writeBytes(b)
+			return c.Type(media).write(b)
 		}
 	}
 
-	if isStr {
-		return c.Type(media).writeString(rawStr)
+	if isRaw {
+		return c.Type(media).write(v)
 	}
 
-	if isBytes {
-		return c.Type(media).writeBytes(rawBytes)
+	switch out.(type) {
+	case string, []byte:
+		return c.Type(media).write(out)
 	}
 
-	return c.writeRaw(media, media != "", val)
-}
-
-func (c *Ctx) writeRaw(media string, setType bool, v any) error {
-	var (
-		s     string
-		b     []byte
-		isStr bool
-	)
-
-	switch x := v.(type) {
-	case string:
-		s, isStr = x, true
-	case []byte:
-		b = x
-	default:
-		// 只在这里看底层类型：编码器分支必须拿到原值，否则自定义 MarshalJSON 会被绕过。
-		switch rv := reflect.ValueOf(v); {
-		case rv.Kind() == reflect.String:
-			s, isStr = rv.String(), true
-		case rv.Type().AssignableTo(reflect.TypeFor[[]byte]()):
-			b = rv.Bytes()
-		default:
-			return errors.New("mie: no encoder for " + media)
-		}
+	// 只在这里看底层类型：编码器分支必须拿到原值，否则自定义 MarshalJSON 会被绕过。
+	switch rv := reflect.ValueOf(out); {
+	case rv.Kind() == reflect.String:
+		return c.Type(media).write(rv.String())
+	case rv.Type().AssignableTo(reflect.TypeFor[[]byte]()):
+		return c.Type(media).write(rv.Bytes())
 	}
 
-	if setType {
-		c.Type(media)
-	}
-
-	if isStr {
-		return c.writeString(s)
-	}
-
-	return c.writeBytes(b)
+	return errors.New("mie: no encoder for " + media)
 }
 
 // finish 是请求的统一收尾：写错误响应、提交预设状态、记一条访问日志。
@@ -217,12 +171,14 @@ func (c *Ctx) Out[T any](v T) T {
 	return v
 }
 
-func (c *Ctx) writeBytes(b []byte) (err error) {
-	_, err = c.W.Write(b)
-	return
-}
-
-func (c *Ctx) writeString(s string) (err error) {
-	_, err = c.W.WriteString(s)
+func (c *Ctx) write(v any) (err error) {
+	switch v := v.(type) {
+	case string:
+		_, err = c.W.WriteString(v)
+	case []byte:
+		_, err = c.W.Write(v)
+	default:
+		panic("mie: write expects string or []byte")
+	}
 	return
 }

@@ -21,9 +21,8 @@ func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 		}
 
 		if xtype.Is[OUT, error]() {
-			// OUT 精确为 error：值交回链，typed nil 先归零。
 			err, _ := any(h(c, in)).(error)
-			return nilErr(err)
+			return nilErr(err) // 值交回链前 typed nil 先归零
 		}
 
 		return c.send(h(c, in))
