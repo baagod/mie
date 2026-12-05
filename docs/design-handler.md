@@ -119,7 +119,7 @@ r.Use(func(c *Ctx, _ struct{}) error {
 - 无 body 的写法：`OUT = error` 且返回 nil；`OUT = *Result[T]` 且返回 nil（nil 载体，同 nil 接口）。
 - `struct{}` 不是「不写 body」：它编码成 `{}`，要空 body 用 `error`。
 - nil 接口值（如 `OUT = any` 且返回 nil）不写 body。类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`。
-- 例外只有一条：声明 `OUT = error` 时，任意指针型错误的类型化 nil 由 `nilErr` 归一（`handler` 返回值与 `With`/`Error` 入参两处），不写 body。作为数据返回的 `*Error` 不走归一，按普通值编码。
+- 例外只有一条：声明 `OUT = error` 时，任意指针型错误的类型化 nil 由 `nilErr` 归一（`ctxHandler` 返回值与 `With`/`Error` 入参两处），不写 body。作为数据返回的 `*Error` 不走归一，按普通值编码。
 - `xtype.Is[OUT, error]` 是精确比较：`type MyErr = error`（别名）走错误通道；`type MyErr error`（定义类型）按数据处理。
 
 ### 4.2 `Format[T, M]` 与 `Result[T]`
@@ -147,11 +147,11 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 - `Media` 接口公开，业务方可自定义具名格式（如 `type CSV[T ~string | ~[]byte] = mie.Format[T, fmtCSV]`）。
 - `Split` / `Media` / `applyMeta` 均为值接收者，`Format` 值与指针同时满足 `splitter`；nil 指针由 `isNil()` 提前拦下。
 - `Format` 不实现 `error`：接口值不能赋给结构体类型，`return res` 在 `OUT = error` 的函数里编译不过。
-- 错误路由在 `handler` 注册期决定（看 `OUT` 是否精确为 `error`），`Send` 只负责数据与 `Format` 拆包。
+- 错误路由在 `ctxHandler` 内按 `OUT` 的静态类型决定（看 `OUT` 是否精确为 `error`），`Send` 只负责数据与 `Format` 拆包。
 
 ### 4.3 `Send` 判定顺序
 
-错误在进入 `Send` 之前已经分流：`handler` 按 `OUT` 的静态类型判断，声明为 `error` 的直接 `return nilErr(err)` 交回链，不经过这里。所以 `Send` 只处理数据。
+错误在进入 `Send` 之前已经分流：`ctxHandler` 按 `OUT` 的静态类型判断，声明为 `error` 的直接 `return nilErr(err)` 交回链，不经过这里。所以 `Send` 只处理数据。
 
 1. `v == nil`（`c.Send(nil)` 或 nil 接口值）：不写 body。
 2. `splitter` 载体（`Format`、`*Format`）：先判 `isNil()`；再拆 `(data, err)`，err 非 nil 直接交回链（状态码与头丢弃）；确认无错后调用 `applyMeta(c)` 写入 `status` 与 `headers`；data 为 nil 不写 body；否则读 `Media()`（空串表示未声明）。
@@ -161,8 +161,8 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 
 拆包细节：未导出方法 `applyMeta(c *Ctx)` 让包外类型无法满足 `splitter`，撞名的 `Split()` 不算。nil 指针在 `Split` 之前由可选断言 `interface{ isNil() bool }` 拦下；值载体没有这个方法，照常拆包。第 3 步排在拆包之后，`Format` 里的错误不会被 204/304 吞掉。
 
-- 普通值零次接口断言；命中 `Format` 时一次（`Split`、`Media`、`applyMeta` 在同一个接口里）。`handler` 只在注册期算一次 `noInput` 与 `isErr`。
-- `OUT = T` 里直接调 `c.Send` 写完再返回值会写两遍 body；一行链式设置用 `return c.Out(v)`，`Out` 只返回该值，发送由 `handler` 统一完成。直接用 `c.W` 写也一样绕不过重复写。
+- 普通值零次接口断言；命中 `Format` 时一次（`Split`、`Media`、`applyMeta` 在同一个接口里）。`ctxHandler` 每请求按静态类型各判定一次 `xtype.Is`，不缓存 `noInput` / `isErr` 布尔字段。
+- `OUT = T` 里直接调 `c.Send` 写完再返回值会写两遍 body；一行链式设置用 `return c.Out(v)`，`Out` 只返回该值，发送由 `ctxHandler` 统一完成。直接用 `c.W` 写也一样绕不过重复写。
 - 钩子返回值契约：`ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 的返回值由用户写出，框架不替它归一；必须是 nil 或真实错误，typed nil 会在 `writeError` 解引用时 panic。自己写响应时返回 `c.Send(v)` 的结果（成功即 nil）；写后再返错按 4.5 追加错误文本。
 
 ### 4.4 编码细节
