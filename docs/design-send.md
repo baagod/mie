@@ -1,6 +1,6 @@
 # 响应输出链路收拢设计（`ctxHandler` → `send.go` → `negotiate` / `Codecs`）
 
-状态：**最终定稿**（已对照 `mie` 源码、Go 1.27.4 标准库 `net/http/internal/sniff.go` 与全套基准实测收口）。
+状态：**最终定稿**（已对齐 `28b2305`，经 `mie` 源码、Go 1.27.4 标准库 `net/http/internal/sniff.go` 与全套基准实测收口）。
 
 前置契约见 [design-handler.md](design-handler.md) 与 [design-format.md](design-format.md)。
 
@@ -32,7 +32,7 @@
 | 模块 | 唯一职责 | 绝对不碰 |
 | :--- | :--- | :--- |
 | **`handler.go` (`ctxHandler`)** | 纯 `IN → h → error / c.send` 唯一包装外壳（闭包仅捕获 `h`） | 不感知 `string` / `[]byte` 快路径，不碰 `*Codecs` / Header / 协商 |
-| **`send.go`** | 唯一内部泛型流水线 `send[T any]` + 1 行公开壳 `Send(v any)` + 表外反射 `writeRaw` + 请求收尾 `finish` / `writeError` | 不维护 `Send` / `sendRaw` 平行流水线 |
+| **`send.go`** | 唯一内部泛型流水线 `send[T any]` + 1 行公开壳 `Send(v any)` + 统一写出出口 `write(v any)` + 请求收尾 `finish` / `writeError` | 不维护 `Send` / `sendRaw` 平行流水线 |
 | **`negotiate.go`** | 纯 MIME 协商：`(accept, ownMedia, offers []string) -> string`（零改动） | 不碰 `Codec`、`Encoder`、`Ctx`、Header |
 | **`codecs.go`** | 纯编解码注册表（固定 8 种结构化媒体）：`lookup(media) -> (Codec, bool)`（零改动） | 不造协商包装结构，不碰协商逻辑 |
 
@@ -42,13 +42,13 @@
    - 在 `send[T any]` 统一拦截 `101 / 204 / 304`，防止 `net/http` 报 `http.ErrBodyNotAllowed`。
 2. **`Format` 元数据时序与 typed `nil`**：
    - 指针载体先走 `isNil() bool` 拦截；`r.Split()` 返错时直接回链不刷元数据；
-   - 无错后先 `r.applyMeta(c)`（`write.go:51-62` 对 `>=200` 只缓存 `w.status` 不落线），使 `res.Status(204)` 能被紧随其后的 `204/304` 判定读到并跳过编码；若 `val == nil` 直接返回。
+   - 无错后先 `r.applyMeta(c)`（`write.go:51-62` 对 `>=200` 只缓存 `w.status` 不落线），使 `res.Status(204)` 能被紧随其后的 `204/304` 判定读到并跳过编码；若 `out == nil` 直接返回。
 3. **显式 `Content-Type` 优先于内容协商**：
    - 无论是 `Format` 自带媒体还是 handler 内调用 `c.Type(...)`，均跳过 `Accept` 协商与 `Vary: Accept`，直接查表区分表内/表外；走到出口时 `media` 恒为非空，直接 `c.Type(media)` 写出。
 4. **自然媒体天然表外 + `[]byte` 按需嗅探（经 Go 1.27.4 `net/http/internal/sniff.go` 实证）**：
    - `Codecs` 仅含 8 个固定结构化字段（`JSON` ~ `BSON`）；核对 Go 1.27.4 标准库 `net/http/internal/sniff.go`，`http.DetectContentType` 能返回的所有 `application/*` 仅为 `octet-stream` / `pdf` / `postscript` / `ogg` / `vnd.ms-fontobject` / `x-gzip` / `zip` / `x-rar-compressed` / `wasm`（无任何 `+json` / `+xml` 后缀），与 `Codecs` 零交集；
-   - 因此协商命中 `ownMedia`（`fromOwn == true`）在数学上 **100% 必然是表外**，无需任何额外标记即可安全跳过 `Codecs.lookup`；
-   - `[]byte` 的自然媒体仅在未设 `Content-Type` 进入协商时才调用 `http.DetectContentType(rawBytes)`。
+   - 因此协商命中 `ownMedia`（`media == ownMedia`）在数学上 **100% 必然是表外**，无需额外布尔标记即可安全跳过 `Codecs.lookup`；反之（未进协商时 `ownMedia == ""`，或协商选中结构化格式），由于走到此处 `media` 必非空，`media != ownMedia` 恒成立，进入查表；
+   - `[]byte` 的自然媒体仅在未设 `Content-Type` 进入协商时才经 `mediaOf(v)` 触发 `http.DetectContentType`。
 
 ---
 
@@ -57,7 +57,7 @@
 与 `typed.go` 的 `typedHandler` 对称，`ctxHandler` 不再外提 `noInput` / `isErr` 布尔变量，也不感知 `string` / `[]byte`：
 
 ```go
-// ctxHandler 把 HandlerFunc 适配成链元素 Handler：绑定输入、调用处理器、渲染输出。
+// ctxHandler 把 HandlerFunc 适配成链元素 Handler：绑定输入、调用处理器、按 OUT 静态分流输出。
 func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 	return func(c *Ctx) error {
 		var in IN
@@ -68,9 +68,8 @@ func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 		}
 
 		if xtype.Is[OUT, error]() {
-			// OUT 精确为 error：值交回链，typed nil 先归零。
 			err, _ := any(h(c, in)).(error)
-			return nilErr(err)
+			return nilErr(err) // 值交回链前 typed nil 先归零
 		}
 
 		return c.send(h(c, in))
@@ -84,121 +83,139 @@ func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 
 ---
 
-## 4. `send.go`：唯一泛型流水线 `send[T any]`
+## 4. `send.go`：唯一泛型流水线 `send[T any]` 与统一出口 `write(v any)`
 
-利用 Go 1.27 泛型方法把原本并排的 `Send` 与 `sendRaw` 合为唯一 1 条 `send[T any]` 流水线，内联单次调用的 `noBody` / `negotiate` / `emitEncoded`，公开 `Send(v any)` 仅留 1 行转发以兼容 `c.Send(nil)`：
+利用 Go 1.27 泛型方法把原本并排的 `Send` 与 `sendRaw` 收拢为唯一 1 条 `send[T any]` 流水线：用 `isRaw := xtype.Is[T, string]() || xtype.Is[T, []byte]()` 替代 `(*T)(nil)` 断言与 `rawStr`/`rawBytes`，用 `media != ownMedia` 去掉 `fromOwn`，把 `writeString`/`writeBytes` 合并为 `write(v any)`，并将表外 `reflect` 兜底拍平内联至末尾：
 
 ```go
 func (c *Ctx) Send(v any) error { return c.send(v) }
 
 func (c *Ctx) send[T any](v T) (err error) {
-	var (
-		val      any
-		rawStr   string
-		rawBytes []byte
-		isStr    bool
-		isBytes  bool
-		media    string
-	)
+	var out any
+	var media, ownMedia string
 
-	// 用 (*T)(nil) 静态识别精确 string / []byte（零装箱、跳过 splitter）；
-	// 其余类型按常规路径判 nil 与拆 Format（错误先回链、确认无错后再刷元数据）。
-	switch any((*T)(nil)).(type) {
-	case *string:
-		rawStr, isStr = any(v).(string), true
-	case *[]byte:
-		rawBytes, isBytes = any(v).([]byte), true
-	default:
-		val = v
-		if val == nil {
+	// 精确 string/[]byte 时跳过装箱与 splitter，避免直接分配 v。
+	isRaw := xtype.Is[T, string]() || xtype.Is[T, []byte]()
+	if !isRaw {
+		if out = v; out == nil {
 			return
 		}
 
-		if r, ok := val.(splitter); ok {
+		if r, ok := out.(splitter); ok {
 			if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
 				return
 			}
-			if val, err = r.Split(); err != nil {
+
+			if out, err = r.Split(); err != nil {
 				return
 			}
-			if r.applyMeta(c); val == nil {
+
+			// 排在 out == nil 与 204/304 判定之前：无 body 的成功响应（如 res.Status(201) 或 res.Status(204)）
+			// 也要写入状态码与响应头，同时让后续 204/304 分支能读到刚设置的状态码。
+			if r.applyMeta(c); out == nil {
 				return
 			}
+
 			media = r.Media()
 		}
 	}
 
+	// 101 是唯一作为最终响应的 1xx；其余 1xx 只是中间响应，body 属于后续最终状态，不能跳。
+	// 204/304 按 HTTP 不允许 body；跳过编码，避免 net/http 的 ErrBodyNotAllowed 被当成框架错误。
 	switch c.W.StatusCode() {
 	case http.StatusSwitchingProtocols, http.StatusNoContent, http.StatusNotModified:
 		return
 	}
 
-	fromOwn := false
 	if media == "" {
 		if media = canonHeader(c.W.Header(), HeaderContentType); media == "" {
+			// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
 			if wh := c.W.Header(); len(wh[HeaderVary]) == 0 {
 				wh[HeaderVary] = varyAccept
 			} else if !slices.Contains(wh[HeaderVary], HeaderAccept) {
 				wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
 			}
 
-			var ownMedia string
-			switch {
-			case isStr:
-				ownMedia = MIMEText
-			case isBytes:
-				ownMedia = http.DetectContentType(rawBytes)
-			default:
-				ownMedia = mediaOf(val)
+			if isRaw {
+				ownMedia = mediaOf(v)
+			} else {
+				ownMedia = mediaOf(out)
 			}
 
-			accept := strings.Join(c.R.Header[HeaderAccept], ",")
+			accept := strings.Join(c.R.Header[HeaderAccept], ",") // Accept 允许多行，语义等于逗号合并。
 			if media = negotiate(accept, ownMedia, c.app.config.Codecs.parsed); media == "" {
 				return Status406NotAcceptable()
 			}
-			fromOwn = ownMedia != "" && media == ownMedia
 		}
 	}
 
-	if !fromOwn {
+	// Codecs 仅含 8 种结构化媒体，ownMedia 100% 为表外；走到这里 media 必非空。
+	if media != ownMedia {
 		if codec, ok := c.app.config.Codecs.lookup(media); ok {
 			if codec.Encode == nil {
 				return errors.New("mie: no encoder for " + media)
 			}
-			if isStr {
-				val = rawStr
-			} else if isBytes {
-				val = rawBytes
+
+			if isRaw {
+				out = v
 			}
-			b, err := codec.Encode(val)
+
+			b, err := codec.Encode(out)
 			if err != nil {
 				return err
 			}
-			return c.Type(media).writeBytes(b)
+
+			return c.Type(media).write(b)
 		}
 	}
 
-	if isStr {
-		return c.Type(media).writeString(rawStr)
+	if isRaw {
+		return c.Type(media).write(v)
 	}
-	if isBytes {
-		return c.Type(media).writeBytes(rawBytes)
+
+	switch out.(type) {
+	case string, []byte:
+		return c.Type(media).write(out)
 	}
-	return c.writeRaw(media, media != "", val)
+
+	// 只在这里看底层类型：编码器分支必须拿到原值，否则自定义 MarshalJSON 会被绕过。
+	switch rv := reflect.ValueOf(out); {
+	case rv.Kind() == reflect.String:
+		return c.Type(media).write(rv.String())
+	case rv.Type().AssignableTo(reflect.TypeFor[[]byte]()):
+		return c.Type(media).write(rv.Bytes())
+	}
+
+	return errors.New("mie: no encoder for " + media)
+}
+
+func (c *Ctx) write(v any) (err error) {
+	switch v := v.(type) {
+	case string:
+		_, err = c.W.WriteString(v)
+	case []byte:
+		_, err = c.W.Write(v)
+	default:
+		panic("mie: write expects string or []byte")
+	}
+	return
 }
 ```
 
-表外动态值（`any` 装的 `string`/`[]byte`、`Format` 拆出的文本、定义型 `~string`/`~[]byte`）统一收口在独立的 `writeRaw`，避免把 `reflect.ValueOf` 反射冷路径塞进 `send` 主干。
+### 关键逃逸与零分配边界（Go 1.27.4 `-gcflags="-m"` 实证）
+- **不可在主路径无条件执行 `out = v`**：下游 `codec.Encode(out)` 与 `reflect.ValueOf(out)` 会使 `out` 逃逸；若在主路径无条件赋值 `out = v`，`string` / `[]byte` 会立刻退化为 `16 B / 24 B, 1 alloc`。将 `out = v` 隔离在 `!isRaw` 与冷路径 `codec.Encode` 两个分支内，热路径保持 `0 B / 0 allocs`。
+- **`mediaOf(v)` 与 `write(v any)` 均零逃逸**：`mediaOf` 内联后不泄露参数，`write` 仅对 `v` 做 `v.(type)` 拆箱后把内部 `string`/`[]byte` 交给底层 `ResponseWriter`，外层 `any` 留在栈上（`v does not escape`）。
+- **`write` 的 `default` 必须用静态 `panic` 串**：若写成 `panic(fmt.Sprintf("...%T", v))`，逃逸分析会把整个 `write` 的参数 `v` 染成堆逃逸，热路径直接退化为 `16 B / 1 alloc`；静态字符串则保持 **0 分配**。
 
 ---
 
 ## 5. 实测基准与验收结果
 
-同机同口径实测（Go 1.27.4、Intel Xeon 6985P-C、`GOMAXPROCS=2`、`count=5` 中位数、无日志）：
+同机同口径实测（Go 1.27.4、Intel Xeon 6985P-C、`GOMAXPROCS=2`、无日志）：
 
-| 场景 | 改造前 (`594e97a`) | 最终版 (`send[T any]`) | 对比 `gin v1.12.0` |
+| 场景 | 改造前 (`594e97a`) | 最终版 (`28b2305`) | 对比 `gin v1.12.0` |
 | :--- | :--- | :--- | :--- |
-| **空 GET (`Plaintext`)** | 312.2 ns（16 B / 1 alloc） | **186.8 ns（0 B / 0 allocs）** | 90.5 ns（48 B / 1 alloc）——**分配完胜（0 vs 1）** |
-| **JSON Body (`POST /json`)** | — | **1526 ns（369 B / 8 allocs）** | 2161 ns（832 B / 13 allocs）——**快 29.4%，内存省 55.6%** |
+| **空 GET (`Plaintext`)** | 312.2 ns（16 B / 1 alloc） | **189.5 ns（0 B / 0 allocs）** | 90.5 ns（48 B / 1 alloc）——**分配完胜（0 vs 1）** |
+| **JSON Body (`POST /json`)** | — | **1560 ns（369 B / 8 allocs）** | 2161 ns（832 B / 13 allocs）——**快 27.8%，内存省 55.6%** |
 
-全量 `go test -race -count=1 ./...` 零回归通过，涵盖显式 `c.Type(MIMEHTML)` / `c.Type(MIMEJSON)`、`Accept: application/json` 协商、`[]byte` 嗅探、`101/204/304` 跳过 body、`Vary: Accept` 去重与 `OUT = any` 动态返回。
+全量 `go vet ./...` 与 `go test -race -count=1 ./...` 零回归通过，涵盖显式 `c.Type(MIMEHTML)` / `c.Type(MIMEJSON)`、`Accept: application/json` 协商、`[]byte` 嗅探、`101/204/304` 跳过 body、`Vary: Accept` 去重与 `OUT = any` 动态返回。
