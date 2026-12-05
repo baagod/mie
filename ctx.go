@@ -80,7 +80,9 @@ func (c *Ctx) release() *Ctx {
 func (c *Ctx) reset(w http.ResponseWriter, req *http.Request, a *App) {
 	c.app = a
 	c.index = -1
-	c.start = time.Now()
+	if !a.discardLog {
+		c.start = time.Now()
+	}
 	c.R = req
 	c.W.w = w
 }
