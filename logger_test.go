@@ -322,3 +322,29 @@ func TestLogHelpers(t *testing.T) {
 		}
 	}
 }
+
+// 锁定：Config.Logger 为 DiscardHandler 时跳过请求计时与访问日志，且对象池复用与 panic 收尾均正常。
+func TestDiscardHandlerSkipsTiming(t *testing.T) {
+	r := New(Config{Logger: slog.New(slog.DiscardHandler)})
+	r.Get("/ok", func(c *Ctx, _ struct{}) string {
+		if !c.start.IsZero() {
+			t.Errorf("DiscardHandler 下 c.start 应为零值，实际 = %v", c.start)
+		}
+		return "ok"
+	})
+	r.Get("/panic", func(*Ctx, struct{}) error { panic("boom") })
+
+	for range 2 {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ok", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
+			t.Fatalf("status = %d, body = %q, want 200 \"ok\"", rec.Code, rec.Body.String())
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("panic status = %d, want 500", rec.Code)
+	}
+}
