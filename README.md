@@ -299,7 +299,7 @@ r := mie.New(mie.Config{
 
 ## 文档与项目
 
-- **最新预览版**：`v0.12.0`（1.0 前 API 仍可能调整，变更见 [CHANGELOG](CHANGELOG.md)）
+- **最新预览版**：`v0.12.1`（1.0 前 API 仍可能调整，变更见 [CHANGELOG](CHANGELOG.md)）
 - **设计文档**：[Handler 契约](docs/design-handler.md) · [响应格式](docs/design-format.md) · [TypedRouter](docs/design-typed-router.md) · [客户端 IP](docs/design-ip.md) · [基准记录](docs/benchmark.md)
 - **测试**：`go test -race -shuffle=on -count=1 ./...`
 - **许可证**：[MIT](LICENSE)
