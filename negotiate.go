@@ -54,8 +54,8 @@ func covers(base, media string) bool {
 		return true
 	}
 
-	major, subtype, ok := strings.Cut(base, "/")
-	return ok && strings.HasPrefix(media, major+"/") && strings.HasSuffix(media, "+"+subtype)
+	major, suffix := suffixMedia(media)
+	return major+suffix == base
 }
 
 // mediaOf 是值的天然媒体类型：string 是 text/plain，[]byte 靠嗅探；
@@ -70,4 +70,15 @@ func mediaOf(v any) string {
 	default:
 		return ""
 	}
+}
+
+// suffixMedia 拆分结构化后缀（如 application/vnd.api+json -> "application/", "json"）；
+// 无效或无后缀返回 ("", "")。分两段返回而非直接拼接，让调用方在本地栈上做 major+suffix 保持零分配。
+func suffixMedia(media string) (majorSlash, suffix string) {
+	slash := strings.IndexByte(media, '/')
+	plus := strings.LastIndexByte(media, '+')
+	if slash > 0 && plus > slash+1 && plus < len(media)-1 {
+		return media[:slash+1], media[plus+1:]
+	}
+	return
 }

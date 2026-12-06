@@ -4,7 +4,6 @@ import (
 	"encoding/json/v2"
 	"encoding/xml"
 	"slices"
-	"strings"
 )
 
 var mediaOffers = [8]string{
@@ -56,13 +55,8 @@ func (c *Codecs) lookup(media string) (codec Codec, ok bool) {
 		return codec, true
 	}
 
-	if major, sub, found := strings.Cut(base, "/"); found {
-		if i := strings.LastIndexByte(sub, '+'); i > 0 {
-			codec, ok = c.entries[major+"/"+sub[i+1:]]
-			return
-		}
-	}
-
+	major, suffix := suffixMedia(base)
+	codec, ok = c.entries[major+suffix]
 	return
 }
 
