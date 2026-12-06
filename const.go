@@ -8,9 +8,18 @@ const Status499ClientClosedRequest = 499
 const (
 	HeaderVary                = "Vary"
 	HeaderAccept              = "Accept"
+	HeaderAcceptEncoding      = "Accept-Encoding"
 	HeaderXRequestID          = "X-Request-Id"
 	HeaderContentType         = "Content-Type"
 	HeaderXContentTypeOptions = "X-Content-Type-Options"
+	HeaderAllow               = "Allow"
+	HeaderAuthorization       = "Authorization"
+	HeaderCacheControl        = "Cache-Control"
+	HeaderETag                = "ETag"
+	HeaderLink                = "Link"
+	HeaderLocation            = "Location"
+	HeaderXForwardedFor       = "X-Forwarded-For"
+	HeaderXRealIP             = "X-Real-IP"
 )
 
 // MIME 与选项值

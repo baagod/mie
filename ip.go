@@ -232,7 +232,7 @@ func resolveIP(r *http.Request, rules []ProxyRule) string {
 		}
 
 		var ip netip.Addr
-		if rule.Header == "X-Forwarded-For" {
+		if rule.Header == HeaderXForwardedFor {
 			// X-Forwarded-For 是“逗号分隔的多站签名链”，走专门的从右往左剥离逻辑。
 			ip, ok = extractXFF(vals, rule)
 		} else if len(vals) == 1 {
