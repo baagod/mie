@@ -23,6 +23,10 @@ func TestNegotiate(t *testing.T) {
 		{"skip miss", "text/html, */*", MIMEJSON, offered, MIMEJSON},
 		{"miss", "text/csv", MIMEJSON, offered, ""},
 		{"nothing offered", "application/xml", MIMEJSON, nil, ""},
+		{"structured suffix", "application/vnd.api+json", "", offered, MIMEJSON},
+		{"empty suffix prefix", "application/+json", "", offered, ""},
+		{"empty suffix tail", "application/vnd+", "", offered, ""},
+		{"empty major", "/vnd+json", "", offered, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
