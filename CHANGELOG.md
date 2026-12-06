@@ -6,7 +6,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Added
 
-- **补齐常见协议头常量。** `const.go` 按认证、缓存、条件请求、内容协商、消息体、范围、连接、Cookie、CORS、代理、安全、WebSocket、观测等分组提供 128 个 `Header*` 常量；原有常量保留。
+- **补齐常见协议头常量。** `const.go` 按认证、缓存、条件请求、内容协商、消息体、范围、连接、Cookie、CORS、代理、安全、WebSocket、观测等分组提供 114 个 `Header*` 常量；原有常量保留。
 
 ### Changed
 

@@ -16,7 +16,6 @@ const (
 	HeaderAge           = "Age"
 	HeaderPragma        = "Pragma"
 	HeaderExpires       = "Expires"
-	HeaderWarning       = "Warning"
 	HeaderCacheControl  = "Cache-Control"
 	HeaderClearSiteData = "Clear-Site-Data"
 
@@ -59,9 +58,8 @@ const (
 	HeaderTransferEncoding = "Transfer-Encoding"
 
 	// Cookie
-	HeaderCookie     = "Cookie"
-	HeaderSetCookie  = "Set-Cookie"
-	HeaderSetCookie2 = "Set-Cookie2"
+	HeaderCookie    = "Cookie"
+	HeaderSetCookie = "Set-Cookie"
 
 	// CORS 与跨域
 	HeaderOrigin                             = "Origin"
@@ -105,23 +103,17 @@ const (
 	HeaderReferrerPolicy = "Referrer-Policy"
 
 	// 客户端提示（Client Hints）
-	HeaderDPR              = "Dpr"
-	HeaderWidth            = "Width"
-	HeaderAcceptCH         = "Accept-Ch"
-	HeaderSaveData         = "Save-Data"
-	HeaderEarlyData        = "Early-Data"
-	HeaderContentDPR       = "Content-Dpr"
-	HeaderViewportWidth    = "Viewport-Width"
-	HeaderAcceptCHLifetime = "Accept-Ch-Lifetime"
+	HeaderDPR           = "Dpr"
+	HeaderWidth         = "Width"
+	HeaderAcceptCH      = "Accept-Ch"
+	HeaderSaveData      = "Save-Data"
+	HeaderEarlyData     = "Early-Data"
+	HeaderContentDPR    = "Content-Dpr"
+	HeaderViewportWidth = "Viewport-Width"
 
 	// 安全与隐私
-	HeaderTk                              = "Tk"
-	HeaderDNT                             = "Dnt"
-	HeaderExpectCT                        = "Expect-Ct"
 	HeaderSecFetchSite                    = "Sec-Fetch-Site"
-	HeaderPublicKeyPins                   = "Public-Key-Pins"
 	HeaderXFrameOptions                   = "X-Frame-Options"
-	HeaderXXSSProtection                  = "X-Xss-Protection"
 	HeaderXDownloadOptions                = "X-Download-Options"
 	HeaderPermissionsPolicy               = "Permissions-Policy"
 	HeaderXContentTypeOptions             = "X-Content-Type-Options"
@@ -129,7 +121,6 @@ const (
 	HeaderContentSecurityPolicy           = "Content-Security-Policy"
 	HeaderStrictTransportSecurity         = "Strict-Transport-Security"
 	HeaderUpgradeInsecureRequests         = "Upgrade-Insecure-Requests"
-	HeaderPublicKeyPinsReportOnly         = "Public-Key-Pins-Report-Only"
 	HeaderContentSecurityPolicyReportOnly = "Content-Security-Policy-Report-Only"
 
 	// WebSocket
@@ -154,17 +145,12 @@ const (
 	HeaderAcceptSignature = "Accept-Signature"
 
 	// 其他与扩展
-	HeaderDate             = "Date"
-	HeaderIndex            = "Index"
-	HeaderAltSvc           = "Alt-Svc"
-	HeaderXPingback        = "X-Pingback"
-	HeaderPushPolicy       = "Push-Policy"
-	HeaderXPoweredBy       = "X-Powered-By"
-	HeaderXRobotsTag       = "X-Robots-Tag"
-	HeaderXUACompatible    = "X-Ua-Compatible"
-	HeaderXRequestedWith   = "X-Requested-With"
-	HeaderLargeAllocation  = "Large-Allocation"
-	HeaderAcceptPushPolicy = "Accept-Push-Policy"
+	HeaderDate           = "Date"
+	HeaderAltSvc         = "Alt-Svc"
+	HeaderXPingback      = "X-Pingback"
+	HeaderXPoweredBy     = "X-Powered-By"
+	HeaderXRobotsTag     = "X-Robots-Tag"
+	HeaderXRequestedWith = "X-Requested-With"
 )
 
 // MIME 与选项值
