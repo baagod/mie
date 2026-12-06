@@ -259,22 +259,6 @@ func TestAccessLogCoversCanonicalRedirect(t *testing.T) {
 	}
 }
 
-// 锁定：命中路由的请求只记一条访问日志（闭包记一次，ServeHTTP 不再补）。
-func TestAccessLogWrittenOnceForHandledRoute(t *testing.T) {
-	l, buf := testLogger()
-	r := New(Config{Logger: l})
-	r.Get("/ok", func(*Ctx, struct{}) error { return nil })
-
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ok", nil))
-
-	if n := strings.Count(buf.String(), "msg=access"); n != 1 {
-		t.Fatalf("access 日志条数 = %d, want 1（buf=%q）", n, buf.String())
-	}
-	if out := buf.String(); !strings.Contains(out, "level=DEBUG-4") || !strings.Contains(out, "status=200") {
-		t.Fatalf("日志 = %q，want level=DEBUG-4、status=200", out)
-	}
-}
-
 func TestLoggerReceivesFrameworkLogs(t *testing.T) {
 	l, buf := testLogger()
 

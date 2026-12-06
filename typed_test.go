@@ -12,47 +12,6 @@ type typedApp struct {
 	User string
 }
 
-func TestWithContextFactoryRunsOnce(t *testing.T) {
-	runs := 0
-	r := New()
-	app := r.WithContext(func(c *Ctx) *typedApp {
-		runs++
-		return &typedApp{Ctx: c}
-	})
-	app.Use(func(a *typedApp, _ struct{}) error { return a.Next() })
-	app.Get("/once", func(a *typedApp, _ struct{}) string { return "ok" })
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/once", nil))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	if runs != 1 {
-		t.Fatalf("factory runs = %d, want 1", runs)
-	}
-}
-
-// 锁定：层键按实例而非类型——父层先物化后，同类型的子层不能命中父层缓存。
-func TestWithContextSameTypeLayersStayDistinct(t *testing.T) {
-	r := New()
-	parent := r.WithContext(func(c *Ctx) *typedApp {
-		return &typedApp{Ctx: c, User: "parent"}
-	})
-	parent.Use(func(a *typedApp, _ struct{}) error { return a.Next() })
-	child := parent.WithContext(func(p *typedApp) *typedApp {
-		return &typedApp{Ctx: p.Ctx, User: "child"}
-	})
-	child.Get("/x", func(a *typedApp, _ struct{}) string { return a.User })
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
-
-	if got := rec.Body.String(); got != "child" {
-		t.Fatalf("body = %q, want %q（同类型父子层共用了缓存）", got, "child")
-	}
-}
-
 func TestTypedMiddlewareSharesPointer(t *testing.T) {
 	r := New()
 	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })

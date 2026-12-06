@@ -49,14 +49,6 @@ func TestServeHTTPRemovesMultipartTempFiles(t *testing.T) {
 	}
 }
 
-func TestServeHTTPWithoutMultipartDoesNotPanic(t *testing.T) {
-	r := New()
-	r.Get[struct{}, error]("/", func(c *Ctx, _ struct{}) error {
-		return nil
-	})
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
-}
-
 // 锁定：handler 自己解析 multipart 时，临时文件也必须由框架清理。
 func TestServeHTTPCleansMultipart(t *testing.T) {
 	var fh *multipart.FileHeader

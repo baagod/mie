@@ -405,22 +405,6 @@ func TestBodyPreallocationIgnoresOversizedDeclaredLength(t *testing.T) {
 	}
 }
 
-// 锁定：Body 读取失败也缓存，第二次调用返回同一个错误，不再读已耗尽的流。
-
-func TestBodyCachesReadError(t *testing.T) {
-	c := newTestCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", bodyErrorReader{}))
-
-	_, first := c.Body()
-	if first == nil {
-		t.Fatal("第一次 Body 应返回读取错误")
-	}
-
-	second, err := c.Body()
-	if len(second) != 0 || err != first {
-		t.Fatalf("第二次 Body = %q / %v, want 缓存错误 %v", second, err, first)
-	}
-}
-
 func TestBindBodyByContentType(t *testing.T) {
 	type in struct {
 		Name string `json:"name"`

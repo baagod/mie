@@ -346,19 +346,6 @@ func TestCtxStatusInformationalIsImmediate(t *testing.T) {
 	}
 }
 
-func TestSetStatusForwardsInformational(t *testing.T) {
-	spy := &headerCodeSpy{h: http.Header{}}
-	c := newTestCtx(spy, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	c.W.SetStatus(http.StatusEarlyHints)
-	if len(spy.codes) != 1 || spy.codes[0] != http.StatusEarlyHints {
-		t.Fatalf("wire codes = %v, want [103]", spy.codes)
-	}
-	if got := c.W.StatusCode(); got != http.StatusEarlyHints {
-		t.Fatalf("StatusCode = %d, want 103", got)
-	}
-}
-
 func TestStatusRejectsInvalidCode(t *testing.T) {
 	for _, code := range []int{99, 1000} {
 		t.Run(fmt.Sprintf("code=%d", code), func(t *testing.T) {

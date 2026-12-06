@@ -1032,7 +1032,7 @@ func TestBindSliceConversionError(t *testing.T) {
 	}
 }
 
-// 锁定：不同 IN 类型各自缓存；同一类型重复绑定命中缓存。
+// 锁定：同一结构体多个字段绑定同名 form 参数时共享同一份值。
 func TestDuplicateBindingSharesValue(t *testing.T) {
 	type in struct {
 		A int `form:"page"`

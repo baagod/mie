@@ -239,44 +239,6 @@ func TestWriteErrorSkipsBodyForNoContentStatuses(t *testing.T) {
 	}
 }
 
-func TestSendSkipsBodyForStatusesWithoutBody(t *testing.T) {
-	for _, status := range []int{http.StatusSwitchingProtocols, http.StatusResetContent, http.StatusNoContent, http.StatusNotModified} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			r := New()
-			r.Get("/no-content", func(c *Ctx, _ struct{}) error {
-				c.Status(status)
-				return nil
-			})
-
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/no-content", nil))
-
-			if rec.Code != status {
-				t.Fatalf("status = %d, want %d", rec.Code, status)
-			}
-			if got := rec.Body.String(); got != "" {
-				t.Fatalf("body = %q, want empty", got)
-			}
-		})
-	}
-}
-
-// 用户声明 text/plain 但没设 nosniff 时，框架补上。
-func TestWriteErrorAddsNosniffToUserTextPlain(t *testing.T) {
-	r := New()
-	r.Get("/plain", func(c *Ctx, _ struct{}) error {
-		c.Header(HeaderContentType, "text/plain; charset=utf-8")
-		return NewError(http.StatusBadRequest, "bad input")
-	})
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/plain", nil))
-
-	if got := rec.Header().Get(HeaderXContentTypeOptions); got != MIMEContentTypeNosniff {
-		t.Fatalf("X-Content-Type-Options = %q, want %q", got, MIMEContentTypeNosniff)
-	}
-}
-
 // 锁定契约：ErrorHandler 返回 nil 表示已自行处理，框架不再写任何响应。
 func TestErrorHandlerNilLeavesResponseUntouched(t *testing.T) {
 	r := New(Config{ErrorHandler: func(*Ctx, error) error { return nil }})

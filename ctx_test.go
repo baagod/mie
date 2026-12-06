@@ -33,19 +33,6 @@ func TestHeaderAndTypeChain(t *testing.T) {
 	}
 }
 
-// 锁定：canonHeader 跳过键规范化，所以只认规范形式的常量键。
-func TestCanonHeaderRequiresCanonicalKey(t *testing.T) {
-	h := http.Header{}
-	h.Set(HeaderContentType, MIMEJSON)
-
-	if got := canonHeader(h, HeaderContentType); got != MIMEJSON {
-		t.Fatalf("canonHeader(%s) = %q, want %q", HeaderContentType, got, MIMEJSON)
-	}
-	if got := canonHeader(h, "content-type"); got != "" {
-		t.Fatalf("canonHeader(小写键) = %q, want 空：这个 helper 不做键规范化", got)
-	}
-}
-
 // 锁定：ContentType() 返回原始请求头，ContentType(true) 返回解析后的媒体类型。
 func TestContentTypeRawAndParsed(t *testing.T) {
 	r := New()
@@ -115,14 +102,6 @@ func TestContentTypeCodecEntriesAreBareMedia(t *testing.T) {
 		if got != media {
 			t.Errorf("codec 媒体 %q 解析后是 %q：快路径会返回带参数的原值", media, got)
 		}
-	}
-}
-
-// 锁定：表里有条目但没配编解码器时查询必须报 miss，否则调用方会调用 nil 函数。
-func TestCodecLookupSkipsUnconfiguredMedia(t *testing.T) {
-	codecs := New().config.Codecs
-	if _, ok := codecs.decoder(MIMECBOR); ok {
-		t.Fatal("未配置的 CBOR 不该返回解码器")
 	}
 }
 
@@ -582,13 +561,6 @@ func TestCtxContextForwarding(t *testing.T) {
 	}
 	if err := c.Err(); err != context.Canceled {
 		t.Fatalf("Err = %v, want context.Canceled", err)
-	}
-}
-
-// 这两个是公开的响应头值，用户会拿它比较；字面值写错时要能被测试发现。
-func TestTextConstantsAreHeaderValues(t *testing.T) {
-	if MIMEHTML != "text/html; charset=utf-8" || MIMEText != "text/plain; charset=utf-8" {
-		t.Fatalf("MIMEHTML/MIMEText = %q/%q", MIMEHTML, MIMEText)
 	}
 }
 

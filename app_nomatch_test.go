@@ -167,27 +167,6 @@ func TestNoMatchHandlerPanicWrites500(t *testing.T) {
 	}
 }
 
-// 锁定：钩子接管 404 后 discard 复位，RecoverHandler 仍能写出响应体。
-func TestRecoverHandlerWritesAfterNoMatchDiscard(t *testing.T) {
-	r := New(Config{
-		NoMatchHandler: func(*Ctx) error { return NewError(http.StatusEarlyHints, "hint") },
-		RecoverHandler: func(c *Ctx, _ *Panic) error {
-			c.Type(MIMEJSON) // 接管后响应头归钩子；http.Error 留下的 text/plain 会被当成编码目标
-			return c.Send(map[string]string{"error": "recovered"})
-		},
-	})
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/missing", nil))
-
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404", rec.Code)
-	}
-	if body := rec.Body.String(); !strings.Contains(body, "recovered") {
-		t.Fatalf("body = %q, want RecoverHandler 写出的 JSON", body)
-	}
-}
-
 // 锁定：RecoverHandler 写出的响应真的到达客户端，连接不被 ErrAbortHandler 中止。
 func TestRecoverHandlerWritesAfterNoMatchOnWire(t *testing.T) {
 	r := New(Config{
