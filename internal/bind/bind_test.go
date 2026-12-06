@@ -389,3 +389,75 @@ func TestParse(t *testing.T) {
 		t.Fatalf("数组半截 = %v/%v, want [0 0]/err", got, err)
 	}
 }
+
+// checkScalar 锁定单值解析的边界：成功值写入目标，失败返回错误且不留下半截值。
+func checkScalar[T comparable](t *testing.T, ok map[string]T, bad []string) {
+	t.Helper()
+	for s, want := range ok {
+		got, err := bind.Parse[T]([]string{s})
+		if err != nil || got != want {
+			t.Fatalf("Parse[%T](%q) = %v/%v, want %v/nil", got, s, got, err, want)
+		}
+	}
+	var zero T
+	for _, s := range bad {
+		got, err := bind.Parse[T]([]string{s})
+		if err == nil {
+			t.Errorf("Parse[%T](%q) = %v/nil, want error", got, s, got)
+		}
+		if got != zero {
+			t.Errorf("Parse[%T](%q) = %v on error, want zero %v", got, s, got, zero)
+		}
+	}
+}
+
+// 锁定：窄整型、无符号数与浮点在各自位宽边界上的取舍，失败不留下半截值。
+func TestParseScalarBounds(t *testing.T) {
+	checkScalar[int8](t, map[string]int8{"127": 127, "-128": -128}, []string{"128", "-129", "x"})
+	checkScalar[uint8](t, map[string]uint8{"255": 255}, []string{"256", "-1"})
+	checkScalar[int16](t, map[string]int16{"32767": 32767, "-32768": -32768}, []string{"32768", "-32769"})
+	checkScalar[uint16](t, map[string]uint16{"65535": 65535}, []string{"65536", "-1"})
+	checkScalar[int32](t, map[string]int32{"2147483647": 2147483647}, []string{"2147483648"})
+	checkScalar[uint32](t, map[string]uint32{"4294967295": 4294967295}, []string{"4294967296", "-1"})
+	checkScalar[int](t, map[string]int{"42": 42}, []string{"9223372036854775808"})
+	checkScalar[uint](t, map[string]uint{"42": 42}, []string{"-1"})
+	checkScalar[float32](t, map[string]float32{"3.5": 3.5}, []string{"3.5e38", "x"})
+	checkScalar[float64](t, map[string]float64{"1.5": 1.5}, []string{"1e400"})
+	checkScalar[bool](t, map[string]bool{"true": true, "false": false, "1": true, "0": false}, []string{"yes", "2"})
+	checkScalar[string](t, map[string]string{"abc": "abc"}, nil)
+
+	if got, err := bind.Parse[struct{}]([]string{"x"}); err == nil {
+		t.Fatalf("Parse[struct{}] = %v/nil, want unsupported scalar error", got)
+	}
+}
+
+// 锁定 path 来源：命中写入、缺失保持零值、解析失败带来源前缀且不写半截值。
+func TestDecodePath(t *testing.T) {
+	type in struct {
+		ID int `path:"id"`
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/users/42", nil)
+	req.SetPathValue("id", "42")
+	var hit in
+	if err := bind.Decode[in](req, &hit, nil); err != nil || hit.ID != 42 {
+		t.Fatalf("hit = %d/%v, want 42/nil", hit.ID, err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/users/", nil)
+	var miss in
+	if err := bind.Decode[in](req, &miss, nil); err != nil || miss.ID != 0 {
+		t.Fatalf("miss = %d/%v, want 0/nil", miss.ID, err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/users/abc", nil)
+	req.SetPathValue("id", "abc")
+	var bad in
+	err := bind.Decode[in](req, &bad, nil)
+	if err == nil || !strings.Contains(err.Error(), "bind: path.ID:") {
+		t.Fatalf("bad = %v, want bind: path.ID:", err)
+	}
+	if bad.ID != 0 {
+		t.Fatalf("bad ID = %d, want zero", bad.ID)
+	}
+}
