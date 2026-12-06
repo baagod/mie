@@ -150,3 +150,25 @@ func TestFormCacheGet(t *testing.T) {
 		}
 	})
 }
+
+// 锁定：query 解析失败后，回退到 Form 不再读 body，也不覆盖已缓存的 query 错误。
+func TestFormCacheQueryErrorSkipsBody(t *testing.T) {
+	cb := &countingBody{r: strings.NewReader("name=alice")}
+	req := httptest.NewRequest(http.MethodPost, "/?bad=%zz", cb)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	var cache bind.FormCache
+	if got, err := cache.Get[string](req, "name"); err != nil || got != "" {
+		t.Fatalf("Get = %q/%v, want empty/nil", got, err)
+	}
+	if cb.n != 0 {
+		t.Fatalf("body read = %d, want 0（query 已出错，不应再读 body）", cb.n)
+	}
+
+	var in struct {
+		Name string `form:"name"`
+	}
+	if err := bind.Decode(req, &in, &cache); err == nil {
+		t.Fatal("Decode = nil, want preserved query parse error")
+	}
+}
