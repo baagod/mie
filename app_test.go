@@ -325,7 +325,7 @@ func TestCanceledRealErrorKeepsStatus(t *testing.T) {
 	}
 }
 
-// 锁定：取消错误不进入用户 ErrorHandler；普通错误照常进入。
+// 锁定：取消错误不进入用户 ErrorHandler；普通错误、取消请求上的普通错误照常进入。
 func TestCanceledErrorSkipsErrorHandler(t *testing.T) {
 	var calls int
 	r := New(Config{ErrorHandler: func(_ *Ctx, err error) error {
@@ -352,6 +352,16 @@ func TestCanceledErrorSkipsErrorHandler(t *testing.T) {
 
 	if calls != 1 {
 		t.Fatalf("ErrorHandler calls = %d, want 1 for failed request", calls)
+	}
+
+	// 请求已取消，但处理器返回的不是 context.Canceled：仍应进入 ErrorHandler。
+	req = httptest.NewRequest(http.MethodGet, "/failed", nil)
+	ctx, cancel = context.WithCancel(req.Context())
+	cancel()
+	r.ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+
+	if calls != 2 {
+		t.Fatalf("ErrorHandler calls = %d, want 2 for canceled request with non-canceled error", calls)
 	}
 }
 
