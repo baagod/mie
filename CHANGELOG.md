@@ -9,10 +9,6 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 - **`OUT` 精确为 `string` 或 `[]byte` 时，响应分配从 1 次降到 0；关闭日志时整个 `Ctx` 路径快约 30% 到 50%。** 按原样写出、不经编码器时，类型化处理器直接写值：运行期构造的字符串省 16B，切片省 24B。本机微基准（i7-8700K，Go 1.27.4，`DiscardHandler`）：`string` 约 190 到 215ns 降到 103ns，`[]byte` 约 445ns 降到 318ns（5 轮中位数）。需要 JSON 等编码器时行为不变，公开 API 不变。
 - **关闭访问日志时，每请求少一次 `time.Now` 与一次访问日志判定。** `Config.Logger` 为 `slog.New(slog.DiscardHandler)` 时直接跳过；日志输出内容不变。
 
-### Fixed
-
-- **中间件已设置 `Vary: Accept` 时不再重复追加。** 协商路径先检查 `Vary` 是否已包含 `Accept`；重复值不再出现，响应语义不变。
-
 ## [0.12.0] - 2026-12-05
 
 **破坏性变更：删除 `render` 子包、`Result.As` 及 `Result.Data` 的 `media` 变参。** 显式响应格式已收口到顶包 `mie.Format[T, M]` 与具名别名。迁移：把处理器返回类型从 `*mie.Result[T]` 改为对应格式（如 `*mie.JSON[T]`、`*mie.HTML[string]`），纯数据从 `render.JSON(v)` 改为 `res.Data(v)`，带错误从 `res.With(...).As(mie.MIMEJSON)` 改为直接 `res.With(...)`。

@@ -7,7 +7,6 @@ import (
 	"github.com/baagod/mie/internal/xtype"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 )
 
@@ -60,7 +59,7 @@ func (c *Ctx) send[T any](v T) (err error) {
 			// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
 			if wh := c.W.Header(); len(wh[HeaderVary]) == 0 {
 				wh[HeaderVary] = varyAccept
-			} else if !slices.Contains(wh[HeaderVary], HeaderAccept) {
+			} else { // 走协商时框架自动补 Vary=Accept，外部不写即可。
 				wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
 			}
 

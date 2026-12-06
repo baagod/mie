@@ -132,7 +132,7 @@ func (c *Ctx) send[T any](v T) (err error) {
 			// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
 			if wh := c.W.Header(); len(wh[HeaderVary]) == 0 {
 				wh[HeaderVary] = varyAccept
-			} else if !slices.Contains(wh[HeaderVary], HeaderAccept) {
+			} else { // 走协商时框架自动补 Vary=Accept，外部不写即可。
 				wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
 			}
 
@@ -218,4 +218,4 @@ func (c *Ctx) write(v any) (err error) {
 | **空 GET (`Plaintext`)** | 312.2 ns（16 B / 1 alloc） | **189.5 ns（0 B / 0 allocs）** | 90.5 ns（48 B / 1 alloc）——**分配完胜（0 vs 1）** |
 | **JSON Body (`POST /json`)** | — | **1560 ns（369 B / 8 allocs）** | 2161 ns（832 B / 13 allocs）——**快 27.8%，内存省 55.6%** |
 
-全量 `go vet ./...` 与 `go test -race -count=1 ./...` 零回归通过，涵盖显式 `c.Type(MIMEHTML)` / `c.Type(MIMEJSON)`、`Accept: application/json` 协商、`[]byte` 嗅探、`101/204/304` 跳过 body、`Vary: Accept` 去重与 `OUT = any` 动态返回。
+全量 `go vet ./...` 与 `go test -race -count=1 ./...` 零回归通过，涵盖显式 `c.Type(MIMEHTML)` / `c.Type(MIMEJSON)`、`Accept: application/json` 协商、`[]byte` 嗅探、`101/204/304` 跳过 body 与 `OUT = any` 动态返回。

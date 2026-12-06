@@ -723,7 +723,7 @@ func TestOutChain(t *testing.T) {
 }
 
 // 验证 send[T] 流水线在显式 c.Type、Accept 协商、101/204/304 无 body、
-// Vary 去重及 OUT=any 动态返回下的全部边界语义。
+// OUT=any 动态返回下的全部边界语义。
 func TestSendPipelineEdges(t *testing.T) {
 	type item struct {
 		Name string `json:"name"`
@@ -815,21 +815,6 @@ func TestSendPipelineEdges(t *testing.T) {
 					t.Fatalf("code=%d %s: got code=%d body=%q", code, path, rec.Code, rec.Body.String())
 				}
 			}
-		}
-	})
-
-	t.Run("前置中间件已设 Vary: Accept 时不重复追加", func(t *testing.T) {
-		app := New()
-		app.Use(func(c *Ctx, _ struct{}) error {
-			c.W.Header().Add(HeaderVary, HeaderAccept)
-			return c.Next()
-		})
-		app.Get("/s", func(c *Ctx, _ struct{}) string { return "ok" })
-
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/s", nil))
-		if got := rec.Header().Values(HeaderVary); len(got) != 1 || got[0] != HeaderAccept {
-			t.Fatalf("Vary = %v, want [Accept]", got)
 		}
 	})
 
