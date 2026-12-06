@@ -29,11 +29,12 @@
 
 | 场景 | mie | gin | huma | fuego |
 | :--- | :--- | :--- | :--- | :--- |
-| 空 GET | 519（17 / 2） | 337（33 / 3） | 1355（280 / 9） | 1750（641 / 18） |
-| JSON body | **1994（321 / 6）** | 3002（881 / 19） | 9063（1137 / 38） | 5483（2138 / 35） |
-| 四种来源 | **3277（1002 / 12）** | 4952（1626 / 29） | 11182（1810 / 48） | 7206（3019 / 43） |
+| Text (GET /text) | 249 **(0 / 0)** | **142** (48 / 1) | 不适用 | 不适用 |
+| JSONHello (GET /hello) | 493 (17 / 2) | **365 (33 / 3)** | 1249 (280 / 9) | 1743 (641 / 18) |
+| JSONBody (POST /json) | **1817 (257 / 4)** | 2713 (817 / 17) | 8384 (1073 / 36) | 5309 (2074 / 33) |
+| BindSources (POST /full) | **2929 (938 / 10)** | 4019 (1562 / 27) | 10438 (1746 / 46) | 6832 (3011 / 44) |
 
-纯路由匹配手写 Radix 树的 Gin 更快（337 vs 519）；进入 JSON 与多源绑定后，mie 比 Gin 快 1.5 倍、比 Fuego 快 2.7 倍、比 Huma 快 4.5 倍，且内存分配压至 6 / 12 次。测量方法与完整数据见 [基准记录](docs/benchmark.md)。
+纯路由匹配手写 Radix 树的 Gin 更快（365 vs 493）；进入 JSON 与多源绑定后，mie 在 JSONBody 上比 Gin 快 1.5 倍、比 Fuego 快 2.9 倍、比 Huma 快 4.6 倍，在 BindSources 上分别快 1.4、2.3、3.6 倍，内存分配压至 4 / 10 次。测量方法与完整数据见 [基准记录](docs/benchmark.md)。
 
 ---
 
@@ -300,6 +301,6 @@ r := mie.New(mie.Config{
 ## 文档与项目
 
 - **最新预览版**：`v0.12.1`（1.0 前 API 仍可能调整，变更见 [CHANGELOG](CHANGELOG.md)）
-- **设计文档**：[Handler 契约](docs/design-handler.md) · [响应格式](docs/design-format.md) · [TypedRouter](docs/design-typed-router.md) · [客户端 IP](docs/design-ip.md) · [基准记录](docs/benchmark.md)
+- **设计文档**：[Handler 契约](docs/design-handler.md) · [响应格式](docs/design-format.md) · [响应输出](docs/design-send.md) · [TypedRouter](docs/design-typed-router.md) · [客户端 IP](docs/design-ip.md) · [基准记录](docs/benchmark.md)
 - **测试**：`go test -race -shuffle=on -count=1 ./...`
 - **许可证**：[MIT](LICENSE)
