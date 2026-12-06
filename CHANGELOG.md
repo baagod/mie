@@ -2,16 +2,23 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
-## [Unreleased]
+## [0.13.0] - 2026-12-06
 
 ### Added
 
-- **补齐常见协议头常量。** `const.go` 按认证、缓存、条件请求、内容协商、消息体、范围、连接、Cookie、CORS、代理、安全、WebSocket、观测等分组提供 114 个 `Header*` 常量，值均为 Go 规范的响应头形式（如 `HeaderETag` 为 `Etag`、`HeaderXRealIP` 为 `X-Real-Ip`）；原有常量保留，用 `http.Header.Get` / `http.Header.Set` 读写不受影响。
+- **协议头常量补齐到 114 个。** `const.go` 按认证、缓存、条件请求、内容协商、消息体、范围、连接、Cookie、CORS、代理、安全、WebSocket、观测等分组提供 `Header*` 常量，写中间件不用再手抄字符串；值取 Go 规范的响应头形式（`HeaderETag` 为 `Etag`、`HeaderXRealIP` 为 `X-Real-Ip`）。v0.12.1 已有的 5 个常量与值均未变，继续用 `http.Header.Get` / `http.Header.Set` 读写即可。
+
+### Changed
+
+- **panic 日志的源码读取更省。** 以前每次 panic 都重新取工作目录、整文件切行；现在同一次 panic 只取一次目录，每个源文件最多读一次，且只切出目标 7 行，大文件下 recover 路径不再整文件切分。
 
 ### Fixed
 
-- **urlencoded 表单与 `c.Body()` 不再互相消耗。** 先读 `c.Body()` 再绑定，或先绑定再读 `c.Body()`，都能拿到完整数据；multipart 仍走流式解析。公开 API 不变。
-- **204 / 205 / 304 响应不再附带响应体。** 这三类状态没有响应体：成功响应跳过编码，错误响应只写状态码，不附带 `text/plain` 与 `nosniff`。
+- **urlencoded 表单与 `c.Body()` 不再互相消耗。** 以前先读 `c.Body()` 再绑定，后读的一方会拿到空数据；现在 urlencoded 复用 `c.Body()` 缓存的一次性字节，multipart 仍走流式解析，公开 API 不变。
+- **204 / 205 / 304 响应不再带响应体。** 这三类状态没有响应体：错误响应现在只写状态码，不再附带 `text/plain` 与 `nosniff`；成功响应也跳过编码，205 不再写出 body。此前错误文本会被写进这些响应，违反协议。
+- **响应已提交后出错，不再往已发出的 body 里追加错误文本。** 写失败或响应已提交时，`writeError` 只记日志，SSE 与流式响应不会被塞进一段内部错误；错误本身仍交给 `ErrorHandler`。
+- **请求取消不再吞掉处理器的真实错误。** 以前只要请求已取消就跳过 `ErrorHandler`；现在只在错误是 `context.Canceled` 时跳过，其余错误照常交给 `ErrorHandler`。
+- **绑定错误不再一律变成 400。** 表单体读取错误与客户端取消原样透传（分别为 500 与 499，取消时跳过 `ErrorHandler`），`*mie.Error` 保留自定义状态码；此前非 `*Error` 的错误一律转 400 并切断错误链。
 
 ## [0.12.1] - 2026-12-06
 
