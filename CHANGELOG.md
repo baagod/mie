@@ -6,7 +6,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Added
 
-- **补齐常见协议头常量。** `const.go` 按认证、缓存、条件请求、内容协商、消息体、范围、连接、Cookie、CORS、代理、安全、WebSocket、观测等分组提供 114 个 `Header*` 常量，值均为 Go 规范的响应头形式（如 `HeaderETag` 为 `Etag`、`HeaderXRealIP` 为 `X-Real-Ip`）；原有常量保留，`Header.Get` / `Header.Set` 读写不受影响。
+- **补齐常见协议头常量。** `const.go` 按认证、缓存、条件请求、内容协商、消息体、范围、连接、Cookie、CORS、代理、安全、WebSocket、观测等分组提供 114 个 `Header*` 常量，值均为 Go 规范的响应头形式（如 `HeaderETag` 为 `Etag`、`HeaderXRealIP` 为 `X-Real-Ip`）；原有常量保留，用 `http.Header.Get` / `http.Header.Set` 读写不受影响。
 
 ### Fixed
 

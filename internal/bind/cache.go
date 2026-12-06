@@ -53,8 +53,8 @@ func (c *FormCache) Query(r *http.Request) url.Values {
 }
 
 // Form 解析 body 并缓存表单值；query 由调用方按需通过 Query 取。
-// x-www-form-urlencoded 在提供 Body 回调时复用其缓存字节，避免与 Ctx.Body 争抢一次性流；
-// multipart 仍走 ParseMultipartForm 落盘，不整块读入内存。
+// x-www-form-urlencoded 先复用中间件已解析的 r.PostForm；没有时再看 Body 回调的缓存字节，
+// 避免与 Ctx.Body 争抢一次性流。multipart 仍走 ParseMultipartForm 落盘，不整块读入内存。
 func (c *FormCache) Form(r *http.Request) url.Values {
 	if c.form == nil {
 		if c.err == nil {

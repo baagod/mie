@@ -48,7 +48,8 @@ func (c *Ctx) send[T any](v T) (err error) {
 	}
 
 	// 101 是唯一作为最终响应的 1xx；其余 1xx 只是中间响应，body 属于后续最终状态，不能跳。
-	// 204/205/304 按 HTTP 不允许 body；跳过编码，避免 net/http 的 ErrBodyNotAllowed 被当成框架错误。
+	// 204/304 写 body 会被 net/http 拒绝（ErrBodyNotAllowed）；205 由 RFC 9110 要求不带内容。
+	// 三者在编码前统一跳过，避免无意义编码、也避免写 body 被 net/http 拦下。
 	switch c.W.StatusCode() {
 	case http.StatusSwitchingProtocols, http.StatusResetContent, http.StatusNoContent, http.StatusNotModified:
 		return
