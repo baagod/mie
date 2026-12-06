@@ -7,6 +7,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 ### Fixed
 
 - **urlencoded 表单与 `c.Body()` 不再互相消耗。** 先读 `c.Body()` 再绑定，或先绑定再读 `c.Body()`，都能拿到完整数据；multipart 仍走流式解析。公开 API 不变。
+- **204 / 304 错误响应不再附带 `text/plain` 与 `nosniff`。** 这两类状态没有响应体，`writeError` 只写状态码。
 
 ## [0.12.1] - 2026-12-06
 

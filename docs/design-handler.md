@@ -192,6 +192,7 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 - panic 走 `Config.RecoverHandler`。
 - 404/405 被钩子接管后，响应头归钩子：`http.Error` 预置的 `text/plain; charset=utf-8` 与 `nosniff` 会保留。`NoMatchHandler` 或在它之后触发的 `RecoverHandler` 想用 `c.Send` 写 JSON，要先 `c.Type(mie.MIMEJSON)`，否则 `Send` 按 `text/plain` 找不到编码器，转 500。
 - 响应已提交（状态或 body 已写出）后再返回错误属于 handler 违约：状态码与 `Content-Type` 不再改变，也不再把错误文本写进响应体；只记 warning 日志，访问日志记 Error。
+- 204 / 304 错误响应没有 body：只写状态码，不设置 `text/plain` 与 `nosniff`。
 - 未提交时，错误体固定为 `text/plain; charset=utf-8` 加 `nosniff`。调用方设置的 `Content-Type` 会被覆盖，避免错误文本按 HTML/JSON 等类型解释。
 
 ## 5. 应用上下文（TypedRouter）

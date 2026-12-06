@@ -154,6 +154,12 @@ func (c *Ctx) writeError(err error) {
 		panic(fmt.Sprintf("mie: invalid error status code %v", status))
 	}
 
+	// 204 / 304 无响应体，直接写状态码返回，不额外塞 text/plain 头。
+	if status == http.StatusNoContent || status == http.StatusNotModified {
+		c.W.WriteHeader(status)
+		return
+	}
+
 	wh := c.W.Header()
 	wh[HeaderContentType] = mediaText
 	wh[HeaderXContentTypeOptions] = mediaNosniff

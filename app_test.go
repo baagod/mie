@@ -214,6 +214,31 @@ func TestWriteErrorKeepsWrittenResponse(t *testing.T) {
 	}
 }
 
+func TestWriteErrorSkipsBodyForNoContentStatuses(t *testing.T) {
+	for _, status := range []int{http.StatusNoContent, http.StatusNotModified} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			r := New()
+			r.Get("/e", func(*Ctx, struct{}) error { return NewError(status, "no body") })
+
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/e", nil))
+
+			if rec.Code != status {
+				t.Fatalf("status = %d, want %d", rec.Code, status)
+			}
+			if rec.Body.Len() != 0 {
+				t.Fatalf("body = %q, want empty", rec.Body.String())
+			}
+			if got := rec.Header().Get(HeaderContentType); got != "" {
+				t.Fatalf("Content-Type = %q, want empty", got)
+			}
+			if got := rec.Header().Get(HeaderXContentTypeOptions); got != "" {
+				t.Fatalf("X-Content-Type-Options = %q, want empty", got)
+			}
+		})
+	}
+}
+
 func TestSendSkipsBodyForStatusesWithoutBody(t *testing.T) {
 	for _, status := range []int{http.StatusSwitchingProtocols, http.StatusNoContent, http.StatusNotModified} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
