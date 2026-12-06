@@ -1,4 +1,4 @@
-# mie
+# mie 🦬
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/baagod/mie.svg)](https://pkg.go.dev/github.com/baagod/mie) [![Go Version](https://img.shields.io/github/go-mod/go-version/baagod/mie)](go.mod) [![CI](https://github.com/baagod/mie/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/baagod/mie/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/baagod/mie)](LICENSE)
 
@@ -30,7 +30,7 @@
 | 场景 | mie | gin | huma | fuego |
 | :--- | :--- | :--- | :--- | :--- |
 | Text (GET /text) | 249 **(0 / 0)** | **142** (48 / 1) | 不适用 | 不适用 |
-| JSONHello (GET /hello) | 493 (17 / 2) | **365 (33 / 3)** | 1249 (280 / 9) | 1743 (641 / 18) |
+| JSONHello (GET /hello) | 493 **(17 / 2)** | **365** (33 / 3) | 1249 (280 / 9) | 1743 (641 / 18) |
 | JSONBody (POST /json) | **1817 (257 / 4)** | 2713 (817 / 17) | 8384 (1073 / 36) | 5309 (2074 / 33) |
 | BindSources (POST /full) | **2929 (938 / 10)** | 4019 (1562 / 27) | 10438 (1746 / 46) | 6832 (3011 / 44) |
 
