@@ -58,15 +58,15 @@
 ### 3.3 参数解析
 
 - 只有 `form` 字段才解析参数：先查 URL（`url.ParseQuery`，非法转义 400），命中不读 body；未命中才解析 body。
-- urlencoded 走 `ParseForm`，会读掉 body，框架不还原 `c.R.Body`；multipart 走 `ParseMultipartForm`，缺 boundary、part 损坏都 400。
+- urlencoded 复用 `c.Body()` 缓存的字节解析，不再把 body 读掉，解析后 `c.Body()` 仍能读回原文；multipart 走 `ParseMultipartForm`，缺 boundary、part 损坏都 400。
 - 纯 `header`/`path` 的 IN 不解析 URL/form 参数。但 `Bind` 在非 GET/HEAD 且 `ContentLength != 0` 时仍会先走 body 解码（`struct{}` 除外）：有解码器时 body 会被读取，失败 400。
-- 解析结果按请求缓存在 `bind.FormCache`，`Bind` 与 `Ctx.Form` 共用；URL 与 body 各最多解析一次。
+- 解析结果按请求缓存在 `bind.FormCache`，`Bind` 与 `Ctx.Form` 共用；URL 最多解析一次，urlencoded body 字节由 `Ctx.Body` 缓存。
 
 ### 3.4 单值读取
 
 `Ctx.Form[T]` 用于不建 IN、只取单个参数。
 
-- URL 参数优先于表单参数（整体替换，含空值）。URL 命中时不读 body；未命中时读取并消费 body，框架不还原 `c.R.Body`。
+- URL 参数优先于表单参数（整体替换，含空值）。URL 命中时不读 body；未命中时解析 body：urlencoded 复用 `c.Body()` 缓存，解析后仍能读回原文，multipart 仍会消费 body。
 - 缺失或解析失败返回零值。
 - `T` 可为标量、`TextUnmarshaler` 或它们的切片/数组/指针；元素层指针按零值返回。
 - `T` 为 `*multipart.FileHeader` / `[]*multipart.FileHeader` 时取上传文件，不读 URL 参数；单类型收到多个文件返回零值。
@@ -188,10 +188,10 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 ### 4.5 错误出口
 
 - handler error、bind error 都交给 `Config.ErrorHandler`，最终由 `writeError` 写响应（唯一错误出口）。
-- bind 错误：来源绑定与解码失败 400；不支持的 `Content-Type` 415；`http.MaxBytesReader` 超限由 `Ctx.Body()` 映射 413；其它读取错误（连接中断等）500。
+- bind 错误：来源绑定失败 400；解码器返回的 `*Error` 原样返回，其余解码失败 400；不支持的 `Content-Type` 415；`http.MaxBytesReader` 超限由 `Ctx.Body()` 映射 413；其它读取错误（连接中断等）500。
 - panic 走 `Config.RecoverHandler`。
 - 404/405 被钩子接管后，响应头归钩子：`http.Error` 预置的 `text/plain; charset=utf-8` 与 `nosniff` 会保留。`NoMatchHandler` 或在它之后触发的 `RecoverHandler` 想用 `c.Send` 写 JSON，要先 `c.Type(mie.MIMEJSON)`，否则 `Send` 按 `text/plain` 找不到编码器，转 500。
-- 响应已提交（状态或 body 已写出）后再返回错误属于 handler 违约：状态码与 `Content-Type` 不再改变，错误文本原样追加到 body 末尾，访问日志记 Error。框架不转义、不保证该路径的安全性。
+- 响应已提交（状态或 body 已写出）后再返回错误属于 handler 违约：状态码与 `Content-Type` 不再改变，也不再把错误文本写进响应体；只记 warning 日志，访问日志记 Error。
 - 未提交时，错误体固定为 `text/plain; charset=utf-8` 加 `nosniff`。调用方设置的 `Content-Type` 会被覆盖，避免错误文本按 HTML/JSON 等类型解释。
 
 ## 5. 应用上下文（TypedRouter）

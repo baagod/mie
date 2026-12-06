@@ -2,6 +2,12 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [Unreleased]
+
+### Fixed
+
+- **urlencoded 表单与 `c.Body()` 不再互相消耗。** 先读 `c.Body()` 再绑定，或先绑定再读 `c.Body()`，都能拿到完整数据；multipart 仍走流式解析。公开 API 不变。
+
 ## [0.12.1] - 2026-12-06
 
 ### Changed
