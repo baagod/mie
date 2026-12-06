@@ -1,6 +1,7 @@
 package mie
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -18,6 +19,14 @@ const (
 	sourceRadius   = 3
 	maxSourceFile  = 1 << 20
 )
+
+// mieDir 是 mie 源码目录，用于识别框架自身的帧。
+var mieDir = func() string {
+	if _, file, _, ok := runtime.Caller(0); ok {
+		return filepath.Dir(file)
+	}
+	return ""
+}()
 
 // Panic 记录一次 panic 的请求上下文、错误值与调用栈；只供日志和 RecoverHandler 使用，
 // 框架不会自动把它写给客户端。
@@ -63,13 +72,13 @@ func (p *Panic) Text() string {
 	var b strings.Builder
 	b.WriteString("PANIC RECOVERED\n")
 
-	label(&b, "Time", p.Time.Format(time.DateTime))
-	label(&b, "Request", p.Method+" "+p.Path)
-	label(&b, "Host", p.Host)
-	label(&b, "ContentType", cmp.Or(p.ContentType, "-"))
-	label(&b, "IP", p.IP)
-	label(&b, "TraceID", cmp.Or(p.TraceID, "-"))
-	label(&b, "Error", p.Error)
+	panicLabel(&b, "Time", p.Time.Format(time.DateTime))
+	panicLabel(&b, "Request", p.Method+" "+p.Path)
+	panicLabel(&b, "Host", p.Host)
+	panicLabel(&b, "ContentType", cmp.Or(p.ContentType, "-"))
+	panicLabel(&b, "IP", p.IP)
+	panicLabel(&b, "TraceID", cmp.Or(p.TraceID, "-"))
+	panicLabel(&b, "Error", p.Error)
 
 	for _, f := range p.Stacks {
 		_, _ = fmt.Fprintf(&b, "\nFile: %s:%d %s()\n", f.File, f.Line, f.Func)
@@ -89,6 +98,9 @@ func (p *Panic) JSON() string {
 // captureFrames 从 recover 点向上收集帧：第一帧固定是崩点，不参与过滤（可能是框架自己的帧，
 // 例如 writeError 里的 nil 解引用），其余按 skipPanicFrame 过滤，总数不超过 maxPanicFrames。
 func captureFrames() []Frame {
+	wd, _ := os.Getwd()
+	files := map[string][]byte{}
+
 	pcs := make([]uintptr, 64)
 	n := runtime.Callers(3, pcs)
 	iter := runtime.CallersFrames(pcs[:n])
@@ -106,10 +118,10 @@ func captureFrames() []Frame {
 		} else if after && !strings.HasPrefix(f.Function, "runtime.") {
 			if !crash || !skipPanicFrame(f.Function, f.File, mieDir) {
 				out = append(out, Frame{
-					File:   displayFile(f.File),
+					File:   displayFile(wd, f.File),
 					Line:   f.Line,
 					Func:   shortFunc(f.Function),
-					Source: readSource(f.File, f.Line),
+					Source: sourceLines(files, f.File, f.Line),
 				})
 			}
 			crash = true
@@ -130,10 +142,58 @@ func skipPanicFrame(fn, file, dir string) bool {
 	return filepath.Dir(file) == dir && !strings.HasSuffix(file, "_test.go")
 }
 
+// sourceLines 读取 panic 行附近的源码；同一次 panic 内每个文件最多读一次。
+func sourceLines(files map[string][]byte, file string, line int) []string {
+	if file == "" || line <= 0 {
+		return nil
+	}
+
+	data, ok := files[file]
+	if !ok {
+		if info, err := os.Stat(file); err == nil && info.Size() <= maxSourceFile {
+			data, _ = os.ReadFile(file)
+		}
+		files[file] = data
+	}
+
+	if data == nil {
+		return nil
+	}
+
+	n, lines := 0, []string(nil)
+	start, end := sourceStart(line), line+sourceRadius
+
+	for ln := range bytes.Lines(data) {
+		n++
+		if n >= start {
+			lines = append(lines, strings.TrimRight(string(ln), "\r\n"))
+		}
+		if n >= end {
+			break
+		}
+	}
+
+	return lines
+}
+
+// writeSource 把一帧源码写入日志，panic 行前用 > 标记。
+func writeSource(b *strings.Builder, f Frame) {
+	start := sourceStart(f.Line)
+	for i, line := range f.Source {
+		n := start + i
+		line = strings.ReplaceAll(line, "\t", "    ")
+		marker := " "
+		if n == f.Line {
+			marker = ">"
+		}
+		// 栈里只有 file:line 没有列号，所以用 > 标记整行：长行也不会把标记挤出可视区。
+		_, _ = fmt.Fprintf(b, "%s%4d  %s\n", marker, n, line)
+	}
+}
+
 // displayFile 尽量把绝对路径转成相对工作目录的路径。
-func displayFile(file string) string {
-	wd, err := os.Getwd()
-	if err != nil {
+func displayFile(wd, file string) string {
+	if wd == "" {
 		return file
 	}
 	rel, err := filepath.Rel(wd, file)
@@ -159,60 +219,7 @@ func sourceStart(line int) int {
 	return max(line-sourceRadius, 1)
 }
 
-// readSource 读取 panic 行附近的源码；文件不可读或过大时返回 nil。
-func readSource(file string, line int) []string {
-	if file == "" || line <= 0 {
-		return nil
-	}
-
-	info, err := os.Stat(file)
-	if err != nil || info.Size() > maxSourceFile {
-		return nil
-	}
-
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil
-	}
-
-	lines := strings.Split(string(data), "\n")
-	start := sourceStart(line)
-	end := min(line+sourceRadius, len(lines))
-	if start > len(lines) {
-		return nil
-	}
-
-	for i := start - 1; i < end; i++ {
-		lines[i] = strings.TrimRight(lines[i], "\r")
-	}
-
-	return lines[start-1 : end]
-}
-
-// writeSource 把一帧源码写入日志，panic 行前用 > 标记。
-func writeSource(b *strings.Builder, f Frame) {
-	start := sourceStart(f.Line)
-	for i, line := range f.Source {
-		n := start + i
-		line = strings.ReplaceAll(line, "\t", "    ")
-		marker := " "
-		if n == f.Line {
-			marker = ">"
-		}
-		// 栈里只有 file:line 没有列号，所以用 > 标记整行：长行也不会把标记挤出可视区。
-		_, _ = fmt.Fprintf(b, "%s%4d  %s\n", marker, n, line)
-	}
-}
-
-// mieDir 是 mie 源码目录，用于识别框架自身的帧。
-var mieDir = func() string {
-	if _, file, _, ok := runtime.Caller(0); ok {
-		return filepath.Dir(file)
-	}
-	return ""
-}()
-
-// label 输出一行对齐的 key: value。
-func label(b *strings.Builder, k, v string) {
+// panicLabel 输出一行对齐的 key: value。
+func panicLabel(b *strings.Builder, k, v string) {
 	_, _ = fmt.Fprintf(b, "%-13s%s\n", k+":", v)
 }
