@@ -163,7 +163,7 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 
 - 普通值零次接口断言；命中 `Format` 时一次（`Split`、`Media`、`applyMeta` 在同一个接口里）。`ctxHandler` 每请求按静态类型各判定一次 `xtype.Is`，不缓存 `noInput` / `isErr` 布尔字段。
 - `OUT = T` 里直接调 `c.Send` 写完再返回值会写两遍 body；一行链式设置用 `return c.Out(v)`，`Out` 只返回该值，发送由 `ctxHandler` 统一完成。直接用 `c.W` 写也一样绕不过重复写。
-- 钩子返回值契约：`ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 的返回值由用户写出，框架不替它归一；必须是 nil 或真实错误，typed nil 会在 `writeError` 解引用时 panic。自己写响应时返回 `c.Send(v)` 的结果（成功即 nil）；写后再返错按 4.5 追加错误文本。
+- 钩子返回值契约：`ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 的返回值由用户写出，框架不替它归一；必须是 nil 或真实错误，typed nil 会在 `writeError` 解引用时 panic。自己写响应时返回 `c.Send(v)` 的结果（成功即 nil）；写后再返错按 4.5 只记日志不再写入响应体。
 
 ### 4.4 编码细节
 

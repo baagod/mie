@@ -109,7 +109,11 @@ func (w *failOnceWriter) Write(p []byte) (int, error) {
 }
 
 func TestSendWriteErrorDoesNotAppendAfterCommit(t *testing.T) {
-	r := New()
+	var gotErr error
+	r := New(Config{ErrorHandler: func(_ *Ctx, err error) error {
+		gotErr = err
+		return err
+	}})
 	r.Handle(http.MethodGet, "/broken", func(c *Ctx, _ struct{}) error {
 		return c.Send(map[string]string{"name": "alice"})
 	})
@@ -117,6 +121,9 @@ func TestSendWriteErrorDoesNotAppendAfterCommit(t *testing.T) {
 	w := &failOnceWriter{h: make(http.Header)}
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/broken", nil))
 
+	if gotErr == nil || gotErr.Error() != "write failed" {
+		t.Fatalf("ErrorHandler err = %v, want %q（写错误不应被 Send 吞掉）", gotErr, "write failed")
+	}
 	if got := w.body; got != "" {
 		t.Fatalf("body = %q, want empty（写失败已提交，错误文本不再追加）", got)
 	}
