@@ -11,12 +11,24 @@ import (
 )
 
 func TestFormCacheURLEncoded(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=%E5%BC%A0%E4%B8%89"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, tc := range []struct {
+		method string
+		want   string
+	}{
+		{http.MethodPost, "张三"},
+		{http.MethodPut, "张三"},
+		{http.MethodPatch, "张三"},
+		{http.MethodDelete, ""},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/", strings.NewReader("name=%E5%BC%A0%E4%B8%89"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	var cache bind.FormCache
-	if got := cache.Type("application/x-www-form-urlencoded").Form(req).Get("name"); got != "张三" {
-		t.Fatalf("PostForm[name] = %q, want 张三", got)
+			var cache bind.FormCache
+			if got := cache.Type("application/x-www-form-urlencoded").Form(req).Get("name"); got != tc.want {
+				t.Fatalf("%s PostForm[name] = %q, want %q", tc.method, got, tc.want)
+			}
+		})
 	}
 }
 
