@@ -140,7 +140,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var err error
 	if c.chain != nil {
-		if err = c.Next(); err != nil && !c.IsCanceled() {
+		if err = c.Next(); err != nil && !(c.IsCanceled() && errors.Is(err, context.Canceled)) {
 			err = a.config.ErrorHandler(c, err)
 		}
 	} else if noMatch {
