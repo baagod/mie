@@ -665,3 +665,55 @@ func TestBindSeesContentTypeRewrittenByMiddleware(t *testing.T) {
 		t.Fatalf("status/body = %d/%q, want 200 with \"x\"", rec.Code, rec.Body.String())
 	}
 }
+
+// 中间件先读 c.Body() 后，x-www-form-urlencoded 表单绑定仍能从缓存字节解析。
+func TestBodyBeforeFormBind(t *testing.T) {
+	type in struct {
+		Name string `form:"name"`
+	}
+
+	var raw string
+	r := New()
+	r.Use(func(c *Ctx, _ struct{}) error {
+		b, err := c.Body()
+		raw = string(b)
+		if err != nil {
+			return err
+		}
+		return c.Next()
+	})
+	r.Post("/form", func(c *Ctx, in in) string { return in.Name })
+
+	req := httptest.NewRequest(http.MethodPost, "/form", strings.NewReader("name=alice"))
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Body.String() != "alice" || raw != "name=alice" {
+		t.Fatalf("status=%d body=%q raw=%q, want 200/alice/name=alice", rec.Code, rec.Body.String(), raw)
+	}
+}
+
+// 先完成 x-www-form-urlencoded 表单绑定后，处理器内调 c.Body() 也能拿到原始字节。
+func TestFormBindBeforeBody(t *testing.T) {
+	type in struct {
+		Name string `form:"name"`
+	}
+
+	var raw string
+	r := New()
+	r.Post("/form", func(c *Ctx, in in) string {
+		b, _ := c.Body()
+		raw = string(b)
+		return in.Name
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/form", strings.NewReader("name=bob"))
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Body.String() != "bob" || raw != "name=bob" {
+		t.Fatalf("status=%d body=%q raw=%q, want 200/bob/name=bob", rec.Code, rec.Body.String(), raw)
+	}
+}

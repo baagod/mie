@@ -15,7 +15,7 @@ func TestFormCacheURLEncoded(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	var cache bind.FormCache
-	if got := cache.ContentType("application/x-www-form-urlencoded").Form(req).Get("name"); got != "张三" {
+	if got := cache.Type("application/x-www-form-urlencoded").Form(req).Get("name"); got != "张三" {
 		t.Fatalf("PostForm[name] = %q, want 张三", got)
 	}
 }
@@ -34,7 +34,7 @@ func TestFormCacheMalformedMultipart(t *testing.T) {
 	req.Header.Set("Content-Type", "multipart/form-data; boundary=missing")
 
 	var cache bind.FormCache
-	if got := cache.ContentType("multipart/form-data").Form(req).Get("name"); got != "" {
+	if got := cache.Type("multipart/form-data").Form(req).Get("name"); got != "" {
 		t.Fatalf("malformed multipart PostForm[name] = %q, want empty", got)
 	}
 	if req.MultipartForm != nil {
@@ -46,7 +46,7 @@ func TestParseFile(t *testing.T) {
 	req := multipartWithFiles(t, "avatar", []string{"a.txt", "b.txt"})
 
 	var cache bind.FormCache
-	cache.ContentType("multipart/form-data").Form(req)
+	cache.Type("multipart/form-data").Form(req)
 	form := req.MultipartForm
 
 	files, err := bind.ParseFile[[]*multipart.FileHeader](form, "avatar")

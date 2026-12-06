@@ -57,13 +57,12 @@ type Ctx struct {
 }
 
 // newCtx 从池中取上下文（没有则新建），并装上本次请求。
-func newCtx(w http.ResponseWriter, req *http.Request, a *App) *Ctx {
-	c, _ := a.pool.Get().(*Ctx)
-	if c == nil {
+func newCtx(w http.ResponseWriter, req *http.Request, a *App) (c *Ctx) {
+	if c, _ = a.pool.Get().(*Ctx); c == nil {
 		c = &Ctx{W: new(ResponseWriter)}
+		c.form.Body = c.Body
 	}
-	c.reset(w, req, a)
-	return c
+	return c.reset(w, req, a)
 }
 
 // release 清空上下文并归还池；调用方必须保证没有其他 goroutine 仍会访问 c——
@@ -73,18 +72,27 @@ func (c *Ctx) release() *Ctx {
 	clear(c.store)
 	clear(c.bound)
 	clear(c.typed)
-	*c = Ctx{W: c.W, store: c.store, bound: c.bound[:0], typed: c.typed[:0]}
+
+	*c = Ctx{
+		W:     c.W,
+		store: c.store,
+		bound: c.bound[:0],
+		typed: c.typed[:0],
+		form:  bind.FormCache{Body: c.form.Body},
+	}
+
 	return c
 }
 
 // reset 给上下文装上本次请求的值；复用对象在归还时已由 release 清零。
-func (c *Ctx) reset(w http.ResponseWriter, req *http.Request, a *App) {
+func (c *Ctx) reset(w http.ResponseWriter, req *http.Request, a *App) *Ctx {
 	if a.config.Logger.Handler() != slog.DiscardHandler {
 		c.start = time.Now()
 	}
 	c.app = a
 	c.index = -1
 	c.W.w, c.R = w, req
+	return c
 }
 
 // Bind 绑定 IN：body 按 Content-Type 解码（权重最低），再被位置来源覆盖。
@@ -102,9 +110,12 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 		return err
 	}
 
-	if err = bind.Decode(c.R, in, c.form.ContentType(c.ContentType(true))); err != nil {
+	if err = bind.Decode(c.R, in, c.form.Type(c.ContentType(true))); err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return Status413RequestEntityTooLarge()
+		}
+		if _, ok := errors.AsType[*Error](err); ok {
+			return err
 		}
 		return Status400BadRequest(err.Error())
 	}
@@ -237,9 +248,6 @@ func (c *Ctx) TraceID() string {
 	return c.traceid
 }
 
-// IsCanceled 判断请求是否因客户端取消而结束；不覆盖 deadline 超时。
-func (c *Ctx) IsCanceled() bool { return errors.Is(c.R.Context().Err(), context.Canceled) }
-
 // Path 返回请求的实际路径，如 /user/42。
 func (c *Ctx) Path() string {
 	return c.R.URL.Path
@@ -264,7 +272,7 @@ func (c *Ctx) Param(name string) string {
 // Form 把同名参数解析成 T：先查 query，未命中再读 body（会消费 c.R.Body），失败返回零值。
 // 上传文件也走这条路径；支持的 T 与多值规则见 docs/design-handler.md。
 func (c *Ctx) Form[T any](name string) (v T) {
-	v, _ = c.form.ContentType(c.ContentType(true)).Get[T](c.R, name)
+	v, _ = c.form.Type(c.ContentType(true)).Get[T](c.R, name)
 	return
 }
 
@@ -339,6 +347,9 @@ func (c *Ctx) Next() (err error) {
 	}
 	return
 }
+
+// IsCanceled 判断请求是否因客户端取消而结束；不覆盖 deadline 超时。
+func (c *Ctx) IsCanceled() bool { return errors.Is(c.R.Context().Err(), context.Canceled) }
 
 // Deadline 转发请求 context 的截止时间。
 func (c *Ctx) Deadline() (time.Time, bool) { return c.R.Context().Deadline() }

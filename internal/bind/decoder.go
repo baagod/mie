@@ -100,7 +100,8 @@ func (s *source) bindForm(r *http.Request, out reflect.Value, cache *FormCache) 
 			}
 		}
 
-		if cache.Form(r); cache.err != nil {
+		form := cache.Form(r)
+		if cache.err != nil {
 			return cache.err
 		}
 
@@ -122,7 +123,7 @@ func (s *source) bindForm(r *http.Request, out reflect.Value, cache *FormCache) 
 			return s.err(f, errors.New("file part must bind to *multipart.FileHeader"))
 		}
 
-		if err = setValues(v, r.PostForm[f.key]); err != nil {
+		if err = setValues(v, form[f.key]); err != nil {
 			return s.err(f, err)
 		}
 	}
