@@ -251,11 +251,15 @@ func TestResultCarriesDataAndError(t *testing.T) {
 // 类型化 nil 指针装箱后不是 nil 接口，必须在 handler 返回时归零，否则自定义 ErrorHandler 里调 Error() 会解引用 nil。
 func TestTypedNilErrorIsNoError(t *testing.T) {
 	logger, buf := testLogger()
-	r := New(Config{Logger: logger})
+	handler, got := errorHandlerProbe()
+	r := New(Config{Logger: logger, ErrorHandler: handler})
 	r.Get("/framework", func(c *Ctx, _ struct{}) error { return (*Error)(nil) })
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/framework", nil))
+	if err := got(); err != nil {
+		t.Fatalf("ErrorHandler got %#v, want nil", err)
+	}
 	if rec.Code != http.StatusOK || rec.Body.String() != "" {
 		t.Fatalf("status=%d body=%q, want 200 empty", rec.Code, rec.Body.String())
 	}
@@ -383,23 +387,6 @@ func errorHandlerProbe() (func(*Ctx, error) error, func() error) {
 		_ = err.Error()
 		return err
 	}, func() error { return got }
-}
-
-// 自定义 ErrorHandler 会直接对 err 调方法：typed nil 必须在进入它之前归一，
-// 否则这里 nil 解引用，被 handlePanic 接住变成 500。
-func TestTypedNilErrorNeverReachesErrorHandler(t *testing.T) {
-	handler, got := errorHandlerProbe()
-	r := New(Config{ErrorHandler: handler})
-	r.Get("/typed", func(c *Ctx, _ struct{}) error { return (*Error)(nil) })
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/typed", nil))
-	if err := got(); err != nil {
-		t.Fatalf("ErrorHandler got %#v, want nil", err)
-	}
-	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
-		t.Fatalf("status=%d body=%q, want 200 empty", rec.Code, rec.Body.String())
-	}
 }
 
 // 中间件经 ctxHandler() 包装，同样走 Send：typed nil 也不能漏到 ErrorHandler。

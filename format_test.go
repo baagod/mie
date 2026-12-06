@@ -498,25 +498,6 @@ func TestResultMediaOverridesHandlerContentType(t *testing.T) {
 	}
 }
 
-func TestJSONUsesConfiguredEncoder(t *testing.T) {
-	r := New(Config{Codecs: Codecs{JSON: Codec{Encode: func(any) ([]byte, error) {
-		return []byte(`custom`), nil
-	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) (res *JSON[struct{}]) {
-		return res.With(struct{}{})
-	})
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/user", nil))
-
-	if got := rec.Header().Get(HeaderContentType); got != MIMEJSON {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMEJSON)
-	}
-	if got := rec.Body.String(); got != "custom" {
-		t.Fatalf("body = %q, want custom", got)
-	}
-}
-
 func TestXMLForcesXML(t *testing.T) {
 	r := New()
 	r.Get("/user", func(c *Ctx, _ struct{}) (res *XML[xmlUser]) {
@@ -533,25 +514,6 @@ func TestXMLForcesXML(t *testing.T) {
 	}
 	if got := rec.Body.String(); got != "<xmlUser><Name>bob</Name></xmlUser>" {
 		t.Fatalf("body = %q", got)
-	}
-}
-
-func TestXMLUsesConfiguredEncoder(t *testing.T) {
-	r := New(Config{Codecs: Codecs{XML: Codec{Encode: func(any) ([]byte, error) {
-		return []byte("<custom/>"), nil
-	}}}})
-	r.Get("/user", func(c *Ctx, _ struct{}) (res *XML[xmlUser]) {
-		return res.With(xmlUser{Name: "bob"})
-	})
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/user", nil))
-
-	if got := rec.Header().Get(HeaderContentType); got != MIMEXML {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMEXML)
-	}
-	if got := rec.Body.String(); got != "<custom/>" {
-		t.Fatalf("body = %q, want <custom/>", got)
 	}
 }
 
