@@ -38,11 +38,11 @@
 
 ### 2.2 四条不可打破的响应不变量
 
-1. **`101 / 204 / 304` 无 body 守卫**：
-   - 在 `send[T any]` 统一拦截 `101 / 204 / 304`，防止 `net/http` 报 `http.ErrBodyNotAllowed`。
+1. **`101 / 204 / 205 / 304` 无 body 守卫**：
+   - 在 `send[T any]` 统一拦截 `101 / 204 / 205 / 304`，防止 `net/http` 报 `http.ErrBodyNotAllowed`。
 2. **`Format` 元数据时序与 typed `nil`**：
    - 指针载体先走 `isNil() bool` 拦截；`r.Split()` 返错时直接回链不刷元数据；
-   - 无错后先 `r.applyMeta(c)`（`write.go:51-62` 对 `>=200` 只缓存 `w.status` 不落线），使 `res.Status(204)` 能被紧随其后的 `204/304` 判定读到并跳过编码；若 `out == nil` 直接返回。
+   - 无错后先 `r.applyMeta(c)`（`write.go:51-62` 对 `>=200` 只缓存 `w.status` 不落线），使 `res.Status(204)` 能被紧随其后的 `204/205/304` 判定读到并跳过编码；若 `out == nil` 直接返回。
 3. **显式 `Content-Type` 优先于内容协商**：
    - 无论是 `Format` 自带媒体还是 handler 内调用 `c.Type(...)`，均跳过 `Accept` 协商与 `Vary: Accept`，直接查表区分表内/表外；走到出口时 `media` 恒为非空，直接 `c.Type(media)` 写出。
 4. **自然媒体天然表外 + `[]byte` 按需嗅探（经 Go 1.27.4 `net/http/internal/sniff.go` 实证）**：
@@ -110,8 +110,8 @@ func (c *Ctx) send[T any](v T) (err error) {
 				return
 			}
 
-			// 排在 out == nil 与 204/304 判定之前：无 body 的成功响应（如 res.Status(201) 或 res.Status(204)）
-			// 也要写入状态码与响应头，同时让后续 204/304 分支能读到刚设置的状态码。
+			// 排在 out == nil 与 204/205/304 判定之前：无 body 的成功响应（如 res.Status(201) 或 res.Status(204)）
+			// 也要写入状态码与响应头，同时让后续 204/205/304 分支能读到刚设置的状态码。
 			if r.applyMeta(c); out == nil {
 				return
 			}
@@ -121,9 +121,9 @@ func (c *Ctx) send[T any](v T) (err error) {
 	}
 
 	// 101 是唯一作为最终响应的 1xx；其余 1xx 只是中间响应，body 属于后续最终状态，不能跳。
-	// 204/304 按 HTTP 不允许 body；跳过编码，避免 net/http 的 ErrBodyNotAllowed 被当成框架错误。
+	// 204/205/304 按 HTTP 不允许 body；跳过编码，避免 net/http 的 ErrBodyNotAllowed 被当成框架错误。
 	switch c.W.StatusCode() {
-	case http.StatusSwitchingProtocols, http.StatusNoContent, http.StatusNotModified:
+	case http.StatusSwitchingProtocols, http.StatusResetContent, http.StatusNoContent, http.StatusNotModified:
 		return
 	}
 
@@ -218,4 +218,4 @@ func (c *Ctx) write(v any) (err error) {
 | **空 GET (`Plaintext`)** | 312.2 ns（16 B / 1 alloc） | **189.5 ns（0 B / 0 allocs）** | 90.5 ns（48 B / 1 alloc）——**分配完胜（0 vs 1）** |
 | **JSON Body (`POST /json`)** | — | **1560 ns（369 B / 8 allocs）** | 2161 ns（832 B / 13 allocs）——**快 27.8%，内存省 55.6%** |
 
-全量 `go vet ./...` 与 `go test -race -count=1 ./...` 零回归通过，涵盖显式 `c.Type(MIMEHTML)` / `c.Type(MIMEJSON)`、`Accept: application/json` 协商、`[]byte` 嗅探、`101/204/304` 跳过 body 与 `OUT = any` 动态返回。
+全量 `go vet ./...` 与 `go test -race -count=1 ./...` 零回归通过，涵盖显式 `c.Type(MIMEHTML)` / `c.Type(MIMEJSON)`、`Accept: application/json` 协商、`[]byte` 嗅探、`101/204/205/304` 跳过 body 与 `OUT = any` 动态返回。

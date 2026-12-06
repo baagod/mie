@@ -37,8 +37,8 @@ func (c *Ctx) send[T any](v T) (err error) {
 				return
 			}
 
-			// 排在 out == nil 与 204/304 判定之前：无 body 的成功响应（如 res.Status(201) 或 res.Status(204)）
-			// 也要写入状态码与响应头，同时让后续 204/304 分支能读到刚设置的状态码。
+			// 排在 out == nil 与 204/205/304 判定之前：无 body 的成功响应（如 res.Status(201) 或 res.Status(204)）
+			// 也要写入状态码与响应头，同时让后续 204/205/304 分支能读到刚设置的状态码。
 			if r.applyMeta(c); out == nil {
 				return
 			}
@@ -48,9 +48,9 @@ func (c *Ctx) send[T any](v T) (err error) {
 	}
 
 	// 101 是唯一作为最终响应的 1xx；其余 1xx 只是中间响应，body 属于后续最终状态，不能跳。
-	// 204/304 按 HTTP 不允许 body；跳过编码，避免 net/http 的 ErrBodyNotAllowed 被当成框架错误。
+	// 204/205/304 按 HTTP 不允许 body；跳过编码，避免 net/http 的 ErrBodyNotAllowed 被当成框架错误。
 	switch c.W.StatusCode() {
-	case http.StatusSwitchingProtocols, http.StatusNoContent, http.StatusNotModified:
+	case http.StatusSwitchingProtocols, http.StatusResetContent, http.StatusNoContent, http.StatusNotModified:
 		return
 	}
 
@@ -154,8 +154,8 @@ func (c *Ctx) writeError(err error) {
 		panic(fmt.Sprintf("mie: invalid error status code %v", status))
 	}
 
-	// 204 / 304 无响应体，直接写状态码返回，不额外塞 text/plain 头。
-	if status == http.StatusNoContent || status == http.StatusNotModified {
+	// 204 / 205 / 304 无响应体，直接写状态码返回，不额外塞 text/plain 头。
+	if status == http.StatusResetContent || status == http.StatusNoContent || status == http.StatusNotModified {
 		c.W.WriteHeader(status)
 		return
 	}

@@ -808,8 +808,8 @@ func TestSendPipelineEdges(t *testing.T) {
 		}
 	})
 
-	t.Run("204/304/101 对 string/[]byte/struct 跳过 body", func(t *testing.T) {
-		for _, code := range []int{http.StatusNoContent, http.StatusNotModified, http.StatusSwitchingProtocols} {
+	t.Run("204/205/304/101 对 string/[]byte/struct 跳过 body", func(t *testing.T) {
+		for _, code := range []int{http.StatusNoContent, http.StatusResetContent, http.StatusNotModified, http.StatusSwitchingProtocols} {
 			app := New()
 			app.Get("/s", func(c *Ctx, _ struct{}) string { c.Status(code); return "ignored" })
 			app.Get("/b", func(c *Ctx, _ struct{}) []byte { c.Status(code); return []byte("ignored") })

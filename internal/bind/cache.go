@@ -66,7 +66,9 @@ func (c *FormCache) Form(r *http.Request) url.Values {
 				c.err = r.ParseMultipartForm(multipartMemory)
 				c.form = r.PostForm
 			case "application/x-www-form-urlencoded":
-				if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
+				if r.PostForm != nil {
+					c.form = r.PostForm
+				} else if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
 					if b := []byte(nil); c.Body != nil {
 						if b, c.err = c.Body(); c.err == nil {
 							c.form, c.err = url.ParseQuery(string(b)) // 实际解析表单体 b

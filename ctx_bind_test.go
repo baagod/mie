@@ -1114,3 +1114,33 @@ func TestBindMultipartMalformed400(t *testing.T) {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
 }
+
+type bindErrorText struct{}
+
+func (bindErrorText) UnmarshalText([]byte) error {
+	return Status422UnprocessableEntity("bad value")
+}
+
+// 锁定：绑定错误本身是框架 *Error 时保留状态码，不被统一改成 400。
+func TestBindKeepsFrameworkError(t *testing.T) {
+	type in struct {
+		Value bindErrorText `form:"value"`
+	}
+
+	var seen error
+	r := New(Config{ErrorHandler: func(_ *Ctx, err error) error {
+		seen = err
+		return err
+	}})
+	r.Post("/form", func(_ *Ctx, _ in) error { return nil })
+
+	req := httptest.NewRequest(http.MethodPost, "/form", strings.NewReader("value=x"))
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	e, ok := errors.AsType[*Error](seen)
+	if !ok || e.Status != http.StatusUnprocessableEntity || rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("err = %v, status = %d, want *Error 422", seen, rec.Code)
+	}
+}

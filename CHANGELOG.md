@@ -6,16 +6,12 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Added
 
-- **补齐常见协议头常量。** `const.go` 按认证、缓存、条件请求、内容协商、消息体、范围、连接、Cookie、CORS、代理、安全、WebSocket、观测等分组提供 114 个 `Header*` 常量；原有常量保留。
-
-### Changed
-
-- **部分头常量值改为 Go 规范形式。** `HeaderETag` 由 `ETag` 改为 `Etag`，`HeaderXRealIP` 由 `X-Real-IP` 改为 `X-Real-Ip`；`Header.Get` / `Header.Set` 读写不受影响。
+- **补齐常见协议头常量。** `const.go` 按认证、缓存、条件请求、内容协商、消息体、范围、连接、Cookie、CORS、代理、安全、WebSocket、观测等分组提供 114 个 `Header*` 常量，值均为 Go 规范的响应头形式（如 `HeaderETag` 为 `Etag`、`HeaderXRealIP` 为 `X-Real-Ip`）；原有常量保留，`Header.Get` / `Header.Set` 读写不受影响。
 
 ### Fixed
 
 - **urlencoded 表单与 `c.Body()` 不再互相消耗。** 先读 `c.Body()` 再绑定，或先绑定再读 `c.Body()`，都能拿到完整数据；multipart 仍走流式解析。公开 API 不变。
-- **204 / 304 错误响应不再附带 `text/plain` 与 `nosniff`。** 这两类状态没有响应体，`writeError` 只写状态码。
+- **204 / 205 / 304 响应不再附带响应体。** 这三类状态没有响应体：成功响应跳过编码，错误响应只写状态码，不附带 `text/plain` 与 `nosniff`。
 
 ## [0.12.1] - 2026-12-06
 

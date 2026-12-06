@@ -155,11 +155,11 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 
 1. `v == nil`（`c.Send(nil)` 或 nil 接口值）：不写 body。
 2. `splitter` 载体（`Format`、`*Format`）：先判 `isNil()`；再拆 `(data, err)`，err 非 nil 直接交回链（状态码与头丢弃）；确认无错后调用 `applyMeta(c)` 写入 `status` 与 `headers`；data 为 nil 不写 body；否则读 `Media()`（空串表示未声明）。
-3. 101、204、304：跳过编码（`res.Status(204)` 在第 2 步写入后于此处跳过编码与 `Content-Type`）。
+3. 101、204、205、304：跳过编码（`res.Status(204)` 在第 2 步写入后于此处跳过编码与 `Content-Type`）。
 4. `Media()` 非空（如 `*JSON[T]`、`*HTML[T]`）：用该媒体编码，忽略 `Accept`，覆盖已设的 `Content-Type`，不设 `Vary`；缺编码器报错（注册期已先行校验）。
 5. 其余：处理器设了 `Content-Type` 以它为准，否则按 `Accept` 协商；无法满足时 406 加 `Vary: Accept`。
 
-拆包细节：未导出方法 `applyMeta(c *Ctx)` 让包外类型无法满足 `splitter`，撞名的 `Split()` 不算。nil 指针在 `Split` 之前由可选断言 `interface{ isNil() bool }` 拦下；值载体没有这个方法，照常拆包。第 3 步排在拆包之后，`Format` 里的错误不会被 204/304 吞掉。
+拆包细节：未导出方法 `applyMeta(c *Ctx)` 让包外类型无法满足 `splitter`，撞名的 `Split()` 不算。nil 指针在 `Split` 之前由可选断言 `interface{ isNil() bool }` 拦下；值载体没有这个方法，照常拆包。第 3 步排在拆包之后，`Format` 里的错误不会被 204/205/304 吞掉。
 
 - 普通值零次接口断言；命中 `Format` 时一次（`Split`、`Media`、`applyMeta` 在同一个接口里）。`ctxHandler` 每请求按静态类型各判定一次 `xtype.Is`，不缓存 `noInput` / `isErr` 布尔字段。
 - `OUT = T` 里直接调 `c.Send` 写完再返回值会写两遍 body；一行链式设置用 `return c.Out(v)`，`Out` 只返回该值，发送由 `ctxHandler` 统一完成。直接用 `c.W` 写也一样绕不过重复写。
@@ -192,7 +192,7 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 - panic 走 `Config.RecoverHandler`。
 - 404/405 被钩子接管后，响应头归钩子：`http.Error` 预置的 `text/plain; charset=utf-8` 与 `nosniff` 会保留。`NoMatchHandler` 或在它之后触发的 `RecoverHandler` 想用 `c.Send` 写 JSON，要先 `c.Type(mie.MIMEJSON)`，否则 `Send` 按 `text/plain` 找不到编码器，转 500。
 - 响应已提交（状态或 body 已写出）后再返回错误属于 handler 违约：状态码与 `Content-Type` 不再改变，也不再把错误文本写进响应体；只记 warning 日志，访问日志记 Error。
-- 204 / 304 错误响应没有 body：只写状态码，不设置 `text/plain` 与 `nosniff`。
+- 204 / 205 / 304 错误响应没有 body：只写状态码，不设置 `text/plain` 与 `nosniff`。
 - 未提交时，错误体固定为 `text/plain; charset=utf-8` 加 `nosniff`。调用方设置的 `Content-Type` 会被覆盖，避免错误文本按 HTML/JSON 等类型解释。
 
 ## 5. 应用上下文（TypedRouter）
