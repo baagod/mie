@@ -88,7 +88,7 @@ type xmlUser struct{ Name string }
 
 // 声明的格式没有编码器、值也不是字节：这是代码写错了，报错而不是悄悄换个格式。
 
-// failOnceWriter 第一次写失败，之后正常写：确认写错误交给 writeError，而不是被 Send 吞掉。
+// failOnceWriter 第一次写失败；写失败时响应已提交，writeError 只记日志，不再追加错误文本。
 type failOnceWriter struct {
 	h      http.Header
 	body   string
@@ -108,7 +108,7 @@ func (w *failOnceWriter) Write(p []byte) (int, error) {
 	return 0, errors.New("write failed")
 }
 
-func TestSendWriteErrorIsNotSwallowed(t *testing.T) {
+func TestSendWriteErrorDoesNotAppendAfterCommit(t *testing.T) {
 	r := New()
 	r.Handle(http.MethodGet, "/broken", func(c *Ctx, _ struct{}) error {
 		return c.Send(map[string]string{"name": "alice"})
@@ -117,8 +117,8 @@ func TestSendWriteErrorIsNotSwallowed(t *testing.T) {
 	w := &failOnceWriter{h: make(http.Header)}
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/broken", nil))
 
-	if got := w.body; got != "write failed" {
-		t.Fatalf("body = %q, want %q（写错误应交给 writeError，而不是被吞掉）", got, "write failed")
+	if got := w.body; got != "" {
+		t.Fatalf("body = %q, want empty（写失败已提交，错误文本不再追加）", got)
 	}
 }
 

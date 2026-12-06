@@ -209,8 +209,8 @@ func TestWriteErrorKeepsWrittenResponse(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusCreated)
 	}
-	if got := rec.Body.String(); got != "createdlate failure" {
-		t.Fatalf("body = %q, want %q", got, "createdlate failure")
+	if got := rec.Body.String(); got != "created" {
+		t.Fatalf("body = %q, want %q（已提交后不再追加错误文本）", got, "created")
 	}
 }
 

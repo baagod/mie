@@ -132,11 +132,16 @@ func (c *Ctx) finish(err error) {
 	c.logAccess(err, false)
 }
 
-// writeError 写错误响应：未提交时固定 text/plain + nosniff，已提交时只追加文本、不改状态码。
-// err 必须是真实错误：typed nil 会让 err.Error() 解引用 panic，500 头写出后按 ErrAbortHandler 中止连接。
+// writeError 写错误响应：未提交时固定 text/plain + nosniff；已提交或已 Hijack 时只记日志不再写，
+// 避免把内部错误拼进已发出的响应体。err 必须是真实错误，typed nil 在 err.Error() 时 panic。
 func (c *Ctx) writeError(err error) {
 	if c.W.hijacked {
 		c.LogWarn("mie: error after hijack", "error", err)
+		return
+	}
+
+	if c.W.written { // 响应已发出，再写只会把错误文本拼进原响应体；只记日志不再写。
+		c.LogWarn("mie: error after response committed", "error", err)
 		return
 	}
 
@@ -145,17 +150,14 @@ func (c *Ctx) writeError(err error) {
 		status = e.Status
 	}
 
-	if !c.W.written {
-		if status < http.StatusOK || status > 999 {
-			panic(fmt.Sprintf("mie: invalid error status code %v", status))
-		}
-		wh := c.W.Header()
-		wh[HeaderContentType] = mediaText
-		wh[HeaderXContentTypeOptions] = mediaNosniff
-		c.W.WriteHeader(status)
-	} else {
-		c.LogWarn("mie: error after response committed", "error", err)
+	if status < http.StatusOK || status > 999 {
+		panic(fmt.Sprintf("mie: invalid error status code %v", status))
 	}
+
+	wh := c.W.Header()
+	wh[HeaderContentType] = mediaText
+	wh[HeaderXContentTypeOptions] = mediaNosniff
+	c.W.WriteHeader(status)
 
 	if _, e := c.W.WriteString(err.Error()); e != nil {
 		c.LogWarn("mie: write error response", "error", e)
