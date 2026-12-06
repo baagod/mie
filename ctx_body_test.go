@@ -1,6 +1,7 @@
 package mie
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -715,5 +716,55 @@ func TestFormBindBeforeBody(t *testing.T) {
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "bob" || raw != "name=bob" {
 		t.Fatalf("status=%d body=%q raw=%q, want 200/bob/name=bob", rec.Code, rec.Body.String(), raw)
+	}
+}
+
+type bodyCancelReader struct{}
+
+func (bodyCancelReader) Read([]byte) (int, error) { return 0, context.Canceled }
+
+// 锁定：urlencoded 表单体读取失败返回 500，与 BindBody 一致。
+func TestBindFormReadErrorIs500(t *testing.T) {
+	r := New()
+	r.Post("/form", func(c *Ctx, in formIn) error { return nil })
+
+	req := httptest.NewRequest(http.MethodPost, "/form", bodyErrorReader{})
+	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+}
+
+// 锁定：表单体读取遇客户端取消时记 499，不进入 ErrorHandler。
+func TestBindFormCanceledIs499(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ct   string
+	}{
+		{"urlencoded", MIMEFormURLEncoded},
+		{"multipart", "multipart/form-data; boundary=x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			r := New(Config{ErrorHandler: func(_ *Ctx, err error) error {
+				calls++
+				return err
+			}})
+			r.Post("/form", func(c *Ctx, in formIn) error { return nil })
+
+			req := httptest.NewRequest(http.MethodPost, "/form", bodyCancelReader{})
+			req.Header.Set(HeaderContentType, tc.ct)
+			ctx, cancel := context.WithCancel(req.Context())
+			cancel()
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req.WithContext(ctx))
+
+			if rec.Code != Status499ClientClosedRequest || calls != 0 {
+				t.Fatalf("status=%d calls=%d, want 499/0", rec.Code, calls)
+			}
+		})
 	}
 }

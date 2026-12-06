@@ -117,6 +117,10 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 		if _, ok := errors.AsType[*Error](err); ok {
 			return err
 		}
+		// 表单体在 bind.Decode 内读取：客户端取消（499）与 body 读错（500）原样透传，不当 400。
+		if errors.Is(err, context.Canceled) || errors.Is(err, c.body.err) {
+			return err
+		}
 		return Status400BadRequest(err.Error())
 	}
 
