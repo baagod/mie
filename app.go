@@ -25,14 +25,12 @@ type Config struct {
 	// 入参保证是真实错误或 nil；返回值必须是 nil 或真实错误，不能返回 typed nil 指针。
 	ErrorHandler func(c *Ctx, err error) error
 
-	// RecoverHandler 把恢复到的 panic 转成错误，仍交给 writeError 写出。
-	// 缺省记日志并返回 500；响应已提交时不再写，框架直接中止连接。
-	// 返回值契约同 ErrorHandler。
+	// RecoverHandler 把 panic 转成错误并交给 writeError；缺省记日志返回 500，
+	// 响应已提交则中止连接。返回值契约同 ErrorHandler。
 	RecoverHandler func(c *Ctx, p *Panic) error
 
-	// NoMatchHandler 在 net/http 写出 404/405 之前接管。
-	// 接管时 Content-Type 已是 text/plain，要别的类型自行覆盖；缺省保留 net/http 的 404/405。
-	// 返回值契约同 ErrorHandler。
+	// NoMatchHandler 在 net/http 写出 404/405 前接管，此时 Content-Type 已是 text/plain；
+	// 缺省保留原生 404/405。返回值契约同 ErrorHandler。
 	NoMatchHandler func(c *Ctx) error
 
 	// Logger 是访问日志与框架日志的落点，默认开 LevelTrace。nil 时写 stderr。
