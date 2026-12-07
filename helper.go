@@ -1,6 +1,7 @@
 package mie
 
 import (
+	"github.com/baagod/mie/internal/xtype"
 	"net/http"
 	"reflect"
 )
@@ -11,6 +12,11 @@ func canonHeader(h http.Header, key string) string {
 		return values[0]
 	}
 	return ""
+}
+
+// isRawType 判断 T 是否为 string 或 []byte：两者直接写原始字节，不经过编解码器。
+func isRawType[T any]() bool {
+	return xtype.Is[T, string]() || xtype.Is[T, []byte]()
 }
 
 // nilErr 把直接装箱的 typed nil 指针归一成 nil；包装过的错误不在此列，

@@ -68,7 +68,7 @@ type Format[T any, M Media] struct {
 
 2. **不能放进池化 `*Ctx` 规避**：`http.ResponseWriter.Header()` 生命周期可长于 `ServeHTTP`（如 `httptest.ResponseRecorder.Header()` 在返回后仍被读取），把池化 `Ctx` 的内联 `[1]string` 塞进 `Header()` 会在回收清零或复用时导致跨请求串味。
 
-3. **16 B 换绝对隔离与代码减法**：改用规范常量键 + 原地 `[]string{value}`（仍跳过 `Header.Set` 键规范化扫描），删掉 `helper.go` 中 13 个全局切片与 `mediaHeader()` switch，彻底消灭全局可变状态。
+3. **每响应 2 次小分配（约 32 B）换绝对隔离与代码减法**：改用规范常量键 + 原地 `[]string{value}`（仍跳过 `Header.Set` 键规范化扫描），删掉 `helper.go` 中 13 个全局切片与 `mediaHeader()` switch，彻底消灭全局可变状态。
 
 ### 改动点
 

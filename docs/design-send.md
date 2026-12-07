@@ -221,7 +221,7 @@ func (c *Ctx) write(v any) (err error) {
 ```
 
 ### 关键逃逸与零分配边界（Go 1.27.4 `-gcflags="-m"` 实证）
-- **不可在主路径无条件执行 `out = v`**：下游 `codec.Encode(out)` 与 `reflect.ValueOf(out)` 会使 `out` 逃逸；若在主路径无条件赋值 `out = v`，`string` / `[]byte` 会立刻退化为 `16 B / 24 B, 1 alloc`。将 `out = v` 隔离在 `!isRaw` 与冷路径 `codec.Encode` 两个分支内，热路径保持 `0 B / 0 allocs`。
+- **不可在主路径无条件执行 `out = v`**：下游 `codec.Encode(out)` 与 `reflect.ValueOf(out)` 会使 `out` 逃逸；若在主路径无条件赋值 `out = v`，`string` / `[]byte` 会立刻退化为 `16 B / 24 B, 1 alloc`。将 `out = v` 隔离在 `!isRaw` 与冷路径 `codec.Encode` 两个分支内，热路径保持 `0 B / 0 allocs`（不含每响应 2 条响应头切片，见文首分配口径）。
 - **`mediaOf(v)` 与 `write(v any)` 均零逃逸**：`mediaOf` 内联后不泄露参数，`write` 仅对 `v` 做 `v.(type)` 拆箱后把内部 `string`/`[]byte` 交给底层 `ResponseWriter`，外层 `any` 留在栈上（`v does not escape`）。
 - **`write` 的 `default` 必须用静态 `panic` 串**：若写成 `panic(fmt.Sprintf("...%T", v))`，逃逸分析会把整个 `write` 的参数 `v` 染成堆逃逸，热路径直接退化为 `16 B / 1 alloc`；静态字符串则保持 **0 分配**。
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/baagod/mie/internal/xtype"
 	"net/http"
 	"reflect"
 	"strings"
@@ -98,7 +97,7 @@ func (c *Ctx) sendAny[T any](v T, media string, isRaw bool) (err error) {
 // send 是唯一的响应输出流水线：通过泛型参数 T 让精确 string / []byte 跳过 any 装箱与 carrier，
 // Format 载体在此只拆最外层一次并经 double-dispatch 回调 c.sendFormat，其余统一交给 sendAny 写出。
 func (c *Ctx) send[T any](v T) (err error) {
-	if isRaw := xtype.Is[T, string]() || xtype.Is[T, []byte](); isRaw {
+	if isRaw := isRawType[T](); isRaw {
 		return c.sendAny(v, "", isRaw)
 	}
 
@@ -140,7 +139,7 @@ func (c *Ctx) sendFormat[T any, M Media](r *Format[T, M]) (err error) {
 		c.W.SetStatus(r.Status)
 	}
 
-	return c.sendAny(r.Data, r.Media(), xtype.Is[T, string]() || xtype.Is[T, []byte]())
+	return c.sendAny(r.Data, r.Media(), isRawType[T]())
 }
 
 // finish 是请求的统一收尾：写错误响应、提交预设状态、记一条访问日志。
