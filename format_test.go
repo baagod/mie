@@ -670,3 +670,23 @@ func TestFormatEncodesStructByValue(t *testing.T) {
 		t.Fatalf("wrapped = %q, direct = %q", recWrapped.Body.String(), recDirect.Body.String())
 	}
 }
+
+// 锁定：With 在 nil 与非 nil 接收者下都用 nilErr 清洗 typed-nil 错误，公开 Err 字段恒为真实 nil。
+func TestFormatWithNormalizesTypedNilErr(t *testing.T) {
+	var typedNil *literalTypedErr
+	var nilRes *Result[int]
+	if got := nilRes.With(1, typedNil); got.Err != nil {
+		t.Fatalf("nil receiver With(typedNil).Err = %#v, want nil", got.Err)
+	}
+	if got := new(Result[int]).With(2, typedNil); got.Err != nil {
+		t.Fatalf("non-nil receiver With(typedNil).Err = %#v, want nil", got.Err)
+	}
+}
+
+// 锁定：字面量预分配 Headers 容量后链式调用 Header，不覆盖原有容量。
+func TestFormatHeaderPreservesPreallocatedCap(t *testing.T) {
+	res := (&JSON[string]{Headers: make([]Header, 0, 8)}).Header("X-A", "1")
+	if cap(res.Headers) != 8 || len(res.Headers) != 1 || res.Headers[0].Key != "X-A" {
+		t.Fatalf("Headers len=%d cap=%d val=%+v, want len=1 cap=8", len(res.Headers), cap(res.Headers), res.Headers)
+	}
+}

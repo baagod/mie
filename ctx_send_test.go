@@ -902,4 +902,29 @@ func TestSendRawZeroAllocs(t *testing.T) {
 	}); allocs != 2 {
 		t.Fatalf("send[[]byte] allocs = %v, want 2", allocs)
 	}
+
+	// 锁定：sendFormat 对精确 string / []byte 载体保持零装箱（固定媒体不走协商，仅 Content-Type 1 次分配）。
+	htmlRes := &HTML[string]{Data: strings.Repeat("a", 8)}
+	if allocs := testing.AllocsPerRun(100, func() {
+		clear(rw.h)
+		c.reset(rw, req, app)
+		if err := c.send(htmlRes); err != nil {
+			t.Fatal(err)
+		}
+		c.release()
+	}); allocs != 1 {
+		t.Fatalf("send[*HTML[string]] allocs = %v, want 1", allocs)
+	}
+
+	textRes := &Text[[]byte]{Data: payload}
+	if allocs := testing.AllocsPerRun(100, func() {
+		clear(rw.h)
+		c.reset(rw, req, app)
+		if err := c.send(textRes); err != nil {
+			t.Fatal(err)
+		}
+		c.release()
+	}); allocs != 1 {
+		t.Fatalf("send[*Text[[]byte]] allocs = %v, want 1", allocs)
+	}
 }
