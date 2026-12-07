@@ -140,12 +140,12 @@ type JSON[T any]   = Format[T, fmtJson]             // 其余 XML/TOML/YAML/Msgp
 type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同理
 ```
 
-公开方法（全指针且 nil 自愈）：`With(data T, err error)`、`Data(data T)`、`Error(err error)`、`Err() error`、`Status(code int)`、`Header(name, value string)`、`Headers(h []Header)`。
+公开字段：`Data T`、`Err error`、`Status int`、`Headers []Header`（支持字面量直接构造）。公开链式方法（全指针、nil 自愈且一律返回非 nil `*Format`）：`With(data T, err ...error)`、`Error(err error)`、`Meta(status int, headers ...Header)`、`Header(name, value string)`，另公开只读 `Media() string`。
 
-- `With` 的两个参数正好接 `(v, err)`：`return res.Status(201).Header("Location", loc).With(db.Create(in))`。
-- `Status` / `Header` / `Headers` 仅在 `err == nil` 时写入 `c.W`（覆盖 `c.Status` / `c.Header` 预设），出错自动丢弃，不污染错误响应；`Headers` 使用 `slices.Clip(h)` 整体替换且不污染外部切片（空切片保持原头不变）。
+- `With` 既可单参设数据（保留已有 `Err`），也可双参直接接 `(v, err)`：`return res.Meta(201).Header("Location", loc).With(db.Create(in))`。
+- `Status` / `Headers` 仅在 `nilErr(r.Err) == nil` 时写入 `c.W`（覆盖 `c.Status` / `c.Header` 预设），出错自动丢弃，不污染错误响应；`Meta` 在 `status != 0` 时覆盖 `Status`，传入 `headers` 时用 `slices.Clip` 整体替换防写穿外部切片。
 - `Media` 接口公开，业务方可自定义具名格式（如 `type CSV[T ~string | ~[]byte] = mie.Format[T, fmtCSV]`）。
-- `Split` / `Media` / `applyMeta` 均为值接收者，`Format` 值与指针同时满足 `splitter`；nil 指针由 `isNil()` 提前拦下。
+- `Format` 仅通过一行 double-dispatch 私有方法 `sendPtr`/`sendValue` 回调 `c.sendFormat(r)`；`sendFormat` 直接回流 `c.sendAny(r.Data, r.Media(), isRaw)`，载体只拆包一次且编码语义与直接返回 `T` 完全一致。
 - `Format` 不实现 `error`：接口值不能赋给结构体类型，`return res` 在 `OUT = error` 的函数里编译不过。
 - 错误路由在 `ctxHandler` 内按 `OUT` 的静态类型决定（看 `OUT` 是否精确为 `error`），`Send` 只负责数据与 `Format` 拆包。
 
@@ -154,14 +154,14 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 错误在进入 `Send` 之前已经分流：`ctxHandler` 按 `OUT` 的静态类型判断，声明为 `error` 的直接 `return nilErr(err)` 交回链，不经过这里。所以 `Send` 只处理数据。
 
 1. `v == nil`（`c.Send(nil)` 或 nil 接口值）：不写 body。
-2. `splitter` 载体（`Format`、`*Format`）：先判 `isNil()`；再拆 `(data, err)`，err 非 nil 直接交回链（状态码与头丢弃）；确认无错后调用 `applyMeta(c)` 写入 `status` 与 `headers`；data 为 nil 不写 body；否则读 `Media()`（空串表示未声明）。
-3. 101、204、205、304：跳过编码（`res.Status(204)` 在第 2 步写入后于此处跳过编码与 `Content-Type`）。
+2. `ptrCarrier` / `carrier` 载体（`*Format`、`Format`）：经 `sendFormat` 先判 `r == nil`；再经 `nilErr(r.Err)` 清洗判错，非 nil 直接交回链（状态码与头丢弃）；确认无错后先写 `Headers` 再设 `Status`，随后直接进入 `sendAny(r.Data, r.Media(), isRaw)`（不再二次拆包），`r.Data` 为无类型 `nil` 时不写 body。
+3. 101、204、205、304：跳过编码（`res.Meta(204)` 在第 2 步写入后于此处跳过编码与 `Content-Type`）。
 4. `Media()` 非空（如 `*JSON[T]`、`*HTML[T]`）：用该媒体编码，忽略 `Accept`，覆盖已设的 `Content-Type`，不设 `Vary`；缺编码器报错（注册期已先行校验）。
 5. 其余：处理器设了 `Content-Type` 以它为准，否则按 `Accept` 协商；无法满足时 406 加 `Vary: Accept`。
 
-拆包细节：未导出方法 `applyMeta(c *Ctx)` 让包外类型无法满足 `splitter`，撞名的 `Split()` 不算。nil 指针在 `Split` 之前由可选断言 `interface{ isNil() bool }` 拦下；值载体没有这个方法，照常拆包。第 3 步排在拆包之后，`Format` 里的错误不会被 204/205/304 吞掉。
+拆包细节：未导出方法 `sendPtr`/`sendValue` 让包外类型无法满足 `ptrCarrier`/`carrier`，撞名的 `Media()` 不算。指针载体先走 `ptrCarrier` 避开值接收者解引用 `nil` 指针 panic 与整结构体拷贝；值载体走 `carrier` 兼容。第 3 步排在拆包之后，`Format` 里的错误不会被 204/205/304 吞掉。
 
-- 普通值零次接口断言；命中 `Format` 时一次（`Split`、`Media`、`applyMeta` 在同一个接口里）。`ctxHandler` 每请求按静态类型各判定一次 `xtype.Is`，不缓存 `noInput` / `isErr` 布尔字段。
+- 精确 `string`/`[]byte` 走 `isRaw` 零装箱直入 `sendAny`；普通值不命中载体直接进入 `sendAny`；`ctxHandler` 每请求按静态类型各判定一次 `xtype.Is`，不缓存 `noInput` / `isErr` 布尔字段。
 - `OUT = T` 里直接调 `c.Send` 写完再返回值会写两遍 body；一行链式设置用 `return c.Out(v)`，`Out` 只返回该值，发送由 `ctxHandler` 统一完成。直接用 `c.W` 写也一样绕不过重复写。
 - 钩子返回值契约：`ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 的返回值由用户写出，框架不替它归一；必须是 nil 或真实错误，typed nil 会在 `writeError` 解引用时 panic。自己写响应时返回 `c.Send(v)` 的结果（成功即 nil）；写后再返错按 4.5 只记日志不再写入响应体。
 

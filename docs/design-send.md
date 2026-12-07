@@ -1,6 +1,6 @@
 # 响应输出链路收拢设计（`ctxHandler` → `send.go` → `negotiate` / `Codecs`）
 
-状态：**最终定稿**（已对齐 `28b2305`，经 `mie` 源码、Go 1.27.4 标准库 `net/http/internal/sniff.go` 与全套基准实测收口）。
+状态：**最终定稿**（已对齐 `318847e`，经 `mie` 源码、Go 1.27.4 标准库 `net/http/internal/sniff.go` 与全套基准实测收口；最新 `sendAny` / `sendFormat` 收敛见 [design-send-carrier.md](design-send-carrier.md)）。
 
 前置契约见 [design-handler.md](design-handler.md) 与 [design-format.md](design-format.md)。
 
@@ -10,7 +10,7 @@
 
 ```text
 1. handler[IN, OUT]   传入 c.Send(any) 后类型信息丢失并触发 16B/24B 堆装箱
-2. v.(splitter)       运行期先猜一遍是不是 Format 载体
+2. v.(carrier)        运行期先猜一遍是不是 Format 载体
 3. mediaOf(v)         再猜一遍 v 是 string / []byte / 其它
 4. negotiate(...)     从 ownMedia 或 Codecs.parsed 选出 media
 5. Codecs.lookup(m)   无条件拿选出的 media 重新查 map（即便胜出的是自然媒体 text/plain）
@@ -27,7 +27,7 @@
 
 ### 2.1 四层正交职责划分
 
-每个模块只做自己的本职工作，绝不越界参与上下游职责（`negotiate.go`、`codecs.go`、`write.go`、`helper.go` **零改动**，直接复用已有 `ResponseWriter.WriteString` 与 `varyAccept`）：
+每个模块只做自己的本职工作，绝不越界参与上下游职责（`negotiate.go`、`codecs.go`、`write.go` **零改动**，直接复用已有 `ResponseWriter.WriteString`；`Vary`/`Content-Type` 改用独立 `[]string{...}` 消除全局共享切片风险）：
 
 | 模块 | 唯一职责 | 绝对不碰 |
 | :--- | :--- | :--- |
@@ -41,8 +41,8 @@
 1. **`101 / 204 / 205 / 304` 无 body 守卫**：
    - 在 `send[T any]` 统一拦截 `101 / 204 / 205 / 304`：204/304 写 body 会被 `net/http` 拒绝（`http.ErrBodyNotAllowed`），205 由 RFC 9110 要求不带内容，三者在编码前跳过。
 2. **`Format` 元数据时序与 typed `nil`**：
-   - 指针载体先走 `isNil() bool` 拦截；`r.Split()` 返错时直接回链不刷元数据；
-   - 无错后先 `r.applyMeta(c)`（`write.go:51-62` 对 `>=200` 只缓存 `w.status` 不落线），使 `res.Status(204)` 能被紧随其后的 `204/205/304` 判定读到并跳过编码；若 `out == nil` 直接返回。
+   - 载体经 `sendFormat` 先判 `r == nil`，再以 `nilErr(r.Err)` 清洗判错，有错直接回链不刷元数据；
+   - 无错后先写 `Headers` 再 `SetStatus`（`write.go` 对 `>=200` 只缓存 `w.status` 不落线），随后直接进入 `sendAny(r.Data, r.Media(), isRaw)`（只拆包一次），使 `res.Meta(204)` 能被紧随其后的 `204/205/304` 判定读到并跳过编码；若 `out == nil` 直接返回。
 3. **显式 `Content-Type` 优先于内容协商**：
    - 无论是 `Format` 自带媒体还是 handler 内调用 `c.Type(...)`，均跳过 `Accept` 协商与 `Vary: Accept`，直接查表区分表内/表外；走到出口时 `media` 恒为非空，直接 `c.Type(media)` 写出。
 4. **自然媒体天然表外 + `[]byte` 按需嗅探（经 Go 1.27.4 `net/http/internal/sniff.go` 实证）**：
@@ -91,32 +91,47 @@ func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 func (c *Ctx) Send(v any) error { return c.send(v) }
 
 func (c *Ctx) send[T any](v T) (err error) {
-	var out any
-	var media, ownMedia string
+	if xtype.Is[T, string]() || xtype.Is[T, []byte]() {
+		return c.sendAny(v, "", true)
+	}
+	var out any = v
+	if out == nil {
+		return
+	}
+	if p, ok := out.(ptrCarrier); ok {
+		return p.sendPtr(c)
+	}
+	if f, ok := out.(carrier); ok {
+		return f.sendValue(c)
+	}
+	return c.sendAny(out, "", false)
+}
 
-	// 精确 string/[]byte 时跳过装箱与 splitter，避免直接分配 v。
-	isRaw := xtype.Is[T, string]() || xtype.Is[T, []byte]()
+func (c *Ctx) sendFormat[T any, M Media](r *Format[T, M]) (err error) {
+	if r == nil {
+		return
+	}
+	if err = nilErr(r.Err); err != nil {
+		return
+	}
+	if len(r.Headers) > 0 {
+		wh := c.W.Header()
+		for _, h := range r.Headers {
+			wh.Set(h.Key, h.Value)
+		}
+	}
+	if r.Status != 0 {
+		c.W.SetStatus(r.Status)
+	}
+	return c.sendAny(r.Data, r.Media(), xtype.Is[T, string]() || xtype.Is[T, []byte]())
+}
+
+func (c *Ctx) sendAny[T any](v T, media string, isRaw bool) (err error) {
+	var out any
+	var ownMedia string
 	if !isRaw {
 		if out = v; out == nil {
 			return
-		}
-
-		if r, ok := out.(splitter); ok {
-			if n, ok := r.(interface{ isNil() bool }); ok && n.isNil() {
-				return
-			}
-
-			if out, err = r.Split(); err != nil {
-				return
-			}
-
-			// 排在 out == nil 与 204/205/304 判定之前：无 body 的成功响应（如 res.Status(201) 或 res.Status(204)）
-			// 也要写入状态码与响应头，同时让后续 204/205/304 分支能读到刚设置的状态码。
-			if r.applyMeta(c); out == nil {
-				return
-			}
-
-			media = r.Media()
 		}
 	}
 
@@ -132,7 +147,7 @@ func (c *Ctx) send[T any](v T) (err error) {
 		if media = canonHeader(c.W.Header(), HeaderContentType); media == "" {
 			// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
 			if wh := c.W.Header(); len(wh[HeaderVary]) == 0 {
-				wh[HeaderVary] = varyAccept
+				wh[HeaderVary] = []string{HeaderAccept}
 			} else { // 走协商时框架自动补 Vary=Accept，外部不写即可。
 				wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
 			}
