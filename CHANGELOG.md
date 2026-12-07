@@ -2,6 +2,27 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.14.0] - 2026-12-08
+
+**破坏性变更：`Format` 改为公开字段的数据载体。** `Format[T, M]` 的 `Data`、`Err`、`Status`、`Headers` 字段全部公开，可直接读写，也支持 `&mie.JSON[User]{Data: u}` 这类字面量构造；`Data()`、`Err()`、`Status()`、`Headers()` 与 `Split()` 方法删除，`With` 改为 `With(data, err ...error)`，并新增 `Meta(status, headers...)`。迁移：`res.Data(v)` 改用 `res.With(v)` 或 `res.Data = v`；`res.Status(code)` 改用 `res.Meta(code)`；`res.Headers(hs)` 改用 `res.Meta(0, hs...)`；`res.Err()` 与 `res.Split()` 分别改为读 `res.Err`、`res.Data`，对 nil 指针先判空。
+
+### Added
+
+- **新增 `Ctx.LogDebug` 与 `Ctx.LogDebugf`。** 补齐 Debug 级别的结构化与格式化日志入口，行为与既有 `LogInfo`、`LogInfof` 一致。
+
+### Changed
+
+- **响应头改为每请求独立分配。** `Content-Type`、`Vary` 与错误响应的 `nosniff` 不再复用进程级共享 `[]string`；此前处理器或中间件就地改写切片元素（如 `h["Vary"][0] = ...`）会污染之后的所有响应。代价是基准中的 Text 与 JSONHello 各多 2 次分配、+32B，数值已按新口径更新。
+- **禁用级别下 `Log*f` 不再先格式化。** `LogInfof` 等格式化方法先查 `Logger.Enabled`，级别关闭时直接返回，不再为 `fmt.Sprintf` 付出格式化和分配。
+
+### Removed
+
+- `Format` 的 `Data()`、`Err()`、`Status()`、`Headers()` 与 `Split()` 方法；迁移见上方破坏性变更。
+
+### Fixed
+
+- **`Ctx.Log*` 记录的 `AddSource` 指向调用方。** 以前日志经 `slog.Logger.Log` 写出，开启 `AddSource` 时源码位置是 `logger.go`；现在用 `runtime.Callers` 采集调用方 PC 构造 `slog.Record`，定位到实际写日志的那一行。
+
 ## [0.13.0] - 2026-12-06
 
 ### Added
