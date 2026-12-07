@@ -1,6 +1,7 @@
 package mie
 
 import (
+	"encoding/xml"
 	"errors"
 	"html/template"
 	"net/http"
@@ -611,5 +612,61 @@ func TestFormatMetaZeroStatusPreservesExisting(t *testing.T) {
 	}
 	if len(res.Headers) != 1 || res.Headers[0].Key != "X-A" || res.Headers[0].Value != "1" {
 		t.Fatalf("Headers = %+v, want [X-A:1]", res.Headers)
+	}
+}
+
+// 锁定：Format 只拆最外层一次，内层 Format 按普通数据编码，不二次拆包、不漏外层头也不覆盖外层媒体。
+func TestFormatUnwrapsOnlyOuterLayer(t *testing.T) {
+	r := New()
+	r.Get("/nested-err", func(c *Ctx, _ struct{}) (res *JSON[any]) {
+		var inner *JSON[string]
+		return res.Meta(http.StatusCreated).Header("X-Outer", "1").With(inner.Error(Status404NotFound("nope")))
+	})
+	r.Get("/nested-media", func(c *Ctx, _ struct{}) (res *XML[JSON[xmlUser]]) {
+		return res.With(JSON[xmlUser]{Data: xmlUser{Name: "mie"}})
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nested-err", nil))
+	if rec.Code != http.StatusCreated || rec.Header().Get("X-Outer") != "1" {
+		t.Fatalf("nested-err: code=%d X-Outer=%q body=%q", rec.Code, rec.Header().Get("X-Outer"), rec.Body.String())
+	}
+	if rec.Header().Get(HeaderContentType) != MIMEJSON {
+		t.Fatalf("nested-err: Content-Type=%q, want %q", rec.Header().Get(HeaderContentType), MIMEJSON)
+	}
+
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/nested-media", nil))
+	if rec2.Code != http.StatusOK || rec2.Header().Get(HeaderContentType) != MIMEXML {
+		t.Fatalf("nested-media: code=%d Content-Type=%q body=%q", rec2.Code, rec2.Header().Get(HeaderContentType), rec2.Body.String())
+	}
+}
+
+type ptrXMLUser struct{ Name string }
+
+func (u *ptrXMLUser) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	return e.EncodeElement("PTR:"+u.Name, start)
+}
+
+// 锁定：Format[struct, M] 按值 T 交给编码器，与处理器直接返回 T 的编码语义一致，不误触发指针接收者方法。
+func TestFormatEncodesStructByValue(t *testing.T) {
+	r := New()
+	r.Get("/direct", func(c *Ctx, _ struct{}) ptrXMLUser {
+		return ptrXMLUser{Name: "bob"}
+	})
+	r.Get("/wrapped", func(c *Ctx, _ struct{}) (res *XML[ptrXMLUser]) {
+		return res.With(ptrXMLUser{Name: "bob"})
+	})
+
+	reqDirect := httptest.NewRequest(http.MethodGet, "/direct", nil)
+	reqDirect.Header.Set(HeaderAccept, MIMEXML)
+	recDirect := httptest.NewRecorder()
+	r.ServeHTTP(recDirect, reqDirect)
+
+	recWrapped := httptest.NewRecorder()
+	r.ServeHTTP(recWrapped, httptest.NewRequest(http.MethodGet, "/wrapped", nil))
+
+	if recWrapped.Body.String() != recDirect.Body.String() {
+		t.Fatalf("wrapped = %q, direct = %q", recWrapped.Body.String(), recDirect.Body.String())
 	}
 }

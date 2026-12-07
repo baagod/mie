@@ -95,8 +95,8 @@ func (c *Ctx) sendAny[T any](v T, media string, isRaw bool) (err error) {
 	return errors.New("mie: no encoder for " + media)
 }
 
-// send 是唯一的响应输出流水线：通过泛型参数 T 让精确 string / []byte 跳过 sendAny 装箱与 carrier，
-// Format 载体通过 double-dispatch 回调 c.sendFormat 保留编译期 [T, M]，其余统一走内容协商与写出出口。
+// send 是唯一的响应输出流水线：通过泛型参数 T 让精确 string / []byte 跳过 any 装箱与 carrier，
+// Format 载体在此只拆最外层一次并经 double-dispatch 回调 c.sendFormat，其余统一交给 sendAny 写出。
 func (c *Ctx) send[T any](v T) (err error) {
 	if isRaw := xtype.Is[T, string]() || xtype.Is[T, []byte](); isRaw {
 		return c.sendAny(v, "", isRaw)
@@ -107,13 +107,12 @@ func (c *Ctx) send[T any](v T) (err error) {
 		return
 	}
 
-	// ① 外层 outer 进来，在这里做唯一一次拆包判断
 	if p, ok := out.(ptrCarrier); ok {
-		return p.sendPtr(c) // ② 调进 c.sendFormat(outer)
+		return p.sendPtr(c)
 	}
 
 	if f, ok := out.(carrier); ok {
-		return f.sendValue(c) // ② 调进 c.sendFormat(&outer)
+		return f.sendValue(c)
 	}
 
 	return c.sendAny(out, "", false)
