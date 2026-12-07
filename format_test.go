@@ -601,3 +601,15 @@ func TestFormatLiteralTypedNilErr(t *testing.T) {
 		t.Fatalf("code=%d body=%q", rec.Code, rec.Body.String())
 	}
 }
+
+// Meta(0, headers...) 只替换响应头，不覆盖此前已设置的 Status。
+func TestFormatMetaZeroStatusPreservesExisting(t *testing.T) {
+	var res *JSON[string]
+	res = res.Meta(http.StatusCreated).Meta(0, Header{"X-A", "1"})
+	if res.Status != http.StatusCreated {
+		t.Fatalf("Status = %d, want 201", res.Status)
+	}
+	if len(res.Headers) != 1 || res.Headers[0].Key != "X-A" || res.Headers[0].Value != "1" {
+		t.Fatalf("Headers = %+v, want [X-A:1]", res.Headers)
+	}
+}
