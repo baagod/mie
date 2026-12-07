@@ -1,6 +1,9 @@
 package mie
 
-import "slices"
+import (
+	"github.com/baagod/mie/internal/xslices"
+	"slices"
+)
 
 type carrier interface {
 	Media() string
@@ -84,12 +87,13 @@ type (
 // 双参 With(fn()) 可直接接住 (T, error) 多返回值。
 func (r *Format[T, M]) With(data T, err ...error) *Format[T, M] {
 	if r == nil {
-		r = &Format[T, M]{}
+		return &Format[T, M]{Data: data, Err: nilErr(xslices.First(err))}
 	}
-	r.Data = data
-	if len(err) > 0 {
+
+	if r.Data = data; len(err) > 0 {
 		r.Err = nilErr(err[0])
 	}
+
 	return r
 }
 
@@ -106,14 +110,17 @@ func (r *Format[T, M]) Error(err error) *Format[T, M] {
 // status == 0 时保持已有 Status 不变；传入 headers 时整体替换并 slices.Clip 防写穿外部切片。
 func (r *Format[T, M]) Meta(status int, headers ...Header) *Format[T, M] {
 	if r == nil {
-		r = &Format[T, M]{}
+		return &Format[T, M]{Status: status, Headers: slices.Clip(headers)}
 	}
+
 	if status != 0 {
 		r.Status = status
 	}
+
 	if len(headers) > 0 {
 		r.Headers = slices.Clip(headers)
 	}
+
 	return r
 }
 
@@ -123,9 +130,11 @@ func (r *Format[T, M]) Header(name, value string) *Format[T, M] {
 		headers := [2]Header{{name, value}}
 		return &Format[T, M]{Headers: headers[:1]}
 	}
-	if len(r.Headers) == 0 {
+
+	if cap(r.Headers) == 0 {
 		r.Headers = make([]Header, 0, 2)
 	}
+
 	r.Headers = append(r.Headers, Header{name, value})
 	return r
 }

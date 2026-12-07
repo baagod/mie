@@ -14,27 +14,14 @@ import (
 // 格式按 Format 声明的媒体、已设 Content-Type 与 Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
 func (c *Ctx) Send(v any) error { return c.send(v) }
 
-// send 是唯一的响应输出流水线：通过泛型参数 T 让精确 string / []byte 跳过 any 装箱与 carrier，
-// Format 载体通过 double-dispatch 回调 c.sendFormat 保留编译期 [T, M]，其余统一走内容协商与写出出口。
-func (c *Ctx) send[T any](v T, media ...string) (err error) {
+func (c *Ctx) sendAny[T any](v T, media string, isRaw bool) (err error) {
 	var out any
-	var m, ownMedia string
-	if len(media) > 0 {
-		m = media[0]
-	}
+	var ownMedia string
 
-	// 精确 string/[]byte 时跳过装箱与 carrier，避免直接分配 v。
-	isRaw := xtype.Is[T, string]() || xtype.Is[T, []byte]()
+	// 精确 string/[]byte 时跳过装箱，避免直接分配 v。
 	if !isRaw {
-		if out = v; out == nil {
+		if out = v; out == nil { // 兜住 Format[any] 里 r.Data == nil
 			return
-		}
-
-		if p, ok := out.(ptrCarrier); ok {
-			return p.sendPtr(c)
-		}
-		if f, ok := out.(carrier); ok {
-			return f.sendValue(c)
 		}
 	}
 
@@ -46,8 +33,8 @@ func (c *Ctx) send[T any](v T, media ...string) (err error) {
 		return
 	}
 
-	if m == "" {
-		if m = canonHeader(c.W.Header(), HeaderContentType); m == "" {
+	if media == "" {
+		if media = canonHeader(c.W.Header(), HeaderContentType); media == "" {
 			// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
 			if wh := c.W.Header(); len(wh[HeaderVary]) == 0 {
 				wh[HeaderVary] = []string{HeaderAccept}
@@ -62,17 +49,17 @@ func (c *Ctx) send[T any](v T, media ...string) (err error) {
 			}
 
 			accept := strings.Join(c.R.Header[HeaderAccept], ",") // Accept 允许多行，语义等于逗号合并。
-			if m = negotiate(accept, ownMedia, c.app.config.Codecs.parsed); m == "" {
+			if media = negotiate(accept, ownMedia, c.app.config.Codecs.parsed); media == "" {
 				return Status406NotAcceptable()
 			}
 		}
 	}
 
 	// Codecs 仅含 8 种结构化媒体，ownMedia 100% 为表外；走到这里 media 必非空。
-	if m != ownMedia {
-		if codec, ok := c.app.config.Codecs.lookup(m); ok {
+	if media != ownMedia {
+		if codec, ok := c.app.config.Codecs.lookup(media); ok {
 			if codec.Encode == nil {
-				return errors.New("mie: no encoder for " + m)
+				return errors.New("mie: no encoder for " + media)
 			}
 
 			if isRaw {
@@ -84,53 +71,77 @@ func (c *Ctx) send[T any](v T, media ...string) (err error) {
 				return err
 			}
 
-			return c.Type(m).write(b)
+			return c.Type(media).write(b)
 		}
 	}
 
 	if isRaw {
-		return c.Type(m).write(v)
+		return c.Type(media).write(v)
 	}
 
 	switch out.(type) {
 	case string, []byte:
-		return c.Type(m).write(out)
+		return c.Type(media).write(out)
 	}
 
 	// 只在这里看底层类型：编码器分支必须拿到原值，否则自定义 MarshalJSON 会被绕过。
 	switch rv := reflect.ValueOf(out); {
 	case rv.Kind() == reflect.String:
-		return c.Type(m).write(rv.String())
+		return c.Type(media).write(rv.String())
 	case rv.Type().AssignableTo(reflect.TypeFor[[]byte]()):
-		return c.Type(m).write(rv.Bytes())
+		return c.Type(media).write(rv.Bytes())
 	}
 
-	return errors.New("mie: no encoder for " + m)
+	return errors.New("mie: no encoder for " + media)
 }
 
-// sendFormat 合并 nil 判空、typed-nil 错误清洗、元信息写入与按编译期 T 回流 c.send：
-// struct 传 &r.Data 复用堆上 r 的内存并跳过 json/v2 的 reflect.New；
-// 精确 string/[]byte 传 r.Data 命中 c.send[T] 的 isRaw 零装箱路径。
-func (c *Ctx) sendFormat[T any, M Media](r *Format[T, M]) error {
+// send 是唯一的响应输出流水线：通过泛型参数 T 让精确 string / []byte 跳过 sendAny 装箱与 carrier，
+// Format 载体通过 double-dispatch 回调 c.sendFormat 保留编译期 [T, M]，其余统一走内容协商与写出出口。
+func (c *Ctx) send[T any](v T) (err error) {
+	if isRaw := xtype.Is[T, string]() || xtype.Is[T, []byte](); isRaw {
+		return c.sendAny(v, "", isRaw)
+	}
+
+	var out any = v
+	if out == nil {
+		return
+	}
+
+	// ① 外层 outer 进来，在这里做唯一一次拆包判断
+	if p, ok := out.(ptrCarrier); ok {
+		return p.sendPtr(c) // ② 调进 c.sendFormat(outer)
+	}
+
+	if f, ok := out.(carrier); ok {
+		return f.sendValue(c) // ② 调进 c.sendFormat(&outer)
+	}
+
+	return c.sendAny(out, "", false)
+}
+
+// sendFormat 合并 nil 判空、typed-nil 错误清洗、元信息写入与按编译期 T 回流 sendAny：
+// 精确 string/[]byte 传 r.Data 命中 sendAny 的 isRaw 零装箱路径。
+func (c *Ctx) sendFormat[T any, M Media](r *Format[T, M]) (err error) {
 	if r == nil {
-		return nil
+		return
 	}
-	if err := nilErr(r.Err); err != nil {
-		return err
+
+	if err = nilErr(r.Err); err != nil {
+		return
 	}
+
 	if len(r.Headers) > 0 {
 		wh := c.W.Header()
 		for _, h := range r.Headers {
 			wh.Set(h.Key, h.Value)
 		}
 	}
+
 	if r.Status != 0 {
 		c.W.SetStatus(r.Status)
 	}
-	if reflect.TypeFor[T]().Kind() == reflect.Struct {
-		return c.send(&r.Data, r.Media())
-	}
-	return c.send(r.Data, r.Media())
+
+	return c.sendAny(r.Data, r.Media(), xtype.Is[T, string]() || xtype.Is[T, []byte]())
 }
 
 // finish 是请求的统一收尾：写错误响应、提交预设状态、记一条访问日志。
