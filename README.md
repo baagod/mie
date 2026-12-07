@@ -216,10 +216,10 @@ r.Post("/users", func(c *mie.Ctx, in CreateIn) User {
 
 // 2. 类型化显式格式（Format[T, M] 别名）：一路链到底，注册期校验编码器
 r.Post("/users/json", func(c *mie.Ctx, in CreateIn) (res *mie.JSON[User]) {
-	return res.Status(201).Header("Location", "/users/1").With(db.Create(in))
+	return res.Meta(201).Header("Location", "/users/1").With(db.Create(in))
 })
 r.Get("/page", func(c *mie.Ctx, _ struct{}) (res *mie.HTML[string]) {
-	return res.Header("Cache-Control", "public, max-age=60").Data("<h1>hello</h1>")
+	return res.Header("Cache-Control", "public, max-age=60").With("<h1>hello</h1>")
 })
 ```
 

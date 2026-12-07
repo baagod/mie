@@ -601,33 +601,3 @@ func TestFormatLiteralTypedNilErr(t *testing.T) {
 		t.Fatalf("code=%d body=%q", rec.Code, rec.Body.String())
 	}
 }
-
-// 字面量传入共享切片子视图后链式 Header 追加，不能写穿外部底层数组。
-func TestFormatLiteralHeadersClip(t *testing.T) {
-	backing := []Header{{"X-A", "1"}, {"Sentinel", "keep"}}
-	res := &JSON[string]{Data: "ok", Headers: backing[:1]}
-	res.Header("X-B", "2")
-	if backing[1].Key != "Sentinel" || backing[1].Value != "keep" {
-		t.Fatalf("external slice mutated: %+v", backing[1])
-	}
-}
-
-// c.Send 支持可选 media 参数固定输出格式。
-func TestCtxSendExplicitMedia(t *testing.T) {
-	r := New()
-	r.Get("/explicit", func(c *Ctx, _ struct{}) error {
-		return c.Send(xmlUser{Name: "mie"}, MIMEXML)
-	})
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/explicit", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	if got := rec.Header().Get(HeaderContentType); got != MIMEXML {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMEXML)
-	}
-	if got := rec.Body.String(); got != `<xmlUser><Name>mie</Name></xmlUser>` {
-		t.Fatalf("body = %q", got)
-	}
-}

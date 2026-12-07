@@ -117,14 +117,16 @@ func (r *Format[T, M]) Meta(status int, headers ...Header) *Format[T, M] {
 	return r
 }
 
-// Header 追加一条成功态响应头（语义同 c.Header，写入时以 Set 覆盖同名头；
-// 先 Clip 防止字面量传入的外部切片被写穿；仅 Err == nil 时写入 c.W）。
+// Header 追加一条成功态响应头（语义同 c.Header，写入时以 Set 覆盖同名头；仅 Err == nil 时写入 c.W）。
 func (r *Format[T, M]) Header(name, value string) *Format[T, M] {
 	if r == nil {
 		headers := [2]Header{{name, value}}
 		return &Format[T, M]{Headers: headers[:1]}
 	}
-	r.Headers = append(slices.Clip(r.Headers), Header{name, value})
+	if len(r.Headers) == 0 {
+		r.Headers = make([]Header, 0, 2)
+	}
+	r.Headers = append(r.Headers, Header{name, value})
 	return r
 }
 

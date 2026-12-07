@@ -11,9 +11,8 @@ import (
 )
 
 // Send 输出 v：nil 只提交状态码、不写 body；类型化 nil 数据指针交给编码器（JSON 下是 null）。
-// 可选传入 media 固定响应媒体类型，省略或传空串时按 Format 声明的媒体、已设 Content-Type 与 Accept 决定，
-// 无法满足返回 406；错误交给 ErrorHandler。
-func (c *Ctx) Send(v any, media ...string) error { return c.send(v, media...) }
+// 格式按 Format 声明的媒体、已设 Content-Type 与 Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
+func (c *Ctx) Send(v any) error { return c.send(v) }
 
 // send 是唯一的响应输出流水线：通过泛型参数 T 让精确 string / []byte 跳过 any 装箱与 carrier，
 // Format 载体通过 double-dispatch 回调 c.sendFormat 保留编译期 [T, M]，其余统一走内容协商与写出出口。
