@@ -2,6 +2,8 @@
 
 本文件是一次性测量记录，不是性能保证。改动热路径后应在同一工具链与硬件下重跑，并更新数字与日期。
 
+> 后续：`b6b0cdd` 起响应头改为每响应新建切片（见 [design-send-carrier.md](design-send-carrier.md) §3），默认协商响应比本记录多 2 次分配（`Vary` + `Content-Type`）；本文件未重跑。
+
 ## 结论
 
 本轮基于 mie（`c19132e`）、Go 1.27.4，在 Windows 11 / i7-8700K / `GOMAXPROCS=2` 下，与 stdlib、gin v1.12.0、huma v2.41.0、fuego v0.21.0 对比。每格 10 次采样，去掉首样本后取中位数。

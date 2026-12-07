@@ -428,7 +428,7 @@ func TestConcreteErrorTypeIsData(t *testing.T) {
 }
 
 // 锁定：ctxHandler 的裸 string 出口零装箱分配（仅 Vary + Content-Type 两条独立响应头切片共 2 次分配）。
-func TestCtxHandlerRawStringZeroAllocs(t *testing.T) {
+func TestCtxHandlerRawStringTwoAllocs(t *testing.T) {
 	app := New(Config{Logger: slog.New(slog.DiscardHandler)})
 	req := httptest.NewRequest(http.MethodGet, "/raw", nil)
 	rw := &discardRW{h: make(http.Header, 4)}

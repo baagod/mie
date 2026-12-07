@@ -34,6 +34,8 @@
 | JSONBody (POST /json) | **1817 (257 / 4)** | 2713 (817 / 17) | 8384 (1073 / 36) | 5309 (2074 / 33) |
 | BindSources (POST /full) | **2929 (938 / 10)** | 4019 (1562 / 27) | 10438 (1746 / 46) | 6832 (3011 / 44) |
 
+> 口径：本节数据为 `c19132e`（2026-12-06）实测；`Format` 公开字段与响应头隔离改动后，默认协商响应每次多 2 次分配（`Vary`、`Content-Type` 各一条 `[]string`），数字尚未重跑。
+
 纯路由匹配手写 Radix 树的 Gin 更快（Text 行 142 vs 249）；JSONHello 行 Gin 仍领先：Gin 用固定 `c.JSON`，不解析 `Accept`、不写 `Vary`；mie 默认对未显式指定 Content-Type 的响应做一次 `Accept` 协商并补 `Vary: Accept`，这部分是 mie 的公共开销；进入 JSON 与多源绑定后，mie 在 JSONBody 上比 Gin 快 1.5 倍、比 Fuego 快 2.9 倍、比 Huma 快 4.6 倍，在 BindSources 上分别快 1.4、2.3、3.6 倍，内存分配压至 4 / 10 次。测量方法与完整数据见 [基准记录](docs/benchmark.md)。
 
 ---

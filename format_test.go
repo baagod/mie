@@ -60,7 +60,7 @@ func TestSendNothingWritesNoBody(t *testing.T) {
 	}
 }
 
-// 包外类型即使有同名方法也不算载体：Split、Split+Media 都靠未导出的 applyMeta() 封口，都按普通值编码。
+// 包外类型即使有同名方法也不算载体：carrier 的 sendPtr/sendValue 未导出，只有本包的 Format 能实现，外部值一律按普通值编码。
 type foreignSplit struct{ A int }
 
 func (foreignSplit) Split() (any, error) { return "carrier", nil }
@@ -554,8 +554,8 @@ func (s *headerSpyWriter) WriteHeader(code int) {
 	}
 }
 
-// 1xx（如 103 Early Hints）会立即 WriteHeader：applyMeta 必须先写头再调 SetStatus。
-func TestFormatApplyMetaWritesHeadersBefore1xxStatus(t *testing.T) {
+// 1xx（如 103 Early Hints）会立即 WriteHeader：sendFormat 必须先写头再调 SetStatus。
+func TestFormatMetaWritesHeadersBefore1xxStatus(t *testing.T) {
 	r := New()
 	r.Get("/hints", func(c *Ctx, _ struct{}) (res *HTML[string]) {
 		return res.Meta(http.StatusEarlyHints).

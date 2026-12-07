@@ -84,7 +84,7 @@ type (
 )
 
 // With 设置数据与可选错误：单参 With(v) 保持已有 Err 不变；
-// 双参 With(fn()) 可直接接住 (T, error) 多返回值。
+// 双参 With(fn()) 可直接接住 (T, error) 多返回值。传入多个错误时只取第一个。
 func (r *Format[T, M]) With(data T, err ...error) *Format[T, M] {
 	if r == nil {
 		return &Format[T, M]{Data: data, Err: nilErr(xslices.First(err))}
@@ -127,8 +127,7 @@ func (r *Format[T, M]) Meta(status int, headers ...Header) *Format[T, M] {
 // Header 追加一条成功态响应头（语义同 c.Header，写入时以 Set 覆盖同名头；仅 Err == nil 时写入 c.W）。
 func (r *Format[T, M]) Header(name, value string) *Format[T, M] {
 	if r == nil {
-		headers := [2]Header{{name, value}}
-		return &Format[T, M]{Headers: headers[:1]}
+		return &Format[T, M]{Headers: (&[2]Header{{name, value}})[:1]}
 	}
 
 	if cap(r.Headers) == 0 {

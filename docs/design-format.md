@@ -55,7 +55,7 @@
 1. 判 `v == nil`：直接返回，不写 body。
 2. 拆 `Format` 载体（经 `ptrCarrier`/`carrier` 回调 `c.sendFormat(r)`）：先判 `r == nil`；再以 `nilErr(r.Err)` 清洗判错，非 `nil` 直接返回错误；此时 `r.Status` 与 `r.Headers` 全部丢弃，绝不污染错误响应。
 3. 确认无错后立即在 `sendFormat` 内刷入元信息，再直接调用 `c.sendAny(r.Data, r.Media(), isRaw)`（载体只拆一次，不再二次拆包）：
-   - 必须排在 `out == nil` 与 `204/205/304` 判定之前：无 body 的成功响应（如 `res.Meta(201)` 或 `res.Meta(204)`）也要写入状态码与响应头，同时让后续 `204/205/304` 分支读到刚设置的状态码。
+   - 必须排在 `out == nil` 与 `204/205/304` 判定之前：无 body 的成功响应（如 `res.Meta(204)`，或数据为 nil 的 `res.Meta(201)`）也要写入状态码与响应头，同时让后续 `204/205/304` 分支读到刚设置的状态码。
    - **先写 `r.Headers`，再调 `c.W.SetStatus(r.Status)`**：因为 `write.go` 对 `1xx` 状态码（如 `103 Early Hints`、`101 Switching Protocols`）会立刻 `WriteHeader`，先写头才能避免 `1xx` 漏头。
 4. 若 `out == nil` 或状态码为 `101` / `204` / `205` / `304`：直接返回、跳过编码（`return res.Meta(204)` 连 `Content-Type` 都不写，也不编码零值 `r.Data`）。
 5. 确定编码格式：`Media()` 非空则按该媒体编码并忽略 `Accept`；否则按已设 `Content-Type` 或 `Accept` 协商编码。

@@ -51,6 +51,37 @@ func TestGroupNests(t *testing.T) {
 	}
 }
 
+func TestGroupMiddlewareSnapshot(t *testing.T) {
+	t.Run("inherits existing", func(t *testing.T) {
+		hits := 0
+		r := New()
+		r.Use(counting(&hits))
+		r.Group("/api").Get("/users", routerOK)
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/users", nil))
+
+		if rec.Code != http.StatusOK || hits != 1 {
+			t.Fatalf("status = %d, hits = %d, want 200 and 1", rec.Code, hits)
+		}
+	})
+
+	t.Run("ignores later use", func(t *testing.T) {
+		hits := 0
+		r := New()
+		api := r.Group("/api")
+		r.Use(counting(&hits))
+		api.Get("/users", routerOK)
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/users", nil))
+
+		if rec.Code != http.StatusOK || hits != 0 {
+			t.Fatalf("status = %d, hits = %d, want 200 and 0", rec.Code, hits)
+		}
+	})
+}
+
 func TestGroupMiddlewareIsolation(t *testing.T) {
 	hits := 0
 	r := New()

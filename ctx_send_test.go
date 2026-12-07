@@ -874,7 +874,7 @@ func (d *discardRW) WriteString(s string) (int, error) { return len(s), nil }
 func (d *discardRW) WriteHeader(int)                   {}
 
 // 锁定：send[T] 对裸 string 与 []byte 的默认协商写出零装箱分配（仅 Vary + Content-Type 两条独立响应头切片共 2 次分配）。
-func TestSendRawZeroAllocs(t *testing.T) {
+func TestSendRawTwoAllocs(t *testing.T) {
 	app := New(Config{Logger: slog.New(slog.DiscardHandler)})
 	req := httptest.NewRequest(http.MethodGet, "/raw", nil)
 	rw := &discardRW{h: make(http.Header, 4)}

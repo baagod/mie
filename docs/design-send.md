@@ -2,6 +2,8 @@
 
 状态：**最终定稿**（已对齐 `318847e`，经 `mie` 源码、Go 1.27.4 标准库 `net/http/internal/sniff.go` 与全套基准实测收口；最新 `sendAny` / `sendFormat` 收敛见 [design-send-carrier.md](design-send-carrier.md)）。
 
+> 分配口径：`0 B / 0 allocs` 与 §5 均为 `b6b0cdd` 之前的旧口径（§5 实测于 `28b2305`）；`b6b0cdd` 起默认协商响应每次多 2 次分配（`Vary`、`Content-Type`），见 [design-send-carrier.md](design-send-carrier.md) §3。
+
 前置契约见 [design-handler.md](design-handler.md) 与 [design-format.md](design-format.md)。
 
 ## 1. 现状问题：一次响应把同一件事反复猜了 5 遍
