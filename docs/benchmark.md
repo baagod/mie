@@ -8,7 +8,7 @@
 
 本轮基于 mie（`c19132e`）、Go 1.27.4，在 Windows 11 / i7-8700K / `GOMAXPROCS=2` 下，与 stdlib、gin v1.12.0、huma v2.41.0、fuego v0.21.0 对比。每格 10 次采样，去掉首样本后取中位数。
 
-- **分配与 stdlib 同一档**：Text 与 JSONHello 的 `B/op`、`allocs/op` 与 stdlib 完全一致；JSONBody 与 BindSources 各只多 1 次分配（+128B / +177B）。
+- **分配与 stdlib 同一档**：Text 与 JSONHello 的 `B/op`、`allocs/op` 与 stdlib 完全一致（`b6b0cdd` 之后每响应另加 2 次，见文首注）；JSONBody 与 BindSources 各只多 1 次分配（+128B / +177B，另加响应头 2 次）。
 - **真实载荷领先**：JSONBody、BindSources 比 gin 快 33%、27%，比 huma 快 4.6x、3.6x，比 fuego 快 2.9x、2.3x；相对 stdlib 下限只多 23.5%、27.2% 耗时。
 - **纯文本不占优**：Text 下 stdlib 121ns、gin 142ns，mie 249ns。gin 用 1 次 48B 分配换到更低延迟；分配数只是成本项之一，瓶颈不在分配。
 - 绝对耗时只对本机本轮成立，见「方法和复现」。
@@ -31,7 +31,8 @@ Text 只有三家有对等出口：huma 没有裸 string 输出，fuego 没有�
 ## 怎么读
 
 - **工作量不同**：huma 的 JSONBody 与 BindSources 含每请求 schema 校验；gin 与 fuego 的 BindSources 手动读 query、header、cookie（与 mie/huma 的声明式绑定等价）；stdlib 是手写下限，无 recover、无内容协商、无中间件。
-- **协议写法不同**：mie、huma、fuego 默认 Accept 协商并写 `Vary: Accept`；gin 与 stdlib 用固定写法（`c.JSON` / `c.String` 与固定 `Content-Type`）。
+- **JSON 引擎不同**：mie 与 stdlib 用 `encoding/json/v2`，gin v1.12.0、huma v2.41.0、fuego v0.21.0 默认用 `encoding/json` v1；JSONBody / BindSources 的耗时与分配差里含引擎代差，不全是框架开销。
+- **协议写法不同**：mie、huma、fuego 默认 Accept 协商，但只有 mie 写 `Vary: Accept`（huma/fuego 不写，这也是 mie 每次协商多一条分配的原因）；gin 与 stdlib 用固定写法（`c.JSON` / `c.String` 与固定 `Content-Type`）。
 - **panic 口径**：mie 内置不可关闭的 recover，因此给 gin 挂了 `gin.Recovery()`；stdlib 保持裸标准库。
 - **Text 的 0 分配没有变成速度优势**：差距在每请求路径，不在分配次数；gin 的手写路由树更快，并用 1 次 48B 分配换到更低延迟。具体归因需要 pprof。
 - 开日志的 mie 变体已移出 harness，不再跟踪。
