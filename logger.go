@@ -59,18 +59,21 @@ func (c *Ctx) logAccess(err error, panicked bool) {
 	c.app.config.Logger.LogAttrs(c, level, "access", attrs...)
 }
 
-// log 是所有 Log* 的统一落点：采集调用方 PC，避免 AddSource 指到本文件。
-// skip=3: Log/LogInfo/... -> log -> Callers；skip=4: LogInfof/... -> logf -> log -> Callers。
-func (c *Ctx) log(skip int, level slog.Level, msg string, args ...any) {
-	l := c.app.config.Logger
-	if !l.Enabled(c, level) {
-		return
-	}
+// emit 采集调用方 PC 并写入 slog.Handler，避免 AddSource 指到本文件。
+// 调用链恒为 Log*/Log*f -> log/logf -> emit -> Callers，skip 固定为 4。
+func (c *Ctx) emit(level slog.Level, msg string, args ...any) {
 	var pcs [1]uintptr
-	runtime.Callers(skip, pcs[:])
+	runtime.Callers(4, pcs[:])
 	r := slog.NewRecord(time.Now(), level, msg, pcs[0])
 	r.Add(args...)
-	_ = l.Handler().Handle(c, r)
+	_ = c.app.config.Logger.Handler().Handle(c, r)
+}
+
+func (c *Ctx) log(level slog.Level, msg string, args ...any) {
+	if !c.app.config.Logger.Enabled(c, level) {
+		return
+	}
+	c.emit(level, msg, args...)
 }
 
 // logf 在调用 fmt.Sprintf 前先判启用，避免禁用级别下白做格式化分配，同时保留 go vet 格式检查。
@@ -78,23 +81,23 @@ func (c *Ctx) logf(level slog.Level, format string, args ...any) {
 	if !c.app.config.Logger.Enabled(c, level) {
 		return
 	}
-	c.log(4, level, fmt.Sprintf(format, args...))
+	c.emit(level, fmt.Sprintf(format, args...))
 }
 
 // Log 是框架日志的统一出口，落到 Config.Logger。
-func (c *Ctx) Log(level slog.Level, msg string, args ...any) { c.log(3, level, msg, args...) }
+func (c *Ctx) Log(level slog.Level, msg string, args ...any) { c.log(level, msg, args...) }
 
 // LogDebug 写一条 Debug 级别日志。
-func (c *Ctx) LogDebug(msg string, args ...any) { c.log(3, slog.LevelDebug, msg, args...) }
+func (c *Ctx) LogDebug(msg string, args ...any) { c.log(slog.LevelDebug, msg, args...) }
 
 // LogInfo 写一条 Info 级别日志。
-func (c *Ctx) LogInfo(msg string, args ...any) { c.log(3, slog.LevelInfo, msg, args...) }
+func (c *Ctx) LogInfo(msg string, args ...any) { c.log(slog.LevelInfo, msg, args...) }
 
 // LogWarn 写一条 Warn 级别日志。
-func (c *Ctx) LogWarn(msg string, args ...any) { c.log(3, slog.LevelWarn, msg, args...) }
+func (c *Ctx) LogWarn(msg string, args ...any) { c.log(slog.LevelWarn, msg, args...) }
 
 // LogError 写一条 Error 级别日志。
-func (c *Ctx) LogError(msg string, args ...any) { c.log(3, slog.LevelError, msg, args...) }
+func (c *Ctx) LogError(msg string, args ...any) { c.log(slog.LevelError, msg, args...) }
 
 // LogDebugf 按格式写一条 Debug 级别日志，不附加结构化字段。
 func (c *Ctx) LogDebugf(format string, args ...any) { c.logf(slog.LevelDebug, format, args...) }
