@@ -2,7 +2,7 @@
 
 状态：**已实施**（已对齐 `318847e`，涉及 `format.go`、`send.go`、`router.go`、`helper.go`、`ctx.go`、`README.md`）。
 
-前置契约见 [design-format.md](https://www.google.com/search?q=design-format.md) 与 [design-send.md](https://www.google.com/search?q=design-send.md)。
+前置契约见 [design-format.md](design-format.md) 与 [design-send.md](design-send.md)。
 
 ## 1. `Format` 字段公开与方法精简
 
