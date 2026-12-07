@@ -57,4 +57,4 @@ benchstat -col='/lib@(mie-nolog stdlib gin fuego huma)' -row=.name fixtures/benc
 
 - **对照组**：stdlib（`net/http.ServeMux` + `encoding/json/v2`，无 recovery、无内容协商，作为下限）、huma v2.41.0（humago 适配 `http.ServeMux`）、gin v1.12.0（无 cookie 绑定）、fuego v0.21.0（用 `http.ServeMux` 注册路由）；harness 在 `../go/benchcmp`，用 `replace github.com/baagod/mie => ../../mie` 测当前代码，`TestSmoke` 对每个库与场景断言 200 与响应体。
 - **原始数据**：`../go/benchcmp/fixtures/bench-linux-xeon.txt`；旧轮细节见 `../go/benchcmp/fixtures/README.md`，bench40 及更早的 POST 数字含 64B / 2 次脚手架，跨轮比较要先扣掉。
-- **噪声**：2 vCPU 容器的 CI 多数 ±1%–±5%，BindSources 与 fuego ±9%–±16%；未测 `-cpu=8/32`、网络与 TLS、生产编码器差异。
+- **未覆盖**：`-cpu=8/32`、网络与 TLS、生产编码器差异；CI 宽窄见上文。
