@@ -107,7 +107,7 @@ func TestResultNilDataWritesNoBody(t *testing.T) {
 		return *res.With(nil, nil)
 	})
 	r.Handle(http.MethodGet, "/nil-data-meta", func(*Ctx, struct{}) (res *JSON[any]) {
-		return res.Status(http.StatusCreated).Header("X-Id", "42")
+		return res.Meta(http.StatusCreated).Header("X-Id", "42")
 	})
 
 	rec := httptest.NewRecorder()
@@ -142,11 +142,11 @@ func TestResultNilReceiversSelfHeal(t *testing.T) {
 		hasErr bool
 	}{
 		{"with", res.With(xmlUser{Name: "a"}, nil), xmlUser{Name: "a"}, 0, 0, false},
-		{"data", res.Data(xmlUser{Name: "b"}), xmlUser{Name: "b"}, 0, 0, false},
+		{"data", res.With(xmlUser{Name: "b"}), xmlUser{Name: "b"}, 0, 0, false},
 		{"error", res.Error(errors.New("boom")), xmlUser{}, 0, 0, true},
-		{"status", res.Status(http.StatusCreated), xmlUser{}, http.StatusCreated, 0, false},
+		{"status", res.Meta(http.StatusCreated), xmlUser{}, http.StatusCreated, 0, false},
 		{"header", res.Header("X-One", "1"), xmlUser{}, 0, 1, false},
-		{"headers", res.Headers([]Header{{"X-A", "1"}, {"X-B", "2"}}), xmlUser{}, 0, 2, false},
+		{"headers", res.Meta(0, Header{"X-A", "1"}, Header{"X-B", "2"}), xmlUser{}, 0, 2, false},
 	}
 
 	for _, tt := range tests {
@@ -156,18 +156,17 @@ func TestResultNilReceiversSelfHeal(t *testing.T) {
 		if tt.got.Media() != "" {
 			t.Errorf("%s：Result.Media() = %q，want 空", tt.name, tt.got.Media())
 		}
-		if tt.got.status != tt.status {
-			t.Errorf("%s：status = %d，want %d", tt.name, tt.got.status, tt.status)
+		if tt.got.Status != tt.status {
+			t.Errorf("%s：status = %d，want %d", tt.name, tt.got.Status, tt.status)
 		}
-		if len(tt.got.headers) != tt.hdrs {
-			t.Errorf("%s：len(headers) = %d，want %d", tt.name, len(tt.got.headers), tt.hdrs)
+		if len(tt.got.Headers) != tt.hdrs {
+			t.Errorf("%s：len(headers) = %d，want %d", tt.name, len(tt.got.Headers), tt.hdrs)
 		}
-		data, err := tt.got.Split()
-		if data != tt.data {
-			t.Errorf("%s：data = %#v，want %#v", tt.name, data, tt.data)
+		if tt.got.Data != tt.data {
+			t.Errorf("%s：Data = %#v，want %#v", tt.name, tt.got.Data, tt.data)
 		}
-		if (err != nil) != tt.hasErr {
-			t.Errorf("%s：err = %v，want hasErr = %v", tt.name, err, tt.hasErr)
+		if (tt.got.Err != nil) != tt.hasErr {
+			t.Errorf("%s：Err = %v，want hasErr = %v", tt.name, tt.got.Err, tt.hasErr)
 		}
 	}
 }
@@ -177,11 +176,11 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 		r := New()
 		r.Post("/users", func(c *Ctx, _ struct{}) (res *JSON[xmlUser]) {
 			c.Status(http.StatusAccepted).Header("X-Shared", "from-ctx").Header("X-Keep", "yes")
-			return res.Status(http.StatusCreated).
+			return res.Meta(http.StatusCreated).
 				Header("Location", "/users/1").
 				Header("X-Shared", "from-res").
 				Header("ETag", `"v1"`).
-				Data(xmlUser{Name: "mie"})
+				With(xmlUser{Name: "mie"})
 		})
 
 		rec := httptest.NewRecorder()
@@ -210,7 +209,7 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 	t.Run("非 nil 接收者链式后置 Status 与 Header", func(t *testing.T) {
 		r := New()
 		r.Post("/after", func(c *Ctx, _ struct{}) (res *JSON[xmlUser]) {
-			return res.Data(xmlUser{Name: "mie"}).Status(http.StatusCreated).Header("X-Order", "after")
+			return res.With(xmlUser{Name: "mie"}).Meta(http.StatusCreated).Header("X-Order", "after")
 		})
 
 		rec := httptest.NewRecorder()
@@ -230,7 +229,7 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 	t.Run("出错时丢弃 Status 与 Header，绝不污染错误响应", func(t *testing.T) {
 		r := New()
 		r.Get("/fail", func(c *Ctx, _ struct{}) (res *JSON[xmlUser]) {
-			return res.Status(http.StatusCreated).
+			return res.Meta(http.StatusCreated).
 				Header("Cache-Control", "public, max-age=60").
 				With(xmlUser{Name: "mie"}, Status404NotFound("missing"))
 		})
@@ -246,10 +245,10 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 		}
 	})
 
-	t.Run("res.Status(204) 跳过编码且不写 Content-Type", func(t *testing.T) {
+	t.Run("res.Meta(204) 跳过编码且不写 Content-Type", func(t *testing.T) {
 		r := New()
 		r.Delete("/users", func(c *Ctx, _ struct{}) (res *JSON[xmlUser]) {
-			return res.Status(http.StatusNoContent).Header("X-Deleted", "1")
+			return res.Meta(http.StatusNoContent).Header("X-Deleted", "1")
 		})
 
 		rec := httptest.NewRecorder()
@@ -277,10 +276,10 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 
 		var res *JSON[string]
 		res = res.Header("Old", "gone").
-			Headers(shared).
-			Headers(nil). // 空切片保持原头不变
+			Meta(0, shared...).
+			Meta(0). // 不传 headers 保持原头不变
 			Header("X-Extra", "ok").
-			Data("hi")
+			With("hi")
 
 		if backing[1].Key != "Sentinel" || backing[1].Value != "untouched" {
 			t.Fatalf("shared backing array mutated: %+v", backing[1])
@@ -306,7 +305,7 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 func TestSendFormattedWithoutEncoderFails(t *testing.T) {
 	r := New()
 	r.Get("/raw", func(c *Ctx, _ struct{}) (res *Format[struct{ A int }, testUnknownMedia]) {
-		return res.Data(struct{ A int }{1})
+		return res.With(struct{ A int }{1})
 	})
 
 	rec := httptest.NewRecorder()
@@ -358,7 +357,7 @@ func TestRegisteredMediaWithoutEncoderFails(t *testing.T) {
 		r := New(Config{Codecs: Codecs{TOML: Codec{Encode: func(any) ([]byte, error) {
 			return []byte("k = 1\n"), nil
 		}}}})
-		r.Get("/toml", func(c *Ctx, _ struct{}) (res *TOML[string]) { return res.Data("x") })
+		r.Get("/toml", func(c *Ctx, _ struct{}) (res *TOML[string]) { return res.With("x") })
 
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/toml", nil))
@@ -371,7 +370,7 @@ func TestRegisteredMediaWithoutEncoderFails(t *testing.T) {
 		r := New()
 		r.Get("/toml", func(c *Ctx, _ struct{}) error {
 			var res *TOML[string]
-			return c.Send(res.Data("x"))
+			return c.Send(res.With("x"))
 		})
 
 		rec := httptest.NewRecorder()
@@ -394,7 +393,7 @@ func TestSendFormattedBytesWithoutEncoderWriteRaw(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := New()
 			r.Get("/raw", func(c *Ctx, _ struct{}) (res *Format[any, testCSVMedia]) {
-				return res.Data(value)
+				return res.With(value)
 			})
 
 			rec := httptest.NewRecorder()
@@ -418,13 +417,13 @@ func TestTextFormatsWriteRaw(t *testing.T) {
 
 	r := New()
 	r.Get("/html", func(c *Ctx, _ struct{}) (res *HTML[template.HTML]) {
-		return res.Data("<h1>mie</h1>")
+		return res.With("<h1>mie</h1>")
 	})
 	r.Get("/text", func(c *Ctx, _ struct{}) (res *Text[myBytes]) {
-		return res.Data(myBytes("plain"))
+		return res.With(myBytes("plain"))
 	})
 	r.Get("/md", func(c *Ctx, _ struct{}) (res *Markdown[string]) {
-		return res.Data("# title")
+		return res.With("# title")
 	})
 
 	tests := []struct {
@@ -455,7 +454,7 @@ func TestTextFormatsWriteRaw(t *testing.T) {
 func TestJSONForcesJSON(t *testing.T) {
 	r := New()
 	r.Get("/user", func(c *Ctx, _ struct{}) (res *JSON[map[string]string]) {
-		return res.Data(map[string]string{"name": "bob"})
+		return res.With(map[string]string{"name": "bob"})
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
@@ -482,7 +481,7 @@ func TestResultMediaOverridesHandlerContentType(t *testing.T) {
 	r := New()
 	r.Get("/user", func(c *Ctx, _ struct{}) (res *JSON[map[string]string]) {
 		c.Type(MIMEXML)
-		return res.Data(map[string]string{"name": "bob"})
+		return res.With(map[string]string{"name": "bob"})
 	})
 
 	rec := httptest.NewRecorder()
@@ -504,7 +503,7 @@ func TestJSONUsesConfiguredEncoder(t *testing.T) {
 		return []byte(`custom`), nil
 	}}}})
 	r.Get("/user", func(c *Ctx, _ struct{}) (res *JSON[struct{}]) {
-		return res.Data(struct{}{})
+		return res.With(struct{}{})
 	})
 
 	rec := httptest.NewRecorder()
@@ -521,7 +520,7 @@ func TestJSONUsesConfiguredEncoder(t *testing.T) {
 func TestXMLForcesXML(t *testing.T) {
 	r := New()
 	r.Get("/user", func(c *Ctx, _ struct{}) (res *XML[xmlUser]) {
-		return res.Data(xmlUser{Name: "bob"})
+		return res.With(xmlUser{Name: "bob"})
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/user", nil)
@@ -542,7 +541,7 @@ func TestXMLUsesConfiguredEncoder(t *testing.T) {
 		return []byte("<custom/>"), nil
 	}}}})
 	r.Get("/user", func(c *Ctx, _ struct{}) (res *XML[xmlUser]) {
-		return res.Data(xmlUser{Name: "bob"})
+		return res.With(xmlUser{Name: "bob"})
 	})
 
 	rec := httptest.NewRecorder()
@@ -558,17 +557,24 @@ func TestXMLUsesConfiguredEncoder(t *testing.T) {
 
 func TestResultErr(t *testing.T) {
 	want := errors.New("boom")
-	if got := new(Result[int]).Error(want).Err(); !errors.Is(got, want) {
-		t.Fatalf("Err() = %v, want %v", got, want)
+	if got := new(Result[int]).Error(want).Err; !errors.Is(got, want) {
+		t.Fatalf("Err = %v, want %v", got, want)
 	}
 
-	if got := new(Result[int]).Err(); got != nil {
-		t.Fatalf("零值 Err() = %v, want nil", got)
+	if got := new(Result[int]).Err; got != nil {
+		t.Fatalf("零值 Err = %v, want nil", got)
 	}
 
-	var r *Result[int]
-	if got := r.Err(); got != nil {
-		t.Fatalf("nil 接收者 Err() = %v, want nil", got)
+	// 单参 With(v) 不覆盖已有 Err；双参 With(fn()) 接住 (T, error) 多返回值。
+	r := new(Result[int]).Error(want).With(42)
+	if r.Data != 42 || !errors.Is(r.Err, want) {
+		t.Fatalf("单参 With 应保留 Err：got Data=%d Err=%v", r.Data, r.Err)
+	}
+	multi := func() (int, error) { return 7, want }
+	var res *Result[int]
+	res = res.With(multi())
+	if res.Data != 7 || !errors.Is(res.Err, want) {
+		t.Fatalf("双参 With(fn()) got Data=%d Err=%v", res.Data, res.Err)
 	}
 }
 
@@ -589,9 +595,9 @@ func (s *headerSpyWriter) WriteHeader(code int) {
 func TestFormatApplyMetaWritesHeadersBefore1xxStatus(t *testing.T) {
 	r := New()
 	r.Get("/hints", func(c *Ctx, _ struct{}) (res *HTML[string]) {
-		return res.Status(http.StatusEarlyHints).
+		return res.Meta(http.StatusEarlyHints).
 			Header("Link", "</app.css>; rel=preload").
-			Data("<h1>hi</h1>")
+			With("<h1>hi</h1>")
 	})
 
 	sw := &headerSpyWriter{hdr: http.Header{}}
@@ -609,4 +615,57 @@ func TestFormatInterfaceMediaPanicsClearly(t *testing.T) {
 			return nil
 		})
 	})
+}
+
+type literalTypedErr struct{}
+
+func (*literalTypedErr) Error() string { return "typed" }
+
+// 字面量直接写入 typed-nil 错误时，sendFormat 必须用 nilErr 清洗，不能误判为真错误。
+func TestFormatLiteralTypedNilErr(t *testing.T) {
+	var typedNil *literalTypedErr
+	r := New()
+	r.Get("/ok", func(c *Ctx, _ struct{}) *JSON[xmlUser] {
+		return &JSON[xmlUser]{
+			Data:   xmlUser{Name: "mie"},
+			Err:    typedNil,
+			Status: http.StatusCreated,
+		}
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ok", nil))
+	if rec.Code != http.StatusCreated || rec.Body.String() != `{"Name":"mie"}` {
+		t.Fatalf("code=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+// 字面量传入共享切片子视图后链式 Header 追加，不能写穿外部底层数组。
+func TestFormatLiteralHeadersClip(t *testing.T) {
+	backing := []Header{{"X-A", "1"}, {"Sentinel", "keep"}}
+	res := &JSON[string]{Data: "ok", Headers: backing[:1]}
+	res.Header("X-B", "2")
+	if backing[1].Key != "Sentinel" || backing[1].Value != "keep" {
+		t.Fatalf("external slice mutated: %+v", backing[1])
+	}
+}
+
+// c.Send 支持可选 media 参数固定输出格式。
+func TestCtxSendExplicitMedia(t *testing.T) {
+	r := New()
+	r.Get("/explicit", func(c *Ctx, _ struct{}) error {
+		return c.Send(xmlUser{Name: "mie"}, MIMEXML)
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/explicit", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get(HeaderContentType); got != MIMEXML {
+		t.Fatalf("Content-Type = %q, want %q", got, MIMEXML)
+	}
+	if got := rec.Body.String(); got != `<xmlUser><Name>mie</Name></xmlUser>` {
+		t.Fatalf("body = %q", got)
+	}
 }

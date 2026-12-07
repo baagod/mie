@@ -2,13 +2,16 @@ package mie
 
 import "slices"
 
-type splitter interface {
-	Split() (any, error)
+type carrier interface {
 	Media() string
-	applyMeta(c *Ctx)
+	sendValue(*Ctx) error
 }
 
-// Header 表示一条响应头键值对，供 Format.Headers 批量传入。
+type ptrCarrier interface {
+	sendPtr(*Ctx) error
+}
+
+// Header 表示一条响应头键值对，供 Format.Headers 与 Format.Meta 批量传入。
 type Header struct {
 	Key, Value string
 }
@@ -48,12 +51,13 @@ func (fmtText) Media() string     { return MIMEText }
 func (fmtMarkdown) Media() string { return MIMEMarkdown }
 
 // Format 同时携带响应数据、错误、成功态状态码与响应头；M 在类型层固定媒体格式。
+// 字段全部公开以支持字面量构造（在 Go 1.28+ 中可直接省略类型名）；
 // 零值即「零值数据 + 无错误 + 未设状态码/头」。
 type Format[T any, M Media] struct {
-	data    T
-	err     error
-	status  int
-	headers []Header
+	Data    T
+	Err     error
+	Status  int
+	Headers []Header
 }
 
 // Result 按 Content-Type / Accept 协商响应格式。
@@ -76,79 +80,53 @@ type (
 	Markdown[T ~string | ~[]byte] = Format[T, fmtMarkdown]
 )
 
-// With 同时设置数据与错误，用于接住 (T, error) 多返回值。
-func (r *Format[T, M]) With(data T, err error) *Format[T, M] {
-	if err = nilErr(err); r == nil {
-		return &Format[T, M]{data: data, err: err}
-	}
-	r.data, r.err = data, err
-	return r
-}
-
-// Data 设置数据，已有错误、状态码与响应头保持不变。
-func (r *Format[T, M]) Data(data T) *Format[T, M] {
+// With 设置数据与可选错误：单参 With(v) 保持已有 Err 不变；
+// 双参 With(fn()) 可直接接住 (T, error) 多返回值。
+func (r *Format[T, M]) With(data T, err ...error) *Format[T, M] {
 	if r == nil {
-		return &Format[T, M]{data: data}
+		r = &Format[T, M]{}
 	}
-	r.data = data
+	r.Data = data
+	if len(err) > 0 {
+		r.Err = nilErr(err[0])
+	}
 	return r
 }
 
-// Error 只设置错误，已有数据保持不变；存在错误时状态码与响应头在 Send 时会被丢弃。
+// Error 只设置错误，已有数据保持不变；存在错误时状态码与响应头在发送时会被丢弃。
 func (r *Format[T, M]) Error(err error) *Format[T, M] {
 	if err = nilErr(err); r == nil {
-		return &Format[T, M]{err: err}
+		return &Format[T, M]{Err: err}
 	}
-	r.err = err
+	r.Err = err
 	return r
 }
 
-// Err 返回携带的错误。
-func (r *Format[T, M]) Err() error {
+// Meta 设置成功态状态码与可选批量响应头：
+// status == 0 时保持已有 Status 不变；传入 headers 时整体替换并 slices.Clip 防写穿外部切片。
+func (r *Format[T, M]) Meta(status int, headers ...Header) *Format[T, M] {
 	if r == nil {
-		return nil
+		r = &Format[T, M]{}
 	}
-	return r.err
-}
-
-// Status 设置成功态响应状态码（仅 err == nil 时写入 c.W，覆盖 c.Status 预设）。
-func (r *Format[T, M]) Status(code int) *Format[T, M] {
-	if r == nil {
-		return &Format[T, M]{status: code}
+	if status != 0 {
+		r.Status = status
 	}
-	r.status = code
+	if len(headers) > 0 {
+		r.Headers = slices.Clip(headers)
+	}
 	return r
 }
 
-// Header 追加一条成功态响应头（语义同 c.Header，写入时以 Set 覆盖同名头；仅 err == nil 时写入 c.W）。
+// Header 追加一条成功态响应头（语义同 c.Header，写入时以 Set 覆盖同名头；
+// 先 Clip 防止字面量传入的外部切片被写穿；仅 Err == nil 时写入 c.W）。
 func (r *Format[T, M]) Header(name, value string) *Format[T, M] {
 	if r == nil {
 		headers := [2]Header{{name, value}}
-		return &Format[T, M]{headers: headers[:1]}
+		return &Format[T, M]{Headers: headers[:1]}
 	}
-
-	if len(r.headers) == 0 {
-		r.headers = make([]Header, 0, 2)
-	}
-
-	r.headers = append(r.headers, Header{name, value})
+	r.Headers = append(slices.Clip(r.Headers), Header{name, value})
 	return r
 }
-
-// Headers 整体替换成功态响应头；传入空切片时保持原头不变（仅 err == nil 时写入 c.W）。
-func (r *Format[T, M]) Headers(h []Header) *Format[T, M] {
-	if len(h) == 0 {
-		return r
-	}
-	if r == nil {
-		return &Format[T, M]{headers: slices.Clip(h)}
-	}
-	r.headers = slices.Clip(h)
-	return r
-}
-
-// Split 返回数据与错误；值接收者让 Format 值与指针同时满足 splitter。
-func (r Format[T, M]) Split() (any, error) { return r.data, r.err }
 
 // Media 返回类型绑定的媒体；空串（Result）表示交给 Content-Type/Accept 协商。
 func (Format[T, M]) Media() string {
@@ -159,17 +137,5 @@ func (Format[T, M]) Media() string {
 	return m.Media()
 }
 
-// applyMeta 将响应头与状态码刷入 c.W；先写头再写状态码，避免 1xx 立即 WriteHeader 漏头。
-func (r Format[T, M]) applyMeta(c *Ctx) {
-	if len(r.headers) > 0 {
-		wh := c.W.Header()
-		for _, h := range r.headers {
-			wh.Set(h.Key, h.Value)
-		}
-	}
-	if r.status != 0 {
-		c.W.SetStatus(r.status)
-	}
-}
-
-func (r *Format[T, M]) isNil() bool { return r == nil }
+func (r *Format[T, M]) sendPtr(c *Ctx) error  { return c.sendFormat(r) }
+func (r Format[T, M]) sendValue(c *Ctx) error { return c.sendFormat(&r) }

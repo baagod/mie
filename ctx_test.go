@@ -592,61 +592,40 @@ func TestTextConstantsAreHeaderValues(t *testing.T) {
 	}
 }
 
-func TestMediaHeaderMapsBuiltinMedia(t *testing.T) {
-	builtin := []string{
-		MIMEJSON, MIMEXML, MIMETOML, MIMEYAML, MIMEMsgpack, MIMEProtobuf,
-		MIMECBOR, MIMEBSON, MIMEText, MIMEHTML, MIMEMarkdown,
-	}
-	for _, media := range builtin {
-		got := mediaHeader(media)
-		if len(got) != 1 || got[0] != media {
-			t.Fatalf("mediaHeader(%q) = %q", media, got)
-		}
-
-		if again := mediaHeader(media); &got[0] != &again[0] {
-			t.Fatalf("mediaHeader(%q) 每次都应返回同一份共享切片", media)
-		}
-	}
-
-	if got := mediaHeader("image/png"); len(got) != 1 || got[0] != "image/png" {
-		t.Fatalf("自定义媒体 = %q, want [image/png]", got)
-	}
-}
-
-// 锁定：Type 写进响应头的是包级共享切片本身，而不是每次新分配的副本；
-// 否则每响应多付一次 16B 分配，这项改动就白做了。
-func TestTypeReusesSharedMediaSlice(t *testing.T) {
-	var header http.Header
+// 锁定：Type 每次写入独立的响应头切片，防止第三方中间件就地改 h[k][0] 污染后续请求。
+func TestTypeIsolatesHeaderSlice(t *testing.T) {
 	r := New()
-	r.Get("/shared", func(c *Ctx, _ struct{}) error {
+	r.Get("/iso", func(c *Ctx, _ struct{}) error {
 		c.Type(MIMEJSON)
-		header = c.W.Header()
 		return nil
 	})
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/shared", nil))
+	rec1 := httptest.NewRecorder()
+	r.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/iso", nil))
+	rec1.Header()[HeaderContentType][0] = "mutated/type"
 
-	if &header[HeaderContentType][0] != &mediaJSON[0] {
-		t.Fatal("Type 应写入共享切片，实际新分配了一份")
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/iso", nil))
+	if got := rec2.Header().Get(HeaderContentType); got != MIMEJSON {
+		t.Fatalf("second request Content-Type = %q, want %q", got, MIMEJSON)
 	}
 }
 
-// 锁定：Send 协商时写入的 Vary 也是共享切片，而不是每次 append 一份；
-// 否则每个需要协商的响应多付一次 16B 分配。
-func TestSendReusesSharedVary(t *testing.T) {
+// 锁定：Send 协商时写入的 Vary 每次都是独立切片，就地修改不污染后续请求。
+func TestSendIsolatesVarySlice(t *testing.T) {
 	r := New()
 	r.Get("/vary", func(c *Ctx, _ struct{}) string {
 		return "ok"
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/vary", nil))
+	rec1 := httptest.NewRecorder()
+	r.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/vary", nil))
+	rec1.Header()[HeaderVary][0] = "Origin"
 
-	vary := rec.Header()[HeaderVary]
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/vary", nil))
+	vary := rec2.Header()[HeaderVary]
 	if len(vary) != 1 || vary[0] != HeaderAccept {
-		t.Fatalf("Vary = %q, want [Accept]", vary)
-	}
-	if &vary[0] != &varyAccept[0] {
-		t.Fatal("Send 应写入共享切片，实际新分配了一份")
+		t.Fatalf("second request Vary = %q, want [Accept]", vary)
 	}
 }

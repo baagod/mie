@@ -176,7 +176,7 @@ func TestDeclaredMediaSkipsBodyForNoBodyStatus(t *testing.T) {
 			r := New()
 			r.Get("/x", func(c *Ctx, _ struct{}) (res *JSON[map[string]string]) {
 				c.Status(status)
-				return res.Data(map[string]string{"name": "bob"})
+				return res.With(map[string]string{"name": "bob"})
 			})
 
 			rec := httptest.NewRecorder()
@@ -211,7 +211,7 @@ func TestRegisterRejectsUnbindableInput(t *testing.T) {
 func TestResultCarriesDataAndError(t *testing.T) {
 	r := New()
 	r.Get("/data", func(c *Ctx, _ struct{}) (res Result[string]) {
-		return *res.Data("ok")
+		return *res.With("ok")
 	})
 	r.Get("/err", func(c *Ctx, _ struct{}) (res Result[string]) {
 		return *res.Error(NewError(http.StatusTeapot, "nope"))
@@ -440,7 +440,7 @@ func TestConcreteErrorTypeIsData(t *testing.T) {
 	}
 }
 
-// 锁定：ctxHandler 的裸 string 出口零堆分配。用动态字符串，常量即使装箱也不会分配，测不出回归。
+// 锁定：ctxHandler 的裸 string 出口零装箱分配（仅 Vary + Content-Type 两条独立响应头切片共 2 次分配）。
 func TestCtxHandlerRawStringZeroAllocs(t *testing.T) {
 	app := New(Config{Logger: slog.New(slog.DiscardHandler)})
 	req := httptest.NewRequest(http.MethodGet, "/raw", nil)
@@ -456,7 +456,7 @@ func TestCtxHandlerRawStringZeroAllocs(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.release()
-	}); allocs != 0 {
-		t.Fatalf("ctxHandler[string] allocs = %v, want 0", allocs)
+	}); allocs != 2 {
+		t.Fatalf("ctxHandler[string] allocs = %v, want 2", allocs)
 	}
 }

@@ -307,7 +307,7 @@ func (c *Ctx) HeaderGet(name string, or ...string) string {
 // Type 设置 Content-Type 响应头。内置媒体写入的是共享切片，
 // 拿到 Header() 后要整体替换，不要就地改它的元素。
 func (c *Ctx) Type(value string) *Ctx {
-	c.W.Header()[HeaderContentType] = mediaHeader(value)
+	c.W.Header()[HeaderContentType] = []string{value}
 	return c
 }
 

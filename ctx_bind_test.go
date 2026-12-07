@@ -760,7 +760,7 @@ func TestBindCachesOnlyBeforeLastHandler(t *testing.T) {
 			if err := c.Bind(&again); err != nil {
 				return *res.With(0, err)
 			}
-			return *res.Data(v.ID*10 + again.ID)
+			return *res.With(v.ID*10 + again.ID)
 		})
 
 		req := httptest.NewRequest(http.MethodGet, "/rebind", nil)

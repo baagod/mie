@@ -835,10 +835,10 @@ func TestSendPipelineEdges(t *testing.T) {
 				return item{Name: "alice"}
 			case "json":
 				var res *JSON[item]
-				return res.Data(item{Name: "bob"})
+				return res.With(item{Name: "bob"})
 			case "result":
 				var res *Result[item]
-				return res.Status(http.StatusCreated).Data(item{Name: "carol"})
+				return res.Meta(http.StatusCreated).With(item{Name: "carol"})
 			default:
 				return nil
 			}
@@ -873,7 +873,7 @@ func (d *discardRW) Write(p []byte) (int, error)       { return len(p), nil }
 func (d *discardRW) WriteString(s string) (int, error) { return len(s), nil }
 func (d *discardRW) WriteHeader(int)                   {}
 
-// 锁定：send[T] 对裸 string 与 []byte 的默认协商写出保持零堆分配，防止误引入装箱或逃逸。
+// 锁定：send[T] 对裸 string 与 []byte 的默认协商写出零装箱分配（仅 Vary + Content-Type 两条独立响应头切片共 2 次分配）。
 func TestSendRawZeroAllocs(t *testing.T) {
 	app := New(Config{Logger: slog.New(slog.DiscardHandler)})
 	req := httptest.NewRequest(http.MethodGet, "/raw", nil)
@@ -888,8 +888,8 @@ func TestSendRawZeroAllocs(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.release()
-	}); allocs != 0 {
-		t.Fatalf("send[string] allocs = %v, want 0", allocs)
+	}); allocs != 2 {
+		t.Fatalf("send[string] allocs = %v, want 2", allocs)
 	}
 
 	if allocs := testing.AllocsPerRun(100, func() {
@@ -899,7 +899,7 @@ func TestSendRawZeroAllocs(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.release()
-	}); allocs != 0 {
-		t.Fatalf("send[[]byte] allocs = %v, want 0", allocs)
+	}); allocs != 2 {
+		t.Fatalf("send[[]byte] allocs = %v, want 2", allocs)
 	}
 }

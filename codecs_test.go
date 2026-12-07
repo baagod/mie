@@ -78,7 +78,7 @@ func TestSendFormattedUsesConfiguredEncoder(t *testing.T) {
 		return []byte("msgpack"), nil
 	}}}})
 	r.Get("/user", func(c *Ctx, _ struct{}) (res *Msgpack[map[string]string]) {
-		return res.Data(map[string]string{"name": "bob"})
+		return res.With(map[string]string{"name": "bob"})
 	})
 
 	rec := httptest.NewRecorder()

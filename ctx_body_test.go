@@ -256,7 +256,7 @@ func TestBodyIsCached(t *testing.T) {
 		if err != nil {
 			return *res.With("", err)
 		}
-		return *res.Data(string(first) + "|" + string(second))
+		return *res.With(string(first) + "|" + string(second))
 	})
 
 	rec := httptest.NewRecorder()
