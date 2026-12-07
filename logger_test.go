@@ -348,3 +348,75 @@ func TestDiscardHandlerSkipsTiming(t *testing.T) {
 		t.Fatalf("panic status = %d, want 500", rec.Code)
 	}
 }
+
+type countStringer struct{ calls int }
+
+func (s *countStringer) String() string {
+	s.calls++
+	return "evaluated"
+}
+
+func TestCtxLogSourceAndDebug(t *testing.T) {
+	var buf syncBuffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{
+		Level:     slog.LevelDebug,
+		AddSource: true,
+	}))
+	app := New(Config{Logger: logger})
+	app.Get("/log", func(c *Ctx, _ struct{}) error {
+		c.Log(slog.LevelDebug, "raw", "k", "v")
+		c.LogDebug("dbg", "k", 1)
+		c.LogInfo("inf", "k", 2)
+		c.LogWarn("wrn", "k", 3)
+		c.LogError("err", "k", 4)
+		c.LogDebugf("dbgf %d", 1)
+		c.LogInfof("inff %d", 2)
+		c.LogWarnf("wrnf %d", 3)
+		c.LogErrorf("errf %d", 4)
+		return nil
+	})
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/log", nil))
+
+	out := buf.String()
+	for _, want := range []string{
+		"level=DEBUG", "msg=raw", "msg=dbg", `msg="dbgf 1"`,
+		"msg=inf", `msg="inff 2"`, "msg=wrn", `msg="wrnf 3"`, "msg=err", `msg="errf 4"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log output missing %q:\n%s", want, out)
+		}
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		if strings.Contains(line, "msg=access") {
+			continue
+		}
+		if !strings.Contains(line, "logger_test.go:") {
+			t.Errorf("source should point to logger_test.go, got: %s", line)
+		}
+	}
+}
+
+func TestCtxLogfSkipsSprintfWhenDisabled(t *testing.T) {
+	var buf syncBuffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{
+		Level: slog.LevelError,
+	}))
+	app := New(Config{Logger: logger})
+
+	var s countStringer
+	app.Get("/skip", func(c *Ctx, _ struct{}) error {
+		c.LogDebugf("debug %s", &s)
+		c.LogInfof("info %s", &s)
+		c.LogWarnf("warn %s", &s)
+		return nil
+	})
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skip", nil))
+
+	if s.calls != 0 {
+		t.Fatalf("disabled Log*f evaluated fmt.Sprintf %d times, want 0", s.calls)
+	}
+}
