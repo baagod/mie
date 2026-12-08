@@ -7,6 +7,11 @@ import (
 	"github.com/baagod/mie/internal/xtype"
 )
 
+const (
+	preallocBody = 4 << 10 // Content-Length 预分配的上限，超过就渐进读取：长度由客户端决定，不能据此预占大块内存。
+	maxPooledIN  = 4 << 10
+)
+
 // Handler 是框架内部执行的处理器形状：链元素与中间件。
 type Handler func(c *Ctx) error
 
@@ -16,7 +21,8 @@ type HandlerFunc[IN, OUT any] func(c *Ctx, in IN) OUT
 // ctxHandler 把 HandlerFunc 适配成链元素 Handler：绑定输入、调用处理器、按 OUT 静态分流输出。
 func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 	var pool *sync.Pool
-	if t := reflect.TypeFor[IN](); t.Kind() == reflect.Struct && t.Size() > 0 && t.Size() <= preallocBody {
+	t := reflect.TypeFor[IN]()
+	if size := t.Size(); t.Kind() == reflect.Struct && size > 0 && size <= maxPooledIN {
 		pool = &sync.Pool{New: func() any { return new(IN) }}
 	}
 

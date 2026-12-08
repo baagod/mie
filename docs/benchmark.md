@@ -59,5 +59,5 @@ benchstat -col='/lib@(mie-nolog stdlib chi gin fuego huma)' -row=.name fixtures/
 ```
 
 - **对照组**：stdlib（`net/http.ServeMux` + `encoding/json/v2`，无 recovery、无内容协商，作为下限）、chi v5.5.0（`middleware.Recoverer` + `encoding/json/v2`，同引擎同 recovery 轻量对照）、huma v2.41.0（humago 适配 `http.ServeMux`）、gin v1.12.0（无 cookie 绑定）、fuego v0.21.0（用 `http.ServeMux` 注册路由）；harness 在 `../go/benchcmp`，用 `replace github.com/baagod/mie => ../../mie` 测当前代码，`TestSmoke` 对每个库与场景断言 200 与响应体。
-- **原始数据**：`../go/benchcmp/fixtures/bench-6libs-0cc0afb.txt`；旧轮细节见 `../go/benchcmp/fixtures/README.md`，bench40 及更早的 POST 数字含 64B / 2 次脚手架，跨轮比较要先扣掉。
+- **原始数据**：6 库原始输出未入库，上方复现命令会在 `../go/benchcmp/fixtures/` 下生成 `bench-6libs-0cc0afb.txt`；历史轮见 `../go/benchcmp/fixtures/README.md`（其中 `bench-linux-xeon.txt` 是上一轮 5 库数据，不含 chi，不能直接对照本表），bench40 及更早的 POST 数字含 64B / 2 次脚手架，跨轮比较要先扣掉。
 - **未覆盖**：`-cpu=8/32`、网络与 TLS、生产编码器差异；CI 宽窄见上文。

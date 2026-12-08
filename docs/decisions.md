@@ -6,8 +6,8 @@
 
 - **`OUT` 必须是类型参数**：Go 函数类型不协变，签名若写成 `func(*Ctx, IN) any`，`func(*Ctx, IN) string` 无法传入，类型推断随之失效。
 - **通过只读 `*route` 传递预规划 `*bind.Plan`**：注册期一次性校验并固化 `chain`、`in` 与 `*bind.Plan`，运行期不再每请求查 `xsync.Map`；纯 body 值结构体路由直接跳过 `FormCache` 与 `bind.Decode`，手调不同类型 `c.Bind(&other)` 时回落查表。
-- **`Ctx.Body()` 复用的缓冲上限为 4 KiB（`preallocBody`）**：对不超过 4 KiB 且未超 `MaxBodyBytes` 的定长请求复用池化 `Ctx` 内部缓冲；大包、chunked、读取出错或解压中间件撑大超过 `preallocBody+1` 时绝不回写池中，防大内存常驻。代价是切片仅在本次请求生命周期内有效（跨请求留存传 `c.Body(true)` 或 `bytes.Clone`）；已验证 Go 1.27 `encoding/json/v2` 对 `string`/`[]byte`/`json.RawMessage`/`jsontext.Value` 均拷贝，不共享输入切片。
-- **值结构体 `IN` 池化上限 4 KiB**：`ctxHandler` 仅对 `Struct && 0 < Size <= 4 KiB` 建 `sync.Pool` 复用 `*IN`，消除 `c.Bind(&in)` 装箱导致的堆逃逸；`in, *p = *p, in` 一行完成值拷贝并清零 `*p` 后归还，`Bind` 阶段 panic 时不 `Put` 直接丢弃脏对象。
+- **`Ctx.Body()` 复用的缓冲上限为 4 KiB（`preallocBody`）**：对不超过 4 KiB 且未超 `MaxBodyBytes` 的定长请求复用池化 `Ctx` 内部缓冲；大包、chunked、读取出错或解压中间件撑大超过 `preallocBody+1` 时绝不回写池中，防大内存常驻。代价是切片仅在本次请求生命周期内有效（跨请求留存传 `c.Body(true)` 或 `bytes.Clone`）；已验证 Go 1.27 `encoding/json/v2` 对 `string`/`[]byte`/`jsontext.Value` 均拷贝，不共享输入切片。
+- **值结构体 `IN` 池化上限 4 KiB（`maxPooledIN`）**：`ctxHandler` 仅对 `Struct && 0 < Size <= maxPooledIN` 建 `sync.Pool` 复用 `*IN`，消除 `c.Bind(&in)` 装箱导致的堆逃逸；`in, *p = *p, in` 一行完成值拷贝并清零 `*p` 后归还，`Bind` 阶段 panic 时不 `Put` 直接丢弃脏对象。
 - **零分配扫描 `Cookie` 头替代 `r.Cookies()`**：`r.Cookies()` 会全量解析并分配 `[]*http.Cookie`；直接扫描 `r.Header["Cookie"]` 并对齐 `net/http` 的 RFC 6265 字节校验与 `maxCookies = 3000` 上限，消除 2 次分配。按 `s.fields` 外层循环重扫在常规 1–2 个 cookie 字段下比建 `map` 更快且零分配。
 
 ## 2. 响应载体与 `Format[T, M]`

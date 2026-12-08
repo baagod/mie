@@ -19,9 +19,6 @@ import (
 	"github.com/baagod/mie/internal/bind"
 )
 
-// preallocBody 是 Content-Length 预分配的上限，超过就渐进读取：长度由客户端决定，不能据此预占大块内存。
-const preallocBody = 4 << 10
-
 // boundSlot 是 Bind 缓存槽：key 是 IN 的类型身份，同一 IN 每请求只解码一次。
 type boundSlot struct {
 	key reflect.Type
@@ -29,7 +26,8 @@ type boundSlot struct {
 }
 
 // reqBody 缓存 Body 读取结果（字节与错误同存，保证重复调用一致）：
-// 未读时 b 与 err 均为 nil；buf 跨请求复用（上限 preallocBody+1），pooled 标明 b 是否直指 buf。
+// 未读时 b 与 err 均为 nil；buf 跨请求复用（上限 preallocBody+1）；pooled 仅表示本次读取成功并已写回 buf，
+// 读错时 b 仍可能指向 buf，不可留存。
 type reqBody struct {
 	b, buf []byte
 	err    error
@@ -199,7 +197,8 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 }
 
 // Body 返回请求体：首次调用读取并缓存，后续调用返回同一份结果（包括读取错误）。
-// 默认可能复用 Ctx 内部缓冲，仅在本次请求生命周期内有效；传 clone=true 时返回独立副本，可跨请求留存。
+// 默认可能复用 Ctx 内部缓冲，仅在本次请求生命周期内有效；读取成功时传 clone=true 返回可跨请求留存的数据（池化缓冲会被复制，本就独立分配的 body 不重复拷贝）。
+// 读取失败（err != nil）时返回的部分字节不保证独立，请勿留存。
 func (c *Ctx) Body(clone ...bool) (b []byte, err error) {
 	b, err = c.readBody()
 	if c.body.pooled && len(clone) > 0 && clone[0] {

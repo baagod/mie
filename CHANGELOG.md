@@ -2,6 +2,14 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [Unreleased]
+
+**破坏性变更：`Ctx.Body()` 默认返回的切片只在本次请求生命周期内有效。** 为复用不超过 4 KiB 定长请求体的读取缓冲，`Body()` 现在可能返回 `Ctx` 内部池化缓冲；跨请求留存、交给异步 goroutine 或长期缓存请改传新增的 `c.Body(true)`（池化缓冲会被复制，本就独立分配的 body 不重复拷贝）。读取失败（`err != nil`）时返回的部分字节不保证独立，不要留存。
+
+### Fixed
+
+- **`Ctx.Bind(nil)` 返回 400。** 以前纯 Body 路由命中预缓存空绑定计划时会跳过 nil 检查：中间件路径 panic、handler 路径静默返回 nil。
+
 ## [0.14.0] - 2026-12-08
 
 **破坏性变更：`Format` 改为公开字段的数据载体。** `Format[T, M]` 的 `Data`、`Err`、`Status`、`Headers` 字段全部公开，可直接读写，也支持 `&mie.JSON[User]{Data: u}` 这类字面量构造；`Data()`、`Err()`、`Status()`、`Headers()` 与 `Split()` 方法删除，`With` 改为 `With(data, err ...error)`，并新增 `Meta(status, headers...)`。迁移：`res.Data(v)` 改用 `res.With(v)` 或 `res.Data = v`；`res.Status(code)` 改用 `res.Meta(code)`；`res.Headers(hs)` 改用 `res.Meta(0, hs...)`；`res.Err()` 与 `res.Split()` 分别改为读 `res.Err`、`res.Data`，对 nil 指针先判空。
