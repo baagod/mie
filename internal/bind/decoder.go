@@ -12,6 +12,18 @@ import (
 
 var ErrNil = errors.New("bind: destination must be a non-nil pointer to IN")
 
+// Deref 解引用 *IN 返回可寻址的 T；若 IN 是 *T 且为 nil，先分配内层对象再解引用。
+func Deref[IN any](in *IN) reflect.Value {
+	v := reflect.ValueOf(in).Elem() // IN
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			v.Set(reflect.New(v.Type().Elem()))
+		}
+		v = v.Elem()
+	}
+	return v
+}
+
 // Decode 把请求里的位置来源写进 in；in 必须是 *IN。
 // cache 为 nil 时用一次性缓存，p 为 nil 时按 IN 查表；传入已缓存方案时跳过查表。
 func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err error) {
@@ -29,14 +41,7 @@ func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err err
 		return
 	}
 
-	v := reflect.ValueOf(in).Elem()  // IN
-	if v.Kind() == reflect.Pointer { // 请求期分配 T，handler 永远拿到非 nil 指针。
-		if v.IsNil() {
-			v.Set(reflect.New(v.Type().Elem()))
-		}
-		v = v.Elem()
-	}
-
+	v := Deref(in) // 指针 IN 在此按需分配内层 T
 	if len(p.sources) == 0 {
 		return
 	}

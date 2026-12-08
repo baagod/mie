@@ -121,8 +121,7 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 		return err
 	}
 
-	// 指针 IN 在 GET、空 body 跳过 BindBody 后，仍需进 Decode 分配非 nil 内层对象。
-	if p := c.route.plan(typeIn); p == nil || p.HasSources() || typeIn.Kind() == reflect.Pointer {
+	if p := c.route.plan(typeIn); p == nil || p.HasSources() {
 		if err = bind.Decode(c.R, in, c.form.Type(c.ContentType(true)), p); err != nil {
 			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 				return Status413RequestEntityTooLarge()
@@ -136,6 +135,8 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 			}
 			return Status400BadRequest(err.Error())
 		}
+	} else if typeIn.Kind() == reflect.Pointer {
+		bind.Deref(in)
 	}
 
 	if c.index < c.route.len()-1 {
@@ -179,11 +180,8 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 	// IN 为指针时 in 是 **T，而解码器只该收到可写的 *T：先分配内层指针再脱一层；
 	// 值类型 IN 的 in 已是 *T，原样传入。
 	var target any = in
-	if rv := reflect.ValueOf(in).Elem(); rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			rv.Set(reflect.New(rv.Type().Elem()))
-		}
-		target = rv.Interface()
+	if reflect.TypeFor[IN]().Kind() == reflect.Pointer {
+		target = bind.Deref(in).Addr().Interface()
 	}
 
 	if err = dec(b, target); err != nil {
