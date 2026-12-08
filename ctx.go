@@ -105,6 +105,10 @@ func (c *Ctx) reset(w http.ResponseWriter, req *http.Request, a *App) *Ctx {
 // Bind 绑定 IN：body 按 Content-Type 解码（权重最低），再被位置来源覆盖。
 // 中间件的结果按 IN 类型缓存给后续环节（值存副本、指针共享）；失败时 in 可能已被部分写入。
 func (c *Ctx) Bind[IN any](in *IN) (err error) {
+	if in == nil {
+		return Status400BadRequest("bind: destination must be a non-nil pointer to IN")
+	}
+
 	inType := reflect.TypeFor[IN]()
 	for _, s := range c.bound {
 		if s.key == inType {

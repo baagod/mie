@@ -1205,3 +1205,62 @@ func TestBindManualDifferentTypeFallsBackFromRoutePlan(t *testing.T) {
 		t.Fatalf("got (%d, %q), want (200, %q)", rec.Code, rec.Body.String(), "alice:vip")
 	}
 }
+
+// 锁定：纯 Body 路由下手动调用 c.Bind(nil)（中间件、handler 及命中缓存后）均返回 400，不 panic 也不静默成功。
+func TestBindNilDestinationReturns400OnBodyOnlyRoute(t *testing.T) {
+	type bodyOnly struct {
+		Name string `json:"name"`
+	}
+
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		e, ok := errors.AsType[*Error](err)
+		if !ok || e.Status != http.StatusBadRequest {
+			t.Fatalf("Bind(nil) err = %v, want *Error 400", err)
+		}
+	}
+
+	t.Run("middleware", func(t *testing.T) {
+		app := New()
+		app.Use(func(c *Ctx, _ struct{}) error {
+			check(t, c.Bind[bodyOnly](nil))
+			return c.Next()
+		})
+		app.Post("/mw", func(_ *Ctx, _ bodyOnly) string { return "ok" })
+
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mw", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+	})
+
+	t.Run("handler", func(t *testing.T) {
+		app := New()
+		app.Post("/h", func(c *Ctx, _ bodyOnly) string {
+			check(t, c.Bind[bodyOnly](nil))
+			return "ok"
+		})
+
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/h", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+	})
+
+	t.Run("cached", func(t *testing.T) {
+		app := New()
+		app.Use(func(c *Ctx, _ bodyOnly) error { return c.Next() })
+		app.Post("/cached", func(c *Ctx, _ bodyOnly) string {
+			check(t, c.Bind[bodyOnly](nil))
+			return "ok"
+		})
+
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/cached", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+	})
+}
