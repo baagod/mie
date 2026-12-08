@@ -534,3 +534,16 @@ func TestBindPointerInputPreservesExisting(t *testing.T) {
 		t.Fatalf("v = %#v (same ptr=%v), want Name=keep ID=7 on original pointer", v, v == orig)
 	}
 }
+
+// 锁定：无位置来源时，指针 IN 也要在 Decode 内分配非 nil 内层对象。
+func TestDecodePointerInputAllocatedWithoutSources(t *testing.T) {
+	type in struct{ N int } // 无 tag，扫描后没有任何来源
+
+	var p *in
+	if err := bind.Decode[*in](httptest.NewRequest(http.MethodGet, "/", nil), &p, nil, nil); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if p == nil {
+		t.Fatal("Decode left pointer IN nil without sources")
+	}
+}

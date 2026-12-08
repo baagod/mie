@@ -37,14 +37,11 @@ func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err err
 		}
 	}
 
+	v := Deref(in) // 指针 IN 在此按需分配内层 T
 	if len(p.sources) == 0 {
-		if reflect.TypeFor[IN]().Kind() == reflect.Pointer {
-			Deref(in)
-		}
 		return
 	}
 
-	v := Deref(in) // 指针 IN 在此按需分配内层 T
 	if cache == nil {
 		cache = &FormCache{}
 	}
