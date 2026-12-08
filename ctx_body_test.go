@@ -981,3 +981,18 @@ func TestBodyCloneNonPooledAndError(t *testing.T) {
 		t.Fatalf("Body(true) on error reader = nil, want error")
 	}
 }
+
+// 锁定：显式传 nil 目标时，GET 与空 body 的 POST 也返回 400，而不是静默成功。
+func TestBindBodyNilReturns400(t *testing.T) {
+	type in struct {
+		V string `json:"v"`
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		app := New()
+		c := newCtx(httptest.NewRecorder(), httptest.NewRequest(method, "/", nil), app)
+		err := c.BindBody[in](nil)
+		if e, ok := errors.AsType[*Error](err); !ok || e.Status != http.StatusBadRequest {
+			t.Fatalf("%s: BindBody(nil) err = %v, want *Error 400", method, err)
+		}
+	}
+}

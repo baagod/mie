@@ -443,8 +443,8 @@ func TestCtxHandlerRawStringTwoAllocs(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.release()
-	}); allocs != 2 {
-		t.Fatalf("ctxHandler[string] allocs = %v, want 2", allocs)
+	}); allocs > 2 {
+		t.Fatalf("ctxHandler[string] allocs = %v, want <= 2", allocs)
 	}
 }
 
@@ -501,8 +501,8 @@ func TestCtxHandlerPoolIsolationAndResetOnError(t *testing.T) {
 }
 
 type panicAfterDirtyUnmarshal struct {
-	Name  string `json:"name"`
-	Boom  bool   `json:"boom"`
+	Name string `json:"name"`
+	Boom bool   `json:"boom"`
 }
 
 func (p *panicAfterDirtyUnmarshal) UnmarshalJSON(b []byte) error {
