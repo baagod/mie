@@ -518,3 +518,19 @@ func TestDecodeCookieRFC6265AndLimits(t *testing.T) {
 		t.Fatalf("Decode(empty quoted) SID = %q, want empty", gotEmpty.SID)
 	}
 }
+
+func TestBindPointerInputPreservesExisting(t *testing.T) {
+	type in struct {
+		ID   int    `form:"id"`
+		Name string // 模拟 body 已先写入的非位置字段
+	}
+
+	v := &in{Name: "keep"}
+	orig := v
+	if err := bind.Decode[*in](httptest.NewRequest(http.MethodGet, "/?id=7", nil), &v, nil, nil); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	if v != orig || v.Name != "keep" || v.ID != 7 {
+		t.Fatalf("v = %#v (same ptr=%v), want Name=keep ID=7 on original pointer", v, v == orig)
+	}
+}
