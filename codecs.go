@@ -14,9 +14,8 @@ var mediaOffers = [8]string{
 // Encoder 把值编码成媒体类型的字节；Content-Type 由格式的媒体类型决定。
 type Encoder func(v any) ([]byte, error)
 
-// Decoder 把媒体类型的字节解码进 in。
-// b 可能指向 Ctx 的池化缓冲，只在本次调用内有效：解码器不得让 in 保留 b 的切片，
-// 需要留存时必须拷贝（内置 JSON/XML 解码器会拷贝）。
+// Decoder 把媒体类型的字节解码进 in。b 可能复用 Ctx 的池化缓冲，只在本次调用内有效；
+// in 需要留存时必须拷贝（内置 JSON/XML 解码器会拷贝）。
 type Decoder func(b []byte, in any) error
 
 // Codec 是一种格式的编解码实现；零值表示不提供该格式。

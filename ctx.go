@@ -25,9 +25,8 @@ type boundSlot struct {
 	val any
 }
 
-// reqBody 缓存 Body 读取结果（字节与错误同存，保证重复调用一致）：
-// 未读时 b 与 err 均为 nil；buf 跨请求复用（上限 preallocBody+1）；pooled 仅表示本次读取成功并已写回 buf，
-// 读错时 b 仍可能指向 buf，不可留存。
+// reqBody 缓存 Body 读取结果（字节与错误同存，保证重复调用一致）：未读时 b 与 err 均为 nil；
+// buf 跨请求复用（上限 preallocBody+1），pooled 表示读取成功且已写回 buf，读错时 b 也可能指向 buf，不可留存。
 type reqBody struct {
 	b, buf []byte
 	err    error
@@ -197,8 +196,8 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 }
 
 // Body 返回请求体：首次调用读取并缓存，后续调用返回同一份结果（包括读取错误）。
-// 默认可能复用 Ctx 内部缓冲，仅在本次请求生命周期内有效；读取成功时传 clone=true 返回可跨请求留存的数据（池化缓冲会被复制，本就独立分配的 body 不重复拷贝）。
-// 读取失败（err != nil）时返回的部分字节不保证独立，请勿留存。
+// 默认可能复用内部缓冲，仅本次请求内有效；读取成功且需跨请求留存时传 clone=true（池化缓冲才复制，独立分配的大包不重复拷贝）。
+// 读取失败时返回的部分字节不保证独立，请勿留存。
 func (c *Ctx) Body(clone ...bool) (b []byte, err error) {
 	b, err = c.readBody()
 	if c.body.pooled && len(clone) > 0 && clone[0] {

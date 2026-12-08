@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	preallocBody = 4 << 10 // Content-Length 预分配的上限，超过就渐进读取：长度由客户端决定，不能据此预占大块内存。
-	maxPooledIN  = 4 << 10
+	preallocBody = 4 << 10 // Content-Length 预分配上限，超过则渐进读取
+	maxPooledIN  = 4 << 10 // IN 值池化上限，超过则每请求分配
 )
 
 // Handler 是框架内部执行的处理器形状：链元素与中间件。
