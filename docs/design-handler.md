@@ -1,6 +1,6 @@
 # Handler 设计
 
-状态：契约文档，跟随实现演进。
+状态：契约文档，跟随实现演进。架构取舍见 [decisions.md](decisions.md)，基准数据见 [benchmark.md](benchmark.md)。
 
 ## 1. 目标
 
@@ -42,7 +42,7 @@
 
 - 后写覆盖先写，信任从低到高。
 - 来源缺失跳过。空串不特殊处理，能否绑定由目标类型的解析器决定：`?name=` → `""`，`?tags=` → `[""]`；数字、布尔、时间解析失败返回 400。
-- `cookie` 只按字符串读，非法值 400。cookie 头本身格式坏掉时 `net/http` 静默丢弃，不会 400。
+- `cookie` 直接扫描 `Cookie` 头，按 `net/http` 规则剥离外层成对双引号并过滤 RFC 6265 非法字节，超过 3000 条时整头忽略；目标类型解析失败返回 400。
 
 ### 3.2 字段类型
 
@@ -81,7 +81,7 @@
 - 找到解码器才读 `c.Body()` 解码。body 默认上限 1 MiB（`Config.MaxBodyBytes`，负值关闭；multipart 不适用，见「上传大小」），超限 413；解码失败 400。
 - `c.Body()` 对不超过 4 KiB 的定长请求体会复用池化 `Ctx` 内部缓冲，返回的切片仅在本次请求生命周期内有效；跨请求留存或交给异步 goroutine 需自行 `bytes.Clone`。
 - multipart 的值与不超过 32 MiB 的文件留在内存，超出部分写到磁盘临时文件，请求结束统一删除（handler 自行解析产生的临时文件也一并删除）。
-- `struct{}` 不绑不读 body；`*T` 由框架在解码 body 前分配，handler 拿到非 nil（含 `null` body）。
+- `struct{}` 不绑不读 body；`*T` 由框架在解码 body 前分配，handler 拿到非 nil（含 `null` body）；`c.Bind(nil)` 在入口直接返回 400。
 
 ### 3.6 绑定缓存与副本
 
@@ -130,10 +130,10 @@ type Media interface { Media() string }
 type Header struct { Key, Value string }
 
 type Format[T any, M Media] struct {
-    data    T
-    err     error
-    status  int
-    headers []Header
+    Data    T
+    Err     error
+    Status  int
+    Headers []Header
 }
 
 type Result[T any] = Format[T, fmtAuto]             // 按 Content-Type/Accept 协商
@@ -198,9 +198,25 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 
 ## 5. 应用上下文（TypedRouter）
 
-`WithContext[C]` 让处理器的第一个参数变成应用自己的 `C`，绑定、协商、日志、恢复不变。`C` 由工厂从 `*Ctx` 构造，每请求一次，typed 中间件与处理器共享同一份；工厂在首次用到 `C` 的位置执行。完整规格见 [design-typed-router.md](design-typed-router.md)，实现见 `typed.go`。
+`WithContext[C]` 让处理器的第一个参数变为应用上下文 `*C`，绑定、协商、日志、恢复规则完全不变（实现见 `typed.go`）：
 
-## 6. 延后
+- **结构与约束**：`C` 必须是结构体且直接或跨层指针嵌入 `*Ctx`（受 `[C mieCtxCarrier]` 编译期约束，值嵌入、命名字段包装与 `C = Ctx` 无法编译；跨层值嵌入在首次请求校验 `(*tc).mieCtx() == c` 时 panic）。
+- **懒执行与层键缓存**：工厂 `func(*Ctx) *C` 在链上首次用到 `C` 的位置执行，每请求最多跑一次，同层 typed 中间件与处理器共享同一实例；每层 `WithContext` 分配独立 `*int` 键，同类型多层派生互不串台。依赖的鉴权等普通中间件必须排在首个用到 `C` 的元素之前。
+- **中间件、快照与派生**：`TypedRouter.Use` 同时接受 `func(*Ctx, IN) OUT`（不构造 `C`）与 `func(*C, IN) OUT`（在本位置构造 `C`），其余形状注册期 panic；`WithContext` 与 `Group` 均取快照（复制前缀与中间件，不继承 `r.in` 约束）；`TypedRouter.WithContext[D](func(*C) *D)` 可继续派生更具体的上下文 `*D`，父上下文同请求复用。
+- **校验**：`factory == nil`、nil 处理器或非结构体 `C` 在注册期 panic；工厂返回 nil 或携带错误 `*Ctx` 在首次请求 panic。
+
+## 6. 客户端 IP 与反向代理信任
+
+零配置时 `c.IP()` 只返回 TCP 直连对端 `r.RemoteAddr` 的主机部分（默认安全，不信任任何代理头）；配置 `Config.TrustedProxies` 后按 `(Header, Proxies)` 顺序匹配（实现见 `ip.go`）：
+
+- **启动期校验**：`mie.New` 中一次性规范化 `Header` 并解析所有 IP/CIDR 为只读 `netip.Prefix`。头名非法、`Proxies` 为空、或任意 IP/CIDR 非法（含带网卡 zone 或 `"*"`）直接 panic；全放开只允许显式写 `0.0.0.0/0` 与 `::/0`。
+- **单值头（如 `X-Real-IP`、`CF-Connecting-IP`）**：严格要求仅一条头且为单个合法 IP，多行或含逗号一律拒绝并回退 `peer`。
+- **`X-Forwarded-For`**：从右往左剥离落在 `Proxies` 中的可信代理；遇到非法项或空段立即停止并回退 `peer`（绝不跳过）；整条链均在可信网段内时返回最左侧合法 IP。
+- **规则匹配与回落**：先校验直连 `peer` 是否命中当前规则的 `Proxies`；命中但头缺失时继续尝试下一条规则，头存在但值非法时直接回退 `peer`。
+- **地址规范化**：统一 `.Unmap()`（IPv4-mapped IPv6 转 IPv4）、兼容 `host:port`、拒绝带网卡 zone 的 IPv6；结果按请求懒缓存在 `Ctx` 中，单次请求内重复调用 `c.IP()` 只解析一次。
+- **多层代理**：经多跳代理（如 CDN → 本机 Nginx → mie）走 `X-Forwarded-For` 时，须将整条可信代理链的网段放入同一条 `ProxyRule.Proxies`。
+
+## 7. 延后
 
 body 重放/流式；严格未知字段。
 

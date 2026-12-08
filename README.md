@@ -303,6 +303,6 @@ r := mie.New(mie.Config{
 ## 文档与项目
 
 - **API 稳定性**：1.0 前仍可能调整，变更见 [CHANGELOG](CHANGELOG.md)
-- **设计文档**：[Handler 契约](docs/design-handler.md) · [响应格式](docs/design-format.md) · [响应输出](docs/design-send.md) · [Format 与输出收敛](docs/design-send-carrier.md) · [TypedRouter](docs/design-typed-router.md) · [客户端 IP](docs/design-ip.md) · [基准记录](docs/benchmark.md)
+- **设计文档**：[Handler 契约](docs/design-handler.md) · [设计决策](docs/decisions.md) · [基准记录](docs/benchmark.md)
 - **测试**：`go test -race -shuffle=on -count=1 ./...`
 - **许可证**：[MIT](LICENSE)
