@@ -2,9 +2,13 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
-## [Unreleased]
+## [0.15.0] - 2026-12-09
 
 **破坏性变更：`Ctx.Body()` 默认返回的切片只在本次请求生命周期内有效。** 为复用不超过 4 KiB 定长请求体的读取缓冲，`Body()` 现在可能返回 `Ctx` 内部池化缓冲；跨请求留存、交给异步 goroutine 或长期缓存请改传新增的 `c.Body(true)`（池化缓冲会被复制，本就独立分配的 body 不重复拷贝）。读取失败（`err != nil`）时返回的部分字节不保证独立，不要留存。
+
+### Changed
+
+- **JSON 与绑定热路径的分配减少。** 请求体缓冲复用、值结构体 `IN` 池化、Cookie 头零分配扫描与 `*route` 预规划传递共同作用：JSONBody 每请求从 289B / 6 次分配降到 49B / 4 次分配，BindSources 从 970B / 12 次分配降到 481B / 8 次分配，Text 与 JSONHello 无回归。
 
 ### Fixed
 
