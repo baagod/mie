@@ -777,3 +777,90 @@ func TestBindFormCanceledIs499(t *testing.T) {
 		})
 	}
 }
+
+// 锁定：同一 Ctx 跨请求复用小包 bodyBuf，不串台且底层数组一致。
+func TestBodyReusesPooledBuffer(t *testing.T) {
+	app := New()
+	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello world")), app)
+
+	b1, err := c.Body()
+	if err != nil || string(b1) != "hello world" {
+		t.Fatalf("first Body() = (%q, %v), want (%q, nil)", b1, err, "hello world")
+	}
+	ptr1 := &b1[0]
+	cap1 := cap(b1)
+
+	c.release()
+	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hi")), app)
+
+	b2, err := c.Body()
+	if err != nil || string(b2) != "hi" {
+		t.Fatalf("second Body() = (%q, %v), want (%q, nil)", b2, err, "hi")
+	}
+	if &b2[0] != ptr1 || cap(b2) != cap1 {
+		t.Fatalf("bodyBuf not reused: ptr=%p/%p cap=%d/%d", &b2[0], ptr1, cap(b2), cap1)
+	}
+}
+
+// 锁定：超过 preallocBody 的大包单独读取，不常驻池中也不冲掉原有小缓冲。
+func TestBodyOversizedDoesNotOverwritePooledBuffer(t *testing.T) {
+	app := New()
+	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello")), app)
+
+	b1, err := c.Body()
+	if err != nil || string(b1) != "hello" {
+		t.Fatalf("warmup Body() = (%q, %v)", b1, err)
+	}
+	ptr1 := &b1[0]
+	cap1 := cap(b1)
+
+	large := strings.Repeat("x", preallocBody+10)
+	c.release()
+	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(large)), app)
+
+	bLarge, err := c.Body()
+	if err != nil || string(bLarge) != large {
+		t.Fatalf("large Body() len=%d err=%v, want %d", len(bLarge), err, len(large))
+	}
+	if cap(c.body.buf) != cap1 {
+		t.Fatalf("cap(bodyBuf) = %d after large body, want preserved %d", cap(c.body.buf), cap1)
+	}
+
+	c.release()
+	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("yo")), app)
+
+	b3, err := c.Body()
+	if err != nil || string(b3) != "yo" {
+		t.Fatalf("third Body() = (%q, %v)", b3, err)
+	}
+	if &b3[0] != ptr1 {
+		t.Fatalf("preserved bodyBuf not reused after large body")
+	}
+}
+
+// 锁定：解压类场景实际体超过 preallocBody+1 时，不把扩容后的大缓冲留进 bodyBuf。
+func TestBodyPastDeclaredLengthAboveLimitDoesNotRetain(t *testing.T) {
+	app := New()
+	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello")), app)
+
+	b1, err := c.Body()
+	if err != nil {
+		t.Fatalf("warmup Body() err = %v", err)
+	}
+	cap1 := cap(b1)
+
+	expanded := strings.Repeat("z", preallocBody+100)
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(expanded))
+	req.ContentLength = 10 // 模拟解压中间件：声明长度很小，实际体超过 preallocBody+1
+
+	c.release()
+	c.reset(httptest.NewRecorder(), req, app)
+
+	bExp, err := c.Body()
+	if err != nil || string(bExp) != expanded {
+		t.Fatalf("expanded Body() len=%d err=%v, want %d", len(bExp), err, len(expanded))
+	}
+	if cap(c.body.buf) != cap1 {
+		t.Fatalf("cap(bodyBuf) = %d, want %d (oversized expanded buffer leaked into pool)", cap(c.body.buf), cap1)
+	}
+}

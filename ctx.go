@@ -32,6 +32,7 @@ type boundSlot struct {
 type reqBody struct {
 	b   []byte
 	err error
+	buf []byte // 跨请求复用的请求体缓冲（上限 preallocBody+1，由 Body 按需分配）
 }
 
 // Ctx 是一次请求的上下文，包装响应写入器与请求，并承载中间件游标。
@@ -78,6 +79,7 @@ func (c *Ctx) release() *Ctx {
 		store: c.store,
 		bound: c.bound[:0],
 		typed: c.typed[:0],
+		body:  reqBody{buf: c.body.buf}, // 回写时已保证 len==0 且 cap<=preallocBody+1
 		form:  bind.FormCache{Body: c.form.Body},
 	}
 
@@ -178,6 +180,7 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 }
 
 // Body 返回请求体：首次调用读取并缓存，后续调用返回同一份结果（包括读取错误）。
+// 返回的切片可能复用 Ctx 内部缓冲，仅在本次请求生命周期内有效；跨请求留存需自行 bytes.Clone。
 func (c *Ctx) Body() (b []byte, err error) {
 	if c.body.b != nil || c.body.err != nil {
 		return c.body.b, c.body.err
@@ -191,7 +194,13 @@ func (c *Ctx) Body() (b []byte, err error) {
 	if fitsPrealloc && withinLimit {
 		// 按声明的长度预分配容量，读到 EOF 为止。
 		// 容量留 1 字节余量，让「长度正好」的常见情况在 EOF 处不再扩容。
-		for b = make([]byte, 0, n+1); ; {
+		need := int(n) + 1
+		if cap(c.body.buf) >= need {
+			b = c.body.buf[:0]
+		} else {
+			b = make([]byte, 0, need)
+		}
+		for {
 			if len(b) == cap(b) {
 				b = append(b, 0)[:len(b)]
 			}
@@ -204,7 +213,12 @@ func (c *Ctx) Body() (b []byte, err error) {
 				break
 			}
 		}
+		// 仅在读取成功且未超上限时回写（防解压中间件把小包撑大后常驻池中）。
+		if err == nil && cap(b) <= preallocBody+1 {
+			c.body.buf = b[:0]
+		}
 	} else {
+		// 大包或 chunked 单独读取，不覆盖已预热的 c.body.buf。
 		b, err = io.ReadAll(c.R.Body)
 	}
 
@@ -214,7 +228,7 @@ func (c *Ctx) Body() (b []byte, err error) {
 		}
 	}
 
-	c.body = reqBody{b: b, err: err}
+	c.body.b, c.body.err = b, err
 	return
 }
 
