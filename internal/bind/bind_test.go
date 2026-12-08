@@ -461,3 +461,36 @@ func TestDecodePath(t *testing.T) {
 		t.Fatalf("bad ID = %d, want zero", bad.ID)
 	}
 }
+
+func TestDecodeCookieRFC6265AndLimits(t *testing.T) {
+	type cookieIn struct {
+		SID  string   `cookie:"sid"`
+		Tags []string `cookie:"tag"`
+	}
+
+	// 引号剥离、前后空白、多行 Cookie 头、同名多值与非法控制字符忽略
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Add("Cookie", ` a=1 ; sid="abc" ; tag=x ; tag="y" ; bad=x`)
+	req.Header.Add("Cookie", "tag=z; sid=badval")
+	var got cookieIn
+	if err := bind.Decode(req, &got, nil, nil); err != nil {
+		t.Fatalf("Decode err = %v", err)
+	}
+	if got.SID != "abc" {
+		t.Fatalf("SID = %q, want %q", got.SID, "abc")
+	}
+	if len(got.Tags) != 3 || got.Tags[0] != "x" || got.Tags[1] != "y" || got.Tags[2] != "z" {
+		t.Fatalf("Tags = %v, want [x y z]", got.Tags)
+	}
+
+	// 超过 3000 条 Cookie 上限时与 net/http 一致直接忽略
+	huge := httptest.NewRequest(http.MethodGet, "/", nil)
+	huge.Header.Set("Cookie", strings.Repeat("k=v;", 3001)+"sid=ok")
+	var gotHuge cookieIn
+	if err := bind.Decode(huge, &gotHuge, nil, nil); err != nil {
+		t.Fatalf("Decode huge err = %v", err)
+	}
+	if gotHuge.SID != "" {
+		t.Fatalf("huge Cookie SID = %q, want empty", gotHuge.SID)
+	}
+}

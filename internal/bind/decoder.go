@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"reflect"
+	"strings"
 )
 
 // Decode 把请求里的位置来源写进 in；in 必须是 *IN。
@@ -73,13 +75,42 @@ func (s *source) bindHeader(r *http.Request, out reflect.Value, _ *FormCache) (e
 	return
 }
 
+const maxCookies = 3000 // 对齐 net/http 默认 Cookie 数量上限，防恶意超长头 DoS
+
 func (s *source) bindCookie(r *http.Request, out reflect.Value, _ *FormCache) (err error) {
-	cookies := r.Cookies()
+	lines := r.Header["Cookie"]
+	if len(lines) == 0 {
+		return
+	}
+	count := 0
+	for _, line := range lines {
+		count += strings.Count(line, ";") + 1
+	}
+	if count > maxCookies {
+		return
+	}
+
+	var one [1]string
 	for _, f := range s.fields {
 		var ss []string
-		for _, c := range cookies {
-			if c.Name == f.key {
-				ss = append(ss, c.Value)
+		for _, line := range lines {
+			for line = textproto.TrimString(line); len(line) > 0; {
+				var part string
+				part, line, _ = strings.Cut(line, ";")
+				name, val, _ := strings.Cut(textproto.TrimString(part), "=")
+				if textproto.TrimString(name) != f.key {
+					continue
+				}
+				val, ok := parseCookieValue(val)
+				if !ok {
+					continue
+				}
+				if len(ss) == 0 {
+					one[0] = val
+					ss = one[:1]
+				} else {
+					ss = append(ss, val)
+				}
 			}
 		}
 		if err = setValues(out.Field(f.index), ss); err != nil {
@@ -87,6 +118,20 @@ func (s *source) bindCookie(r *http.Request, out reflect.Value, _ *FormCache) (e
 		}
 	}
 	return
+}
+
+// parseCookieValue 对齐 net/http：剥去外层成对双引号并校验 RFC 6265 合法字节。
+func parseCookieValue(raw string) (string, bool) {
+	if len(raw) > 1 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		raw = raw[1 : len(raw)-1]
+	}
+	for i := range len(raw) {
+		b := raw[i]
+		if b < 0x20 || b >= 0x7f || b == '"' || b == ';' || b == '\\' {
+			return "", false
+		}
+	}
+	return raw, true
 }
 
 func (s *source) bindForm(r *http.Request, out reflect.Value, cache *FormCache) (err error) {
