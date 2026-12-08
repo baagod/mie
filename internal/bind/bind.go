@@ -52,12 +52,6 @@ func IsFile[T any]() bool {
 	return fileKind(reflect.TypeFor[T]())
 }
 
-// Validate 报告 IN 的绑定声明是否可用；注册期调用，让写错的字段类型在启动时暴露。
-func Validate(t reflect.Type) (err error) {
-	_, err = planFor(t)
-	return
-}
-
 // setFiles 把文件列表写入 v：文件切片整体替换并复制 slice，
 // 避免 handler 替换元素时反向改到 MultipartForm 里用于清理的列表；*FileHeader 本身仍共享。
 // 单文件要求至多一个。

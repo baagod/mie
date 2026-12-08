@@ -37,7 +37,7 @@ func TestDecodeMultipartValues(t *testing.T) {
 	}
 
 	var got in
-	if err := bind.Decode(multipartRequest(t, map[string]string{"name": "张三"}), &got, nil); err != nil {
+	if err := bind.Decode(multipartRequest(t, map[string]string{"name": "张三"}), &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -53,7 +53,7 @@ func TestDecodeMultipartQueryOverridesForm(t *testing.T) {
 	}
 
 	var got in
-	if err := bind.Decode(multipartRequest(t, map[string]string{"page": "1", "name": "x"}), &got, nil); err != nil {
+	if err := bind.Decode(multipartRequest(t, map[string]string{"page": "1", "name": "x"}), &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -74,7 +74,7 @@ func TestDecodeMultipartMalformed(t *testing.T) {
 	req.Header.Set("Content-Type", "multipart/form-data; boundary=missing")
 
 	var got in
-	if err := bind.Decode(req, &got, nil); err == nil {
+	if err := bind.Decode(req, &got, nil, nil); err == nil {
 		t.Fatal("want error for malformed multipart, got nil")
 	}
 }
@@ -109,7 +109,7 @@ func TestDecodeMultipartFile(t *testing.T) {
 	}
 
 	var got in
-	if err := bind.Decode(multipartWithFiles(t, "avatar", []string{"a.txt"}), &got, nil); err != nil {
+	if err := bind.Decode(multipartWithFiles(t, "avatar", []string{"a.txt"}), &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got.Avatar == nil {
@@ -140,7 +140,7 @@ func TestDecodeMultipartFiles(t *testing.T) {
 	}
 
 	var got in
-	if err := bind.Decode(multipartWithFiles(t, "files", []string{"a.txt", "b.txt"}), &got, nil); err != nil {
+	if err := bind.Decode(multipartWithFiles(t, "files", []string{"a.txt", "b.txt"}), &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -163,7 +163,7 @@ func TestDecodeMultipartFilesCopy(t *testing.T) {
 
 	req := multipartWithFiles(t, "files", []string{"a.txt"})
 	var got in
-	if err := bind.Decode(req, &got, nil); err != nil {
+	if err := bind.Decode(req, &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -202,7 +202,7 @@ func TestDecodeMultipartFilesThenValue(t *testing.T) {
 	req.Header.Set("Content-Type", w.FormDataContentType())
 
 	var got in
-	if err := bind.Decode(req, &got, nil); err != nil {
+	if err := bind.Decode(req, &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(got.Files) != 2 {
@@ -220,7 +220,7 @@ func TestDecodeMultipartFileMissing(t *testing.T) {
 	}
 
 	var got in
-	if err := bind.Decode(multipartRequest(t, map[string]string{"name": "x"}), &got, nil); err != nil {
+	if err := bind.Decode(multipartRequest(t, map[string]string{"name": "x"}), &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got.Avatar != nil {
@@ -235,7 +235,7 @@ func TestDecodeMultipartSingleFileFieldRejectsMultiple(t *testing.T) {
 
 	req := multipartWithFiles(t, "avatar", []string{"a.txt", "b.txt"})
 	var got in
-	err := bind.Decode(req, &got, nil)
+	err := bind.Decode(req, &got, nil, nil)
 	if err == nil {
 		t.Fatal("want error for multiple files into single field, got nil")
 	}
@@ -251,7 +251,7 @@ func TestDecodeMultipartFileDeclaredAsString(t *testing.T) {
 
 	req := multipartWithFiles(t, "avatar", []string{"a.txt"})
 	var got in
-	if err := bind.Decode(req, &got, nil); err == nil {
+	if err := bind.Decode(req, &got, nil, nil); err == nil {
 		t.Fatal("want error for file part bound to string, got nil")
 	}
 }
@@ -272,7 +272,7 @@ func TestDecodeMultipartURLHitSkipsFilePart(t *testing.T) {
 	}
 
 	var got in
-	if err := bind.Decode(multipartWithFileAndQuery(t, "name=query", "name", "a.txt"), &got, nil); err != nil {
+	if err := bind.Decode(multipartWithFileAndQuery(t, "name=query", "name", "a.txt"), &got, nil, nil); err != nil {
 		t.Fatalf("Decode = %v, want nil（URL 命中不读 body）", err)
 	}
 	if got.Name != "query" {
@@ -287,7 +287,7 @@ func TestDecodeMultipartFileIgnoresQuery(t *testing.T) {
 	}
 
 	var got in
-	if err := bind.Decode(multipartWithFileAndQuery(t, "avatar=x", "avatar", "a.txt"), &got, nil); err != nil {
+	if err := bind.Decode(multipartWithFileAndQuery(t, "avatar=x", "avatar", "a.txt"), &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got.Avatar == nil {

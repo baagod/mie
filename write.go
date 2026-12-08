@@ -10,9 +10,9 @@ import (
 )
 
 type muxState struct {
-	chain     []Handler // 非 nil 即命中，App.ServeHTTP 据此派发
-	intercept bool      // 启用 NoMatchHandler 时置位，指示拦截 ServeMux 的 404/405
-	discard   bool      // 拦截到 404/405 后置位：吞掉 http.Error 默认文本，同时告知 App 触发了 NoMatch
+	route     *route // 非 nil 即命中，App.ServeHTTP 据此派发
+	intercept bool   // 启用 NoMatchHandler 时置位，指示拦截 ServeMux 的 404/405
+	discard   bool   // 拦截到 404/405 后置位：吞掉 http.Error 默认文本，同时告知 App 触发了 NoMatch
 }
 
 // ResponseWriter 包装底层 http.ResponseWriter：跟踪状态码与提交状态，并承载 NoMatch 接管。
@@ -23,8 +23,8 @@ type ResponseWriter struct {
 	hijacked bool // 连接是否已交给调用方
 
 	// mux 是穿过 ServeMux 边界的交接区：它只把 writer 交给自己注册的处理器，
-	// 命中的链与 404/405 的接管状态都只能从这里过。命中时注册的闭包写入 chain，
-	// App.ServeHTTP 读它派发；404/405 与规范化重定向不会被写入，chain 保持 nil。
+	// 命中的路由与 404/405 的接管状态都只能从这里过。命中时注册的闭包写入 route，
+	// App.ServeHTTP 读它派发；404/405 与规范化重定向不会被写入，route 保持 nil。
 	mux muxState
 }
 

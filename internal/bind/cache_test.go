@@ -34,14 +34,14 @@ func TestFormCacheCachesError(t *testing.T) {
 		A string `form:"a"`
 	}
 
-	if err := bind.Decode(req, &in, &cache); err == nil {
+	if err := bind.Decode(req, &in, &cache, nil); err == nil {
 		t.Fatal("want parse error")
 	}
 	if cb.n != len(body) {
 		t.Fatalf("body read = %d, want %d", cb.n, len(body))
 	}
 
-	if err := bind.Decode(req, &in, &cache); err == nil {
+	if err := bind.Decode(req, &in, &cache, nil); err == nil {
 		t.Fatal("want cached parse error on second call")
 	}
 	if cb.n != len(body) {
@@ -60,13 +60,13 @@ func TestDecodeSharesCache(t *testing.T) {
 		Name string `form:"name"`
 	}
 
-	if err := bind.Decode(req, &in, &cache); err != nil {
+	if err := bind.Decode(req, &in, &cache, nil); err != nil {
 		t.Fatal(err)
 	}
 	if in.Name != "mux" {
 		t.Fatalf("Name = %q, want mux", in.Name)
 	}
-	if err := bind.Decode(req, &in, &cache); err != nil {
+	if err := bind.Decode(req, &in, &cache, nil); err != nil {
 		t.Fatal(err)
 	}
 	if cb.n != len(body) {
@@ -168,7 +168,7 @@ func TestFormCacheQueryErrorSkipsBody(t *testing.T) {
 	var in struct {
 		Name string `form:"name"`
 	}
-	if err := bind.Decode(req, &in, &cache); err == nil {
+	if err := bind.Decode(req, &in, &cache, nil); err == nil {
 		t.Fatal("Decode = nil, want preserved query parse error")
 	}
 }

@@ -1144,3 +1144,64 @@ func TestBindKeepsFrameworkError(t *testing.T) {
 		t.Fatalf("err = %v, status = %d, want *Error 422", seen, rec.Code)
 	}
 }
+
+// 锁定：纯 Body 指针入参（*T）命中预缓存空方案时，遇 GET / 空 body 仍拿到非 nil 指针。
+func TestBindPointerBodyOnlyIsNonNilOnEmptyRequest(t *testing.T) {
+	type bodyOnly struct {
+		Name string `json:"name"`
+	}
+
+	app := New()
+	app.Get("/get", func(_ *Ctx, in *bodyOnly) string {
+		if in == nil {
+			t.Error("GET: pointer IN is nil")
+		}
+		return "ok"
+	})
+	app.Post("/post", func(_ *Ctx, in *bodyOnly) string {
+		if in == nil {
+			t.Error("POST empty: pointer IN is nil")
+		}
+		return "ok"
+	})
+
+	for _, req := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/get", nil),
+		httptest.NewRequest(http.MethodPost, "/post", nil),
+	} {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s status = %d, want 200", req.Method, req.URL.Path, rec.Code)
+		}
+	}
+}
+
+// 锁定：路由主 IN 与手调 c.Bind(&other) 不同时，route.plan 返回 nil 并正确回落查表绑定 other。
+func TestBindManualDifferentTypeFallsBackFromRoutePlan(t *testing.T) {
+	type mainIn struct {
+		Name string `json:"name"`
+	}
+	type extraIn struct {
+		Tag string `header:"X-Tag"`
+	}
+
+	app := New()
+	app.Post("/mixed", func(c *Ctx, in mainIn) string {
+		var ex extraIn
+		if err := c.Bind(&ex); err != nil {
+			t.Fatalf("manual Bind(&ex) err = %v", err)
+		}
+		return in.Name + ":" + ex.Tag
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/mixed", strings.NewReader(`{"name":"alice"}`))
+	req.Header.Set(HeaderContentType, MIMEJSON)
+	req.Header.Set("X-Tag", "vip")
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Body.String() != "alice:vip" {
+		t.Fatalf("got (%d, %q), want (200, %q)", rec.Code, rec.Body.String(), "alice:vip")
+	}
+}

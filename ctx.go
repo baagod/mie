@@ -38,23 +38,26 @@ type reqBody struct {
 // Ctx 是一次请求的上下文，包装响应写入器与请求，并承载中间件游标。
 // 由框架池化复用：只在本次请求内使用，不要跨 goroutine 共享，也不要带出请求生命周期。
 type Ctx struct {
-	W *ResponseWriter // 响应写入器
-	R *http.Request   // 本次请求；不复制、不改写
+	// 公开 + 热路径核心（40 B，共占第 1 条缓存行）
+	W     *ResponseWriter // 响应写入器
+	R     *http.Request   // 本次请求；不复制、不改写
+	app   *App
+	route *route
+	index int
 
-	app     *App
-	chain   []Handler
-	index   int
-	traceid string
-	start   time.Time
-	store   map[any]any // 用户键值：只由 Set/Get 读写
-
+	// 跨请求复用容器与缓存（与 release() 保留项一一对应）
+	store map[any]any // 用户键值：只由 Set/Get 读写
 	bound []boundSlot // Bind 缓存：同一 IN 每请求只解码一次
 	typed []typedSlot // TypedRouter 上下文：每层一个
 	body  reqBody
 	form  bind.FormCache
-	ip    string
-	ct    string // ContentType(true) 的解析结果
-	ctRaw string // 上次解析用的原始头，头被改写时据此重解析
+
+	// 单请求懒计算 / 日志冷字段
+	start   time.Time
+	traceid string
+	ip      string
+	ct      string // ContentType(true) 的解析结果
+	ctRaw   string // 上次解析用的原始头，头被改写时据此重解析
 }
 
 // newCtx 从池中取上下文（没有则新建），并装上本次请求。
@@ -112,7 +115,7 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 		return err
 	}
 
-	if err = bind.Decode(c.R, in, c.form.Type(c.ContentType(true))); err != nil {
+	if err = bind.Decode(c.R, in, c.form.Type(c.ContentType(true)), c.route.plan(inType)); err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return Status413RequestEntityTooLarge()
 		}
@@ -126,7 +129,7 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 		return Status400BadRequest(err.Error())
 	}
 
-	if c.index < len(c.chain)-1 {
+	if c.index < c.route.len()-1 {
 		c.bound = append(c.bound, boundSlot{key: inType, val: *in})
 	}
 
@@ -356,11 +359,13 @@ func (c *Ctx) StatusCode() int {
 
 // Next 把游标推进到下一个链元素并调用它；越过链尾后再调用返回错误。
 func (c *Ctx) Next() (err error) {
-	if c.index++; c.index >= len(c.chain) {
+	c.index++
+	h := c.route.at(c.index)
+	if h == nil {
 		return errors.New("mie: next called after the end of the chain")
 	}
-	if err = c.chain[c.index](c); err != nil {
-		c.index = len(c.chain) // 错误之后链不可恢复
+	if err = h(c); err != nil {
+		c.index = c.route.len() // 错误之后链不可恢复
 	}
 	return
 }
@@ -395,7 +400,7 @@ func (c *Ctx) handlePanic(p any) {
 	}()
 
 	// 链已终止：游标推到链尾，恢复后再调 Next() 会直接报错。
-	if c.index = len(c.chain); p == http.ErrAbortHandler {
+	if c.index = c.route.len(); p == http.ErrAbortHandler {
 		panic(p) // 调用方要求中止连接，不写响应。
 	}
 

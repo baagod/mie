@@ -11,6 +11,34 @@ import (
 	"github.com/baagod/mie/internal/bind"
 )
 
+// route 是注册期固化的只读路由元数据，跨并发请求共享。
+type route struct {
+	chain []Handler
+	in    reflect.Type
+	p     *bind.Plan
+}
+
+func (r *route) len() int {
+	if r == nil {
+		return 0
+	}
+	return len(r.chain)
+}
+
+func (r *route) at(i int) Handler {
+	if r == nil || i < 0 || i >= len(r.chain) {
+		return nil
+	}
+	return r.chain[i]
+}
+
+func (r *route) plan(in reflect.Type) *bind.Plan {
+	if r != nil && r.in == in {
+		return r.p
+	}
+	return nil
+}
+
 // Router 是注册面：前缀、本层中间件，以及最终落到的 ServeMux（由 App 持有）。
 // Group 返回的 Router 没有 Run，分组只影响注册，不影响服务生命周期。
 type Router struct {
@@ -82,14 +110,19 @@ func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, O
 			" does not match middleware input " + r.in.String())
 	}
 
-	if err := bind.Validate(in); err != nil {
+	pl, err := bind.PlanFor(in)
+	if err != nil {
 		panic("mie: " + method + " " + pattern + ": " + err.Error())
 	}
 	r.checkStaticMedia[OUT](method + " " + pattern)
 
-	chain := slices.Concat(r.middlewares, []Handler{ctxHandler(h)})
+	rt := &route{
+		chain: slices.Concat(r.middlewares, []Handler{ctxHandler(h)}),
+		in:    in,
+		p:     pl,
+	}
 	r.app.mux.Handle(method+" "+r.join(pattern), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.(*ResponseWriter).mux.chain = chain
+		w.(*ResponseWriter).mux.route = rt
 	}))
 
 	return r

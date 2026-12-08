@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 
 	"github.com/baagod/mie/internal/xsync"
 )
@@ -16,7 +17,7 @@ const (
 )
 
 // plans 按 IN 的元素类型缓存方案：类型集合编译期固定，条目有界，不淘汰。
-var plans xsync.Map[reflect.Type, *plan]
+var plans xsync.Map[reflect.Type, *Plan]
 
 // field 是 struct IN 的一个取值项；同一字段声明多个来源时会有多项。
 type field struct {
@@ -34,14 +35,14 @@ type source struct {
 	bind   func(*source, *http.Request, reflect.Value, *FormCache) error
 }
 
-// plan 是 IN 类型的绑定方案，存入后不再修改。
-type plan struct {
+// Plan 是 IN 类型的只读绑定方案，存入后不再修改。
+type Plan struct {
 	sources []*source
 	err     error
 }
 
-// planFor 取类型的方案；指针按元素类型规划，多层指针是声明错误。并发首批请求可能各自扫描一次，结果一致。
-func planFor(t reflect.Type) (p *plan, err error) {
+// PlanFor 取类型的绑定方案；指针按元素类型规划，多层指针是声明错误。并发首批请求可能各自扫描一次，结果一致。
+func PlanFor(t reflect.Type) (p *Plan, err error) {
 	if t.Kind() == reflect.Pointer {
 		if t = t.Elem(); t.Kind() == reflect.Pointer {
 			return nil, errors.New("bind: IN must not be a pointer to a pointer")
@@ -60,18 +61,18 @@ func planFor(t reflect.Type) (p *plan, err error) {
 }
 
 // scan 检查 IN 的字段声明并生成方案；非法声明记入 err。
-func scan(t reflect.Type) *plan {
-	p := &plan{sources: []*source{
+func scan(t reflect.Type) *Plan {
+	if t.Kind() != reflect.Struct {
+		// 非 struct 的 IN 没有字段：整个 body 就是值（由调用方的整块解码处理）。
+		return &Plan{}
+	}
+
+	p := &Plan{sources: []*source{
 		{tag: bindForm, bind: (*source).bindForm},
 		{tag: bindCookie, bind: (*source).bindCookie},
 		{tag: bindHeader, bind: (*source).bindHeader},
 		{tag: bindPath, bind: (*source).bindPath},
 	}}
-
-	// 非 struct 的 IN 没有字段：整个 body 就是值（由调用方的整块解码处理）。
-	if t.Kind() != reflect.Struct {
-		return p
-	}
 
 	for i := range t.NumField() {
 		sf := t.Field(i)
@@ -102,5 +103,8 @@ func scan(t reflect.Type) *plan {
 		}
 	}
 
+	p.sources = slices.DeleteFunc(p.sources, func(s *source) bool {
+		return len(s.fields) == 0
+	})
 	return p
 }

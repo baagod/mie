@@ -133,11 +133,11 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mux.ServeHTTP(c.W, c.R)
 
 	noMatch := c.W.mux.discard
-	c.chain = c.W.mux.chain
+	c.route = c.W.mux.route
 	c.W.mux = muxState{} // 交接区使命结束，整块清零
 
 	var err error
-	if c.chain != nil {
+	if c.route != nil {
 		if err = c.Next(); err != nil && !(c.IsCanceled() && errors.Is(err, context.Canceled)) {
 			err = a.config.ErrorHandler(c, err)
 		}

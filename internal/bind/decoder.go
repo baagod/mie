@@ -9,15 +9,20 @@ import (
 )
 
 // Decode 把请求里的位置来源写进 in；in 必须是 *IN。
-// cache 为 nil 时用一次性缓存，传入时解析结果缓存在其中。
-func Decode[IN any](r *http.Request, in *IN, cache *FormCache) (err error) {
+// cache 为 nil 时用一次性缓存，p 为 nil 时按 IN 查表；传入已缓存方案时跳过查表。
+func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err error) {
 	if in == nil {
 		return errors.New("bind: destination must be a non-nil pointer to IN")
 	}
 
-	p, e := planFor(reflect.TypeFor[IN]())
-	if e != nil {
-		return e
+	if p == nil {
+		if p, err = PlanFor(reflect.TypeFor[IN]()); err != nil {
+			return err
+		}
+	}
+
+	if len(p.sources) == 0 && reflect.TypeFor[IN]().Kind() != reflect.Pointer {
+		return nil
 	}
 
 	v := reflect.ValueOf(in).Elem()  // IN
@@ -28,14 +33,15 @@ func Decode[IN any](r *http.Request, in *IN, cache *FormCache) (err error) {
 		v = v.Elem()
 	}
 
+	if len(p.sources) == 0 {
+		return nil
+	}
+
 	if cache == nil {
 		cache = &FormCache{}
 	}
 
 	for _, s := range p.sources {
-		if len(s.fields) == 0 {
-			continue
-		}
 		if err = s.bind(s, r, v, cache); err != nil {
 			return err
 		}
