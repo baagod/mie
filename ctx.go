@@ -28,13 +28,12 @@ type boundSlot struct {
 	val any
 }
 
-// reqBody 缓存 Body 的读取结果：字节与错误一起保存，保证重复调用语义一致。
-// 零值（b == nil 且 err == nil）表示还没读过；读取结束时两者至少有一个非 nil。
+// reqBody 缓存 Body 读取结果（字节与错误同存，保证重复调用一致）：
+// 未读时 b 与 err 均为 nil；buf 跨请求复用（上限 preallocBody+1），pooled 标明 b 是否直指 buf。
 type reqBody struct {
-	b      []byte
+	b, buf []byte
 	err    error
-	buf    []byte // 跨请求复用的请求体缓冲（上限 preallocBody+1，由 readBody 按需分配）
-	pooled bool   // b 是否直接指向 buf
+	pooled bool
 }
 
 // Ctx 是一次请求的上下文，包装响应写入器与请求，并承载中间件游标。
@@ -74,13 +73,15 @@ func newCtx(w http.ResponseWriter, req *http.Request, a *App) (c *Ctx) {
 // release 清空上下文并归还池；调用方必须保证没有其他 goroutine 仍会访问 c——
 // 流式响应或 Hijack 后继续写的处理器，归还后拿到的可能已是复用过的 Ctx。
 func (c *Ctx) release() *Ctx {
-	*c.W = ResponseWriter{}
+	// map 的 clear 会无条件调 runtime.mapclear，空时手动跳过；
+	// slice 的 clear 编译器已内联 len == 0 守卫。
 	if len(c.store) > 0 {
 		clear(c.store)
 	}
 	clear(c.bound)
 	clear(c.typed)
 
+	*c.W = ResponseWriter{}
 	*c = Ctx{
 		W:     c.W,
 		store: c.store,
@@ -108,12 +109,12 @@ func (c *Ctx) reset(w http.ResponseWriter, req *http.Request, a *App) *Ctx {
 // 中间件的结果按 IN 类型缓存给后续环节（值存副本、指针共享）；失败时 in 可能已被部分写入。
 func (c *Ctx) Bind[IN any](in *IN) (err error) {
 	if in == nil {
-		return Status400BadRequest("bind: destination must be a non-nil pointer to IN")
+		return Status400BadRequest(bind.ErrNil.Error())
 	}
 
-	inType := reflect.TypeFor[IN]()
+	typeIn := reflect.TypeFor[IN]()
 	for _, s := range c.bound {
-		if s.key == inType {
+		if s.key == typeIn {
 			*in = s.val.(IN)
 			return
 		}
@@ -123,9 +124,9 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 		return err
 	}
 
-	// 指针 IN 在 GET / 空 body 跳过 BindBody 后，仍需进 Decode 分配非 nil 内层对象。
-	if pl := c.route.plan(inType); pl == nil || pl.HasSources() || inType.Kind() == reflect.Pointer {
-		if err = bind.Decode(c.R, in, c.form.Type(c.ContentType(true)), pl); err != nil {
+	// 指针 IN 在 GET、空 body 跳过 BindBody 后，仍需进 Decode 分配非 nil 内层对象。
+	if p := c.route.plan(typeIn); p == nil || p.HasSources() || typeIn.Kind() == reflect.Pointer {
+		if err = bind.Decode(c.R, in, c.form.Type(c.ContentType(true)), p); err != nil {
 			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 				return Status413RequestEntityTooLarge()
 			}
@@ -141,7 +142,7 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 	}
 
 	if c.index < c.route.len()-1 {
-		c.bound = append(c.bound, boundSlot{key: inType, val: *in})
+		c.bound = append(c.bound, boundSlot{key: typeIn, val: *in})
 	}
 
 	return
@@ -149,6 +150,10 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 
 // BindBody 按 Content-Type 解码 body；GET/HEAD 不读 body。
 func (c *Ctx) BindBody[IN any](in *IN) (err error) {
+	if in == nil {
+		return Status400BadRequest(bind.ErrNil.Error())
+	}
+
 	if c.R.Method == http.MethodGet || c.R.Method == http.MethodHead || c.R.ContentLength == 0 {
 		return
 	}
@@ -218,17 +223,16 @@ func (c *Ctx) readBody() (b []byte, err error) {
 
 	if fitsPrealloc && withinLimit {
 		// 容量多留 1 字节，避免长度正好时在 EOF 读前多扩一次容。
-		need := int(n) + 1
-		if cap(c.body.buf) >= need {
+		if need := int(n) + 1; cap(c.body.buf) >= need {
 			b = c.body.buf[:0]
 		} else {
 			b = make([]byte, 0, need)
 		}
-		for {
+
+		for m := 0; ; {
 			if len(b) == cap(b) {
 				b = append(b, 0)[:len(b)]
 			}
-			var m int
 			m, err = c.R.Body.Read(b[len(b):cap(b)])
 			if b = b[:len(b)+m]; err != nil {
 				if errors.Is(err, io.EOF) {
@@ -237,6 +241,7 @@ func (c *Ctx) readBody() (b []byte, err error) {
 				break
 			}
 		}
+
 		// 仅读取成功且未超上限时回写（防解压中间件把小包撑大后常驻池中）。
 		if err == nil && cap(b) <= preallocBody+1 {
 			c.body.buf = b[:0]
@@ -382,14 +387,13 @@ func (c *Ctx) StatusCode() int {
 // Next 把游标推进到下一个链元素并调用它；越过链尾后再调用返回错误。
 func (c *Ctx) Next() (err error) {
 	c.index++
-	h := c.route.at(c.index)
-	if h == nil {
-		return errors.New("mie: next called after the end of the chain")
+	if h := c.route.at(c.index); h != nil {
+		if err = h(c); err != nil {
+			c.index = c.route.len() // 错误之后链不可恢复
+		}
+		return
 	}
-	if err = h(c); err != nil {
-		c.index = c.route.len() // 错误之后链不可恢复
-	}
-	return
+	return errors.New("mie: next called after the end of the chain")
 }
 
 // IsCanceled 判断请求是否因客户端取消而结束；不覆盖 deadline 超时。

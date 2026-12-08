@@ -110,7 +110,7 @@ func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, O
 			" does not match middleware input " + r.in.String())
 	}
 
-	pl, err := bind.PlanFor(in)
+	p, err := bind.PlanFor(in)
 	if err != nil {
 		panic("mie: " + method + " " + pattern + ": " + err.Error())
 	}
@@ -119,8 +119,9 @@ func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, O
 	rt := &route{
 		chain: slices.Concat(r.middlewares, []Handler{ctxHandler(h)}),
 		in:    in,
-		p:     pl,
+		p:     p,
 	}
+
 	r.app.mux.Handle(method+" "+r.join(pattern), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.(*ResponseWriter).mux.route = rt
 	}))

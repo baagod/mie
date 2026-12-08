@@ -10,11 +10,13 @@ import (
 	"strings"
 )
 
+var ErrNil = errors.New("bind: destination must be a non-nil pointer to IN")
+
 // Decode 把请求里的位置来源写进 in；in 必须是 *IN。
 // cache 为 nil 时用一次性缓存，p 为 nil 时按 IN 查表；传入已缓存方案时跳过查表。
 func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err error) {
 	if in == nil {
-		return errors.New("bind: destination must be a non-nil pointer to IN")
+		return ErrNil
 	}
 
 	if p == nil {
@@ -24,7 +26,7 @@ func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err err
 	}
 
 	if len(p.sources) == 0 && reflect.TypeFor[IN]().Kind() != reflect.Pointer {
-		return nil
+		return
 	}
 
 	v := reflect.ValueOf(in).Elem()  // IN
@@ -36,7 +38,7 @@ func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err err
 	}
 
 	if len(p.sources) == 0 {
-		return nil
+		return
 	}
 
 	if cache == nil {
@@ -45,7 +47,7 @@ func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err err
 
 	for _, s := range p.sources {
 		if err = s.bind(s, r, v, cache); err != nil {
-			return err
+			return
 		}
 	}
 
@@ -82,10 +84,12 @@ func (s *source) bindCookie(r *http.Request, out reflect.Value, _ *FormCache) (e
 	if len(lines) == 0 {
 		return
 	}
-	count := 0
+
+	var count int
 	for _, line := range lines {
 		count += strings.Count(line, ";") + 1
 	}
+
 	if count > maxCookies {
 		return
 	}
@@ -101,15 +105,12 @@ func (s *source) bindCookie(r *http.Request, out reflect.Value, _ *FormCache) (e
 				if textproto.TrimString(name) != f.key {
 					continue
 				}
-				val, ok := parseCookieValue(val)
-				if !ok {
-					continue
-				}
-				if len(ss) == 0 {
-					one[0] = val
-					ss = one[:1]
-				} else {
-					ss = append(ss, val)
+				if val, ok := parseCookieValue(val); ok {
+					if len(ss) == 0 {
+						one[0], ss = val, one[:1]
+					} else {
+						ss = append(ss, val)
+					}
 				}
 			}
 		}
@@ -121,14 +122,13 @@ func (s *source) bindCookie(r *http.Request, out reflect.Value, _ *FormCache) (e
 }
 
 // parseCookieValue 对齐 net/http：剥去外层成对双引号并校验 RFC 6265 合法字节。
-func parseCookieValue(raw string) (string, bool) {
+func parseCookieValue(raw string) (value string, ok bool) {
 	if len(raw) > 1 && raw[0] == '"' && raw[len(raw)-1] == '"' {
 		raw = raw[1 : len(raw)-1]
 	}
-	for i := range len(raw) {
-		b := raw[i]
+	for _, b := range []byte(raw) {
 		if b < 0x20 || b >= 0x7f || b == '"' || b == ';' || b == '\\' {
-			return "", false
+			return
 		}
 	}
 	return raw, true
@@ -138,7 +138,7 @@ func (s *source) bindForm(r *http.Request, out reflect.Value, cache *FormCache) 
 	for _, f := range s.fields {
 		v := out.Field(f.index)
 
-		if !f.isFile {
+		if !f.isfile {
 			query := cache.Query(r)
 			if cache.err != nil {
 				return cache.err
@@ -156,7 +156,7 @@ func (s *source) bindForm(r *http.Request, out reflect.Value, cache *FormCache) 
 			return cache.err
 		}
 
-		if f.isFile { // 文件需要先解析 body；缺失保留 nil，单字段收到多文件报错。
+		if f.isfile { // 文件需要先解析 body；缺失保留 nil，单字段收到多文件报错。
 			var files []*multipart.FileHeader
 			if m := r.MultipartForm; m != nil {
 				files = m.File[f.key]

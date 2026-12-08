@@ -29,14 +29,18 @@
 
 | 场景 | mie | chi | gin | huma | fuego |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Text (GET /text) | 227.2 (32 / 2) | 421.5 (368 / 2) | **110.1 (48 / 1)** | 不适用 | 1294.0 (680 / 19) |
-| JSONHello (GET /hello) | 441.9 (49 / 4) | 552.4 (385 / 4) | **291.3 (33 / 3)** | 964.8 (280 / 9) | 1516.0 (641 / 18) |
-| JSONBody (POST /json) | **1225 (49 / 4)** | 1337 (497 / 5) | 2163 (817 / 17) | 6297 (1073 / 36) | 4209 (2074 / 33) |
-| BindSources (POST /full) | **1850 (481 / 8)** | 2150 (1130 / 11) | 2950 (1449 / 23) | 7670 (1682 / 46) | 5209 (2770 / 44) |
+| **Text (GET /text)** | 227.2 (32 / 2) | 421.5 (368 / 2) | **110.1 (48 / 1)** | 不适用 | 1294.0 (680 / 19) |
+| **JSONHello (GET /hello)** | 441.9 (49 / 4) | 552.4 (385 / 4) | **291.3 (33 / 3)** | 964.8 (280 / 9) | 1516.0 (641 / 18) |
+| **JSONBody (POST /json)** | **1225 (49 / 4)** | 1337 (497 / 5) | 2163 (817 / 17) | 6297 (1073 / 36) | 4209 (2074 / 33) |
+| **BindSources (POST /full)** | **1850 (481 / 8)** | 2150 (1130 / 11) | 2950 (1449 / 23) | 7670 (1682 / 46) | 5209 (2770 / 44) |
 
 > 口径：`0cc0afb`（2026-12-08）10 轮交错采样中位数，chi 挂 `middleware.Recoverer`、gin 用 `ReleaseMode + Recovery()`。
 
-纯路由匹配手写 Radix 树的 Gin 更快（Text 110.1 vs 227.2 ns），JSONHello 行 Gin 用固定 `c.JSON`、不做 `Accept` 协商与 `Vary: Accept`；与同用 `encoding/json/v2` 且挂 recovery 的 chi 相比，mie 四场景耗时全胜（快 8%–46%）且内存字节省 57%–91%。进入真实载荷后，mie 将 POST JSON 压至与空 GET 相同的 **49 B / 4 allocs**（比裸 stdlib 少 62% 字节），BindSources 字节与分配次数双双反超裸 stdlib 且耗时统计打平；JSONBody / BindSources 分别比 Gin 快 43% / 37%，是 Fuego 的 3.4 / 2.8 倍、Huma 的 5.1 / 4.2 倍。完整数据、stdlib 下限对照与复现命令见 [基准记录](docs/benchmark.md)。
+纯路由匹配手写 Radix 树的 Gin 更快（Text 110.1 vs 227.2 ns），JSONHello 行 Gin 用固定 `c.JSON`、不做 `Accept` 协商与 `Vary: Accept`。
+
+与同用 `encoding/json/v2` 且挂 recovery 的 chi 相比，mie 四场景耗时全胜（快 8%–46%）且内存字节省 57%–91%。进入真实载荷后，mie 将 POST JSON 压至与空 GET 相同的 **49 B / 4 allocs**（比裸 stdlib 少 62% 字节），BindSources 字节与分配次数双双反超裸 stdlib 且耗时统计打平。
+
+`JSONBody` / `BindSources` 分别比 Gin 快 43% / 37%，是 Fuego 的 3.4 / 2.8 倍、Huma 的 5.1 / 4.2 倍。完整数据、stdlib 下限对照与复现命令见 [基准记录](docs/benchmark.md)。
 
 ---
 

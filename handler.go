@@ -16,7 +16,7 @@ type HandlerFunc[IN, OUT any] func(c *Ctx, in IN) OUT
 // ctxHandler 把 HandlerFunc 适配成链元素 Handler：绑定输入、调用处理器、按 OUT 静态分流输出。
 func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 	var pool *sync.Pool
-	if t := reflect.TypeFor[IN](); t.Kind() == reflect.Struct && t.Size() > 0 && t.Size() <= 4<<10 {
+	if t := reflect.TypeFor[IN](); t.Kind() == reflect.Struct && t.Size() > 0 && t.Size() <= preallocBody {
 		pool = &sync.Pool{New: func() any { return new(IN) }}
 	}
 
@@ -26,8 +26,8 @@ func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 			p := pool.Get().(*IN)
 			err := c.Bind(p)
 			in, *p = *p, in // in 此时为零值，一行同时拷贝并清零 *p
-			pool.Put(p) // 不用 defer：Bind panic 时直接丢弃脏对象，且免热路径 defer 开销
-			if err != nil {
+			// put(p) 不用 defer：Bind panic 时直接丢弃脏对象，且免热路径 defer 开销。
+			if pool.Put(p); err != nil {
 				return err
 			}
 		} else if !xtype.Is[IN, struct{}]() {

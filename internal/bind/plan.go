@@ -24,7 +24,7 @@ type field struct {
 	index  int    // 字段下标
 	name   string // 仅用于错误文案
 	key    string // tag 值
-	isFile bool   // 字段承载上传文件
+	isfile bool   // 字段承载上传文件
 }
 
 // source 是一个来源：顺序即绑定顺序，后写覆盖先写，信任等级从低到高：
@@ -80,36 +80,34 @@ func scan(t reflect.Type) *Plan {
 	}}
 
 	for i := range t.NumField() {
-		sf := t.Field(i)
-		if !sf.IsExported() { // 未导出字段
+		f := t.Field(i)
+		if !f.IsExported() { // 未导出字段
 			continue
 		}
 
 		// 同一字段声明多个来源时生成多项，各自进入对应分组。
-		isFile := fileKind(sf.Type)
+		isfile := fileKind(f.Type)
 		for _, s := range p.sources {
 			tag := s.tag
-			v, _ := sf.Tag.Lookup(tag)
-			if v == "" {
+			v := f.Tag.Get(tag)
+
+			if v == "" || (isfile && tag != bindForm) {
+				// 无 tag 跳过；文件只从 multipart 的 form part 来，其它 tag 忽略。
 				continue
 			}
 
-			if isFile && tag != bindForm {
-				// 文件只从 multipart 的 form part 来；其它 tag 忽略，让同一个 IN 能复用到多种来源。
-				continue
-			}
-
-			if !isFile && !scalarKind(sf.Type) {
-				p.err = errors.New("field " + t.String() + "." + sf.Name + ": unsupported binding type " + sf.Type.String())
+			if !isfile && !scalarKind(f.Type) {
+				p.err = errors.New("field " + t.String() + "." + f.Name + ": unsupported binding type " + f.Type.String())
 				return p
 			}
 
-			s.fields = append(s.fields, field{index: i, name: sf.Name, key: v, isFile: isFile})
+			s.fields = append(s.fields, field{index: i, name: f.Name, key: v, isfile: isfile})
 		}
 	}
 
 	p.sources = slices.DeleteFunc(p.sources, func(s *source) bool {
 		return len(s.fields) == 0
 	})
+
 	return p
 }
