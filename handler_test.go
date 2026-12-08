@@ -450,7 +450,9 @@ func TestCtxHandlerRawStringTwoAllocs(t *testing.T) {
 
 // 锁定：值结构体 IN 池化复用时，嵌套切片/指针不串台，且绑定失败后清零归还不留脏字段。
 func TestCtxHandlerPoolIsolationAndResetOnError(t *testing.T) {
-	type sub struct{ V string `json:"v"` }
+	type sub struct {
+		V string `json:"v"`
+	}
 	type in struct {
 		Name string   `json:"name"`
 		Tags []string `json:"tags"`
@@ -491,7 +493,7 @@ func TestCtxHandlerPoolIsolationAndResetOnError(t *testing.T) {
 	rec3 := httptest.NewRecorder()
 	app.ServeHTTP(rec3, r3)
 	if rec3.Code != http.StatusOK || rec3.Body.String() != "" {
-		t.Fatalf("r3 = (%d, %q), want (200, "")", rec3.Code, rec3.Body.String())
+		t.Fatalf("r3 = (%d, %q), want (200, %q)", rec3.Code, rec3.Body.String(), "")
 	}
 	if saved.Name != "first" || len(saved.Tags) != 2 || saved.Tags[0] != "a" || saved.Sub == nil || saved.Sub.V != "s1" {
 		t.Fatalf("saved corrupted: %+v", saved)
