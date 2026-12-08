@@ -90,7 +90,7 @@ func (s *source) bindCookie(r *http.Request, out reflect.Value, _ *FormCache) (e
 		return
 	}
 
-	var one [1]string
+	var one [1]string // 跨字段复用安全：setValues 对切片总是新建分配，不持有 ss 底层数组
 	for _, f := range s.fields {
 		var ss []string
 		for _, line := range lines {

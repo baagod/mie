@@ -211,6 +211,7 @@ func (c *Ctx) write(v any) (err error) {
 	case []byte:
 		_, err = c.W.Write(v)
 	default:
+		// 必须静态字符串：fmt.Sprintf("%T", v) 会把参数 v 染成堆逃逸。
 		panic("mie: write expects string or []byte")
 	}
 	return

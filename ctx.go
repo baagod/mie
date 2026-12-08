@@ -121,6 +121,7 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 		return err
 	}
 
+	// 指针 IN 在 GET / 空 body 跳过 BindBody 后，仍需进 Decode 分配非 nil 内层对象。
 	if pl := c.route.plan(inType); pl == nil || pl.HasSources() || inType.Kind() == reflect.Pointer {
 		if err = bind.Decode(c.R, in, c.form.Type(c.ContentType(true)), pl); err != nil {
 			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {

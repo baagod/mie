@@ -26,7 +26,7 @@ func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 			p := pool.Get().(*IN)
 			err := c.Bind(p)
 			in, *p = *p, in // in 此时为零值，一行同时拷贝并清零 *p
-			pool.Put(p)
+			pool.Put(p) // 不用 defer：Bind panic 时直接丢弃脏对象，且免热路径 defer 开销
 			if err != nil {
 				return err
 			}
