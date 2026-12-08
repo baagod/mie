@@ -153,8 +153,8 @@ r.Handle("PROPFIND", "/dav/{path...}", propfind)
 - **HEAD 与 OPTIONS**：`GET` 自动匹配 `HEAD`；未注册的 `OPTIONS` 返回 `405` 并带 `Allow` 头，CORS 预检可通过 `Config.NoMatchHandler` 接管。
 - **中间件规则**：
   - `Use` 仅影响之后注册的路由；不调用 `c.Next()` 即短路返回。
-  - 中间件声明 `struct{}` 时匹配任意 `IN`；若声明具体 `IN`，同层后续路由必须使用相同 `IN`（否则注册期 `panic`）。
-  - `Group` 捕获创建时的中间件快照，父组后续 `Use` 不影响已建子组；`Run` / `RunListen` 仅在 `*App` 上可用。
+  - **强类型 `IN` 与绑定复用**：中间件声明 `struct{}` 时匹配任意 `IN`；声明具体 `IN` 时，同层后续路由必须使用相同 `IN`（否则注册期 `panic`，防误挂），且绑定结果按类型缓存、只解一次（`*IN` 的修改对下游可见）。
+  - **`Group` 快照与 `IN` 解耦**：`Group` 捕获创建时的中间件快照，但**不继承父层的 `IN` 约束**——横切强类型中间件（如公共请求头、租户参数）挂在父层，子组内路由仍可自由声明各自 `IN`；父组后续 `Use` 不影响已建子组。`Run` / `RunListen` 仅在 `*App` 上可用。
 
 ---
 
