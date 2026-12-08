@@ -12,7 +12,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Fixed
 
-- **`Ctx.Bind(nil)` 返回 400。** 以前纯 Body 路由命中预缓存空绑定计划时会跳过 nil 检查：中间件路径 panic、handler 路径静默返回 nil。
+- **`Ctx.Bind(nil)` 与 `Ctx.BindBody(nil)` 返回 400。** 以前目标为 nil 且请求带非空 body 时，读完 body 后会解引用空目标直接 panic；`Bind` 在 GET 或空 body 上只是碰巧被 `Decode` 的 nil 检查拦成 400，直接调 `BindBody` 则静默返回。现在两个入口都先判空，统一返回 400。
 
 ## [0.14.0] - 2026-12-08
 
