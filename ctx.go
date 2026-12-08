@@ -73,7 +73,9 @@ func newCtx(w http.ResponseWriter, req *http.Request, a *App) (c *Ctx) {
 // 流式响应或 Hijack 后继续写的处理器，归还后拿到的可能已是复用过的 Ctx。
 func (c *Ctx) release() *Ctx {
 	*c.W = ResponseWriter{}
-	clear(c.store)
+	if len(c.store) > 0 {
+		clear(c.store)
+	}
 	clear(c.bound)
 	clear(c.typed)
 
