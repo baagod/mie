@@ -494,16 +494,27 @@ func TestDecodeCookieRFC6265AndLimits(t *testing.T) {
 		t.Fatalf("huge Cookie SID = %q, want empty", gotHuge.SID)
 	}
 
-	// 反斜杠与内嵌引号属于 RFC 6265 非法字节，应被过滤
-	for _, hdr := range []string{`sid=bad\val`, `sid=bad"val`, "sid=badval"} {
+	// 反斜杠、孤立双引号与内嵌引号属于 RFC 6265 非法字节，应被过滤且不越界
+	for _, hdr := range []string{`sid=bad\val`, `sid=bad"val`, `sid="`, "sid=badval"} {
 		badReq := httptest.NewRequest(http.MethodGet, "/", nil)
 		badReq.Header.Set("Cookie", hdr)
-		var gotBad cookieIn
+		gotBad := cookieIn{SID: "keep"}
 		if err := bind.Decode(badReq, &gotBad, nil, nil); err != nil {
 			t.Fatalf("Decode(%q) err = %v", hdr, err)
 		}
-		if gotBad.SID != "" {
-			t.Fatalf("Decode(%q) SID = %q, want empty", hdr, gotBad.SID)
+		if gotBad.SID != "keep" {
+			t.Fatalf("Decode(%q) SID = %q, want kept %q", hdr, gotBad.SID, "keep")
 		}
+	}
+
+	// 空双引号 "" 合法，剥离引号后作为空值覆盖原字段
+	emptyReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	emptyReq.Header.Set("Cookie", `sid=""`)
+	gotEmpty := cookieIn{SID: "old"}
+	if err := bind.Decode(emptyReq, &gotEmpty, nil, nil); err != nil {
+		t.Fatalf("Decode(empty quoted) err = %v", err)
+	}
+	if gotEmpty.SID != "" {
+		t.Fatalf("Decode(empty quoted) SID = %q, want empty", gotEmpty.SID)
 	}
 }
