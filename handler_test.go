@@ -447,3 +447,53 @@ func TestCtxHandlerRawStringTwoAllocs(t *testing.T) {
 		t.Fatalf("ctxHandler[string] allocs = %v, want 2", allocs)
 	}
 }
+
+// 锁定：值结构体 IN 池化复用时，嵌套切片/指针不串台，且绑定失败后清零归还不留脏字段。
+func TestCtxHandlerPoolIsolationAndResetOnError(t *testing.T) {
+	type sub struct{ V string `json:"v"` }
+	type in struct {
+		Name string   `json:"name"`
+		Tags []string `json:"tags"`
+		Sub  *sub     `json:"sub"`
+		Page int      `form:"page"`
+	}
+
+	var saved in
+	app := New()
+	app.Post("/item", func(_ *Ctx, v in) string {
+		if saved.Name == "" {
+			saved = v
+		}
+		return v.Name
+	})
+
+	// 1. 首次请求带嵌套切片与指针
+	r1 := httptest.NewRequest(http.MethodPost, "/item?page=1", strings.NewReader(`{"name":"first","tags":["a","b"],"sub":{"v":"s1"}}`))
+	r1.Header.Set(HeaderContentType, MIMEJSON)
+	rec1 := httptest.NewRecorder()
+	app.ServeHTTP(rec1, r1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("r1 status = %d", rec1.Code)
+	}
+
+	// 2. 绑定失败（body 已写入 Name，但 form page 非法）
+	r2 := httptest.NewRequest(http.MethodPost, "/item?page=bad", strings.NewReader(`{"name":"dirty"}`))
+	r2.Header.Set(HeaderContentType, MIMEJSON)
+	rec2 := httptest.NewRecorder()
+	app.ServeHTTP(rec2, r2)
+	if rec2.Code != http.StatusBadRequest {
+		t.Fatalf("r2 status = %d, want 400", rec2.Code)
+	}
+
+	// 3. 再次请求（不带 name 字段），不应读到上次失败残留的 "dirty"，且 saved 不被覆写
+	r3 := httptest.NewRequest(http.MethodPost, "/item?page=2", strings.NewReader(`{}`))
+	r3.Header.Set(HeaderContentType, MIMEJSON)
+	rec3 := httptest.NewRecorder()
+	app.ServeHTTP(rec3, r3)
+	if rec3.Code != http.StatusOK || rec3.Body.String() != "" {
+		t.Fatalf("r3 = (%d, %q), want (200, "")", rec3.Code, rec3.Body.String())
+	}
+	if saved.Name != "first" || len(saved.Tags) != 2 || saved.Tags[0] != "a" || saved.Sub == nil || saved.Sub.V != "s1" {
+		t.Fatalf("saved corrupted: %+v", saved)
+	}
+}

@@ -1,6 +1,9 @@
 package mie
 
 import (
+	"reflect"
+	"sync"
+
 	"github.com/baagod/mie/internal/xtype"
 )
 
@@ -12,12 +15,27 @@ type HandlerFunc[IN, OUT any] func(c *Ctx, in IN) OUT
 
 // ctxHandler 把 HandlerFunc 适配成链元素 Handler：绑定输入、调用处理器、按 OUT 静态分流输出。
 func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
+	var pool *sync.Pool
+	if t := reflect.TypeFor[IN](); t.Kind() == reflect.Struct && t.Size() > 0 && t.Size() <= 4<<10 {
+		pool = &sync.Pool{New: func() any { return new(IN) }}
+	}
+
 	return func(c *Ctx) error {
 		var in IN
-		if !xtype.Is[IN, struct{}]() {
-			if err := c.Bind(&in); err != nil {
+		if pool != nil {
+			p := pool.Get().(*IN)
+			err := c.Bind(p)
+			in, *p = *p, in // in 此时为零值，一行同时拷贝并清零 *p
+			pool.Put(p)
+			if err != nil {
 				return err
 			}
+		} else if !xtype.Is[IN, struct{}]() {
+			var tmp IN // 作用域隔离在 else 内，避免池化路径上的 in 逃逸
+			if err := c.Bind(&tmp); err != nil {
+				return err
+			}
+			in = tmp
 		}
 
 		if xtype.Is[OUT, error]() {
