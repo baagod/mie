@@ -197,7 +197,7 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 // 默认可能复用 Ctx 内部缓冲，仅在本次请求生命周期内有效；传 clone=true 时返回独立副本，可跨请求留存。
 func (c *Ctx) Body(clone ...bool) (b []byte, err error) {
 	b, err = c.readBody()
-	if err == nil && len(clone) > 0 && clone[0] && c.body.pooled {
+	if c.body.pooled && len(clone) > 0 && clone[0] {
 		c.body.b = bytes.Clone(b)
 		c.body.pooled = false
 		b = c.body.b

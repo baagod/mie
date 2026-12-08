@@ -924,6 +924,12 @@ func TestBodyCloneDetachesFromPooledBuffer(t *testing.T) {
 	}
 	poolPtr := &bPool[0]
 
+	// 显式传 false 仍复用池化缓冲，不触发克隆
+	bFalse, err := c.Body(false)
+	if err != nil || &bFalse[0] != poolPtr {
+		t.Fatalf("Body(false) ptr=%p/%p err=%v, want pooled buffer", &bFalse[0], poolPtr, err)
+	}
+
 	b1, err := c.Body(true)
 	if err != nil || string(b1) != "hello world" {
 		t.Fatalf("Body(true) = (%q, %v)", b1, err)
