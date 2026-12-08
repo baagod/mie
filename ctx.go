@@ -121,6 +121,8 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 		return err
 	}
 
+	// 有位置来源（或未命中预规划）进 Decode 覆盖 body 并按需分配 *T；
+	// 纯 body 路由跳过 Decode，但 GET / 空 body 跳过 BindBody 后，*T 仍需在此补分配。
 	if p := c.route.plan(typeIn); p == nil || p.HasSources() {
 		if err = bind.Decode(c.R, in, c.form.Type(c.ContentType(true)), p); err != nil {
 			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
