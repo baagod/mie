@@ -41,6 +41,11 @@ type Plan struct {
 	err     error
 }
 
+// HasSources 报告该绑定方案是否包含任何位置来源（form/cookie/header/path）。
+func (p *Plan) HasSources() bool {
+	return p != nil && len(p.sources) > 0
+}
+
 // PlanFor 取类型的绑定方案；指针按元素类型规划，多层指针是声明错误。并发首批请求可能各自扫描一次，结果一致。
 func PlanFor(t reflect.Type) (p *Plan, err error) {
 	if t.Kind() == reflect.Pointer {

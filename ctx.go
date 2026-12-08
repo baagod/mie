@@ -117,18 +117,20 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 		return err
 	}
 
-	if err = bind.Decode(c.R, in, c.form.Type(c.ContentType(true)), c.route.plan(inType)); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return Status413RequestEntityTooLarge()
+	if pl := c.route.plan(inType); pl == nil || pl.HasSources() || inType.Kind() == reflect.Pointer {
+		if err = bind.Decode(c.R, in, c.form.Type(c.ContentType(true)), pl); err != nil {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				return Status413RequestEntityTooLarge()
+			}
+			if _, ok := errors.AsType[*Error](err); ok {
+				return err
+			}
+			// 表单体在 bind.Decode 内读取：客户端取消（499）与 body 读错（500）原样透传，不当 400。
+			if errors.Is(err, context.Canceled) || errors.Is(err, c.body.err) {
+				return err
+			}
+			return Status400BadRequest(err.Error())
 		}
-		if _, ok := errors.AsType[*Error](err); ok {
-			return err
-		}
-		// 表单体在 bind.Decode 内读取：客户端取消（499）与 body 读错（500）原样透传，不当 400。
-		if errors.Is(err, context.Canceled) || errors.Is(err, c.body.err) {
-			return err
-		}
-		return Status400BadRequest(err.Error())
 	}
 
 	if c.index < c.route.len()-1 {

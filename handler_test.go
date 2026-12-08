@@ -499,3 +499,49 @@ func TestCtxHandlerPoolIsolationAndResetOnError(t *testing.T) {
 		t.Fatalf("saved corrupted: %+v", saved)
 	}
 }
+
+type panicAfterDirtyUnmarshal struct {
+	Name  string `json:"name"`
+	Boom  bool   `json:"boom"`
+}
+
+func (p *panicAfterDirtyUnmarshal) UnmarshalJSON(b []byte) error {
+	type alias panicAfterDirtyUnmarshal
+	var a alias
+	if err := json.Unmarshal(b, &a); err != nil {
+		return err
+	}
+	*p = panicAfterDirtyUnmarshal(a)
+	if p.Boom {
+		panic("boom during bind")
+	}
+	return nil
+}
+
+// 锁定：值结构体 IN 池化复用时，Bind 阶段 panic 不会把已部分写入的脏对象归还进池。
+func TestCtxHandlerPoolDropsDirtyOnBindPanic(t *testing.T) {
+	app := New(Config{Logger: slog.New(slog.DiscardHandler)})
+	app.Post("/panic-bind", func(_ *Ctx, v panicAfterDirtyUnmarshal) string {
+		return v.Name
+	})
+
+	// 1. 触发 UnmarshalJSON 写入 Name="leaked" 后 panic（由 recoverer 转 500）
+	r1 := httptest.NewRequest(http.MethodPost, "/panic-bind", strings.NewReader(`{"name":"leaked","boom":true}`))
+	r1.Header.Set(HeaderContentType, MIMEJSON)
+	rec1 := httptest.NewRecorder()
+	app.ServeHTTP(rec1, r1)
+	if rec1.Code != http.StatusInternalServerError {
+		t.Fatalf("r1 status = %d, want 500", rec1.Code)
+	}
+
+	// 2. 随后空 JSON 请求不应读到上次 panic 残留的 "leaked"
+	for range 16 {
+		r2 := httptest.NewRequest(http.MethodPost, "/panic-bind", strings.NewReader(`{}`))
+		r2.Header.Set(HeaderContentType, MIMEJSON)
+		rec2 := httptest.NewRecorder()
+		app.ServeHTTP(rec2, r2)
+		if rec2.Code != http.StatusOK || rec2.Body.String() != "" {
+			t.Fatalf("r2 = (%d, %q), want (200, %q)", rec2.Code, rec2.Body.String(), "")
+		}
+	}
+}
