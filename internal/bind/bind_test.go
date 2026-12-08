@@ -493,4 +493,17 @@ func TestDecodeCookieRFC6265AndLimits(t *testing.T) {
 	if gotHuge.SID != "" {
 		t.Fatalf("huge Cookie SID = %q, want empty", gotHuge.SID)
 	}
+
+	// 反斜杠与内嵌引号属于 RFC 6265 非法字节，应被过滤
+	for _, hdr := range []string{`sid=bad\val`, `sid=bad"val`, "sid=badval"} {
+		badReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		badReq.Header.Set("Cookie", hdr)
+		var gotBad cookieIn
+		if err := bind.Decode(badReq, &gotBad, nil, nil); err != nil {
+			t.Fatalf("Decode(%q) err = %v", hdr, err)
+		}
+		if gotBad.SID != "" {
+			t.Fatalf("Decode(%q) SID = %q, want empty", hdr, gotBad.SID)
+		}
+	}
 }

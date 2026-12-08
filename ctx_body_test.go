@@ -864,3 +864,50 @@ func TestBodyPastDeclaredLengthAboveLimitDoesNotRetain(t *testing.T) {
 		t.Fatalf("cap(bodyBuf) = %d, want %d (oversized expanded buffer leaked into pool)", cap(c.body.buf), cap1)
 	}
 }
+
+type errAfterReader struct {
+	data []byte
+	done bool
+	err  error
+}
+
+func (r *errAfterReader) Read(p []byte) (int, error) {
+	if !r.done {
+		r.done = true
+		n := copy(p, r.data)
+		return n, nil
+	}
+	return 0, r.err
+}
+
+// 锁定：读取中途报错时，不把这次新建的缓冲回写覆盖已预热的 bodyBuf。
+func TestBodyReadErrorDoesNotOverwritePooledBuffer(t *testing.T) {
+	app := New()
+	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello")), app)
+
+	b1, err := c.Body()
+	if err != nil || string(b1) != "hello" {
+		t.Fatalf("warmup Body() = (%q, %v)", b1, err)
+	}
+	ptr1 := &b1[0]
+	cap1 := cap(b1)
+
+	req := httptest.NewRequest(http.MethodPost, "/", &errAfterReader{data: []byte("part"), err: io.ErrUnexpectedEOF})
+	req.ContentLength = 64 // 比 cap1 大，会触发新 make([]byte, 0, 65)
+	c.release()
+	c.reset(httptest.NewRecorder(), req, app)
+
+	if _, err := c.Body(); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("Body() err = %v, want io.ErrUnexpectedEOF", err)
+	}
+	if cap(c.body.buf) != cap1 {
+		t.Fatalf("cap(bodyBuf) = %d after read error, want preserved %d", cap(c.body.buf), cap1)
+	}
+
+	c.release()
+	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("yo")), app)
+	b3, err := c.Body()
+	if err != nil || string(b3) != "yo" || &b3[0] != ptr1 {
+		t.Fatalf("after error: Body() = (%q, %v) ptr=%p/%p", b3, err, &b3[0], ptr1)
+	}
+}
