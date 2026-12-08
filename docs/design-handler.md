@@ -79,7 +79,7 @@
 - `+json`/`+xml` 这类结构化后缀（如 `application/vnd.api+json`）回退到同 top-level 的基类型解码器。
 - 键名语义由解码器决定。内置 JSON 走 `encoding/json/v2`：无 tag 字段按 Go 字段名参与，键名大小写敏感；未知键默认忽略，需要严格拒绝时替换 `Config.Codecs.JSON.Decode`。
 - 找到解码器才读 `c.Body()` 解码。body 默认上限 1 MiB（`Config.MaxBodyBytes`，负值关闭；multipart 不适用，见「上传大小」），超限 413；解码失败 400。
-- `c.Body()` 对不超过 4 KiB 的定长请求体会复用池化 `Ctx` 内部缓冲，返回的切片仅在本次请求生命周期内有效；跨请求留存或交给异步 goroutine 需自行 `bytes.Clone`。
+- `c.Body()` 对不超过 4 KiB 的定长请求体会复用池化 `Ctx` 内部缓冲，返回的切片仅在本次请求生命周期内有效；跨请求留存或交给异步 goroutine 请传 `c.Body(true)`。
 - multipart 的值与不超过 32 MiB 的文件留在内存，超出部分写到磁盘临时文件，请求结束统一删除（handler 自行解析产生的临时文件也一并删除）。
 - `struct{}` 不绑不读 body；`*T` 由框架在解码 body 前分配，handler 拿到非 nil（含 `null` body）；`c.Bind(nil)` 在入口直接返回 400。
 

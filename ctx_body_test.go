@@ -911,3 +911,67 @@ func TestBodyReadErrorDoesNotOverwritePooledBuffer(t *testing.T) {
 		t.Fatalf("after error: Body() = (%q, %v) ptr=%p/%p", b3, err, &b3[0], ptr1)
 	}
 }
+
+// 锁定：Body(true) 返回脱离池化缓冲的独立副本，跨请求不被覆写，且不破坏 bodyBuf 复用与同请求缓存。
+func TestBodyCloneDetachesFromPooledBuffer(t *testing.T) {
+	app := New()
+	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello world")), app)
+
+	// 先默认读（命中池化缓冲），再传 true 脱离
+	bPool, err := c.Body()
+	if err != nil || string(bPool) != "hello world" {
+		t.Fatalf("Body() = (%q, %v)", bPool, err)
+	}
+	poolPtr := &bPool[0]
+
+	b1, err := c.Body(true)
+	if err != nil || string(b1) != "hello world" {
+		t.Fatalf("Body(true) = (%q, %v)", b1, err)
+	}
+	if &b1[0] == poolPtr {
+		t.Fatalf("Body(true) still aliases pooled buffer %p", poolPtr)
+	}
+
+	// 同请求内再次调 Body(true) 复用已脱离的缓存，不再重复拷贝
+	b2, err := c.Body(true)
+	if err != nil || &b2[0] != &b1[0] {
+		t.Fatalf("second Body(true) ptr=%p/%p err=%v, want same detached slice", &b2[0], &b1[0], err)
+	}
+
+	// 归还并复用到下个请求：池化缓冲仍被复用，但之前 clone 的 b1 内容不受影响
+	c.release()
+	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("next req")), app)
+
+	bNext, err := c.Body()
+	if err != nil || string(bNext) != "next req" {
+		t.Fatalf("next Body() = (%q, %v)", bNext, err)
+	}
+	if &bNext[0] != poolPtr {
+		t.Fatalf("bodyBuf not preserved after clone: ptr=%p/%p", &bNext[0], poolPtr)
+	}
+	if string(b1) != "hello world" {
+		t.Fatalf("cloned slice corrupted after next request: got %q, want %q", b1, "hello world")
+	}
+}
+
+// 锁定：大包/chunked 本身独立分配，Body(true) 不重复拷贝；读错时原样返回错误。
+func TestBodyCloneNonPooledAndError(t *testing.T) {
+	app := New()
+	large := strings.Repeat("x", preallocBody+10)
+	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(large)), app)
+
+	b1, err := c.Body()
+	if err != nil || len(b1) != len(large) {
+		t.Fatalf("large Body() len=%d err=%v", len(b1), err)
+	}
+	b2, err := c.Body(true)
+	if err != nil || &b2[0] != &b1[0] {
+		t.Fatalf("large Body(true) copied non-pooled slice: ptr=%p/%p err=%v", &b2[0], &b1[0], err)
+	}
+
+	c.release()
+	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", bodyErrorReader{}), app)
+	if _, err := c.Body(true); err == nil {
+		t.Fatalf("Body(true) on error reader = nil, want error")
+	}
+}

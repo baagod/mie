@@ -32,7 +32,7 @@ Text 有五家有对等出口：huma 只能返回 `struct{ContentType string; Bo
 
 ## 怎么读
 
-- **为什么 POST 分配能低于裸 stdlib**：mie 池化复用了 `<= 4 KiB` 定长请求体缓冲（`Ctx.Body()` 仅在本次请求生命周期内有效，跨请求留存需 `bytes.Clone`）与值结构体 `*IN`，并零分配扫描 `Cookie` 头；而手写 stdlib 的 `json.UnmarshalRead` 与 `r.Cookie` 每次请求都走独立分配。
+- **为什么 POST 分配能低于裸 stdlib**：mie 池化复用了 `<= 4 KiB` 定长请求体缓冲（`Ctx.Body()` 仅在本次请求生命周期内有效，跨请求留存传 `c.Body(true)`）与值结构体 `*IN`，并零分配扫描 `Cookie` 头；而手写 stdlib 的 `json.UnmarshalRead` 与 `r.Cookie` 每次请求都走独立分配。
 - **环境不同**：本轮是 Linux 2 vCPU 容器上的 Xeon 6985P-C，和 2026-12-06 的 Windows/i7 旧记录不是同一台机器；绝对值和跨库倍率都不能与旧表直接比，旧表只作历史存档。
 - **工作量不同**：huma 的 JSONBody 与 BindSources 含每请求 schema 校验；chi、gin 与 fuego 的 BindSources 解码 `bodyIn` 后手动读 query、header、cookie（与 mie/huma 的声明式四来源绑定等价）；stdlib 是手写下限，无 recover、无内容协商、无中间件。
 - **JSON 引擎不同**：mie、stdlib 与 chi 用 `encoding/json/v2`，gin v1.12.0、huma v2.41.0、fuego v0.21.0 默认用 `encoding/json` v1；与 gin / huma / fuego 的耗时与分配差里含引擎代差，不全是框架开销。剥离引擎代差后的纯框架税直接看 chi vs mie。

@@ -1,6 +1,7 @@
 package mie
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/hex"
@@ -30,9 +31,10 @@ type boundSlot struct {
 // reqBody 缓存 Body 的读取结果：字节与错误一起保存，保证重复调用语义一致。
 // 零值（b == nil 且 err == nil）表示还没读过；读取结束时两者至少有一个非 nil。
 type reqBody struct {
-	b   []byte
-	err error
-	buf []byte // 跨请求复用的请求体缓冲（上限 preallocBody+1，由 Body 按需分配）
+	b      []byte
+	err    error
+	buf    []byte // 跨请求复用的请求体缓冲（上限 preallocBody+1，由 readBody 按需分配）
+	pooled bool   // b 是否直接指向 buf
 }
 
 // Ctx 是一次请求的上下文，包装响应写入器与请求，并承载中间件游标。
@@ -64,7 +66,7 @@ type Ctx struct {
 func newCtx(w http.ResponseWriter, req *http.Request, a *App) (c *Ctx) {
 	if c, _ = a.pool.Get().(*Ctx); c == nil {
 		c = &Ctx{W: new(ResponseWriter)}
-		c.form.Body = c.Body
+		c.form.Body = c.readBody
 	}
 	return c.reset(w, req, a)
 }
@@ -162,7 +164,7 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 	}
 
 	var b []byte
-	if b, err = c.Body(); err != nil {
+	if b, err = c.readBody(); err != nil {
 		return fmt.Errorf("mie: bind body: %w", err)
 	}
 
@@ -192,8 +194,19 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 }
 
 // Body 返回请求体：首次调用读取并缓存，后续调用返回同一份结果（包括读取错误）。
-// 返回的切片可能复用 Ctx 内部缓冲，仅在本次请求生命周期内有效；跨请求留存需自行 bytes.Clone。
-func (c *Ctx) Body() (b []byte, err error) {
+// 默认可能复用 Ctx 内部缓冲，仅在本次请求生命周期内有效；传 clone=true 时返回独立副本，可跨请求留存。
+func (c *Ctx) Body(clone ...bool) (b []byte, err error) {
+	b, err = c.readBody()
+	if err == nil && len(clone) > 0 && clone[0] && c.body.pooled {
+		c.body.b = bytes.Clone(b)
+		c.body.pooled = false
+		b = c.body.b
+	}
+	return
+}
+
+// readBody 读取并缓存请求体，<= preallocBody 的定长请求复用 c.body.buf。
+func (c *Ctx) readBody() (b []byte, err error) {
 	if c.body.b != nil || c.body.err != nil {
 		return c.body.b, c.body.err
 	}
@@ -204,8 +217,7 @@ func (c *Ctx) Body() (b []byte, err error) {
 	withinLimit := maxBody <= 0 || n <= maxBody
 
 	if fitsPrealloc && withinLimit {
-		// 按声明的长度预分配容量，读到 EOF 为止。
-		// 容量留 1 字节余量，让「长度正好」的常见情况在 EOF 处不再扩容。
+		// 容量多留 1 字节，避免长度正好时在 EOF 读前多扩一次容。
 		need := int(n) + 1
 		if cap(c.body.buf) >= need {
 			b = c.body.buf[:0]
@@ -225,9 +237,10 @@ func (c *Ctx) Body() (b []byte, err error) {
 				break
 			}
 		}
-		// 仅在读取成功且未超上限时回写（防解压中间件把小包撑大后常驻池中）。
+		// 仅读取成功且未超上限时回写（防解压中间件把小包撑大后常驻池中）。
 		if err == nil && cap(b) <= preallocBody+1 {
 			c.body.buf = b[:0]
+			c.body.pooled = true
 		}
 	} else {
 		// 大包或 chunked 单独读取，不覆盖已预热的 c.body.buf。
