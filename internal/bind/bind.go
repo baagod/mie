@@ -1,197 +1,207 @@
 package bind
 
 import (
-	"encoding"
 	"errors"
 	"mime/multipart"
+	"net/http"
+	"net/textproto"
 	"reflect"
-	"slices"
-	"strconv"
+	"strings"
 )
 
-// multipartMemory = 32M：multipart 的值与小文件驻留内存的上限，
-// 超出部分标准库写到磁盘临时文件。数值取标准库内部默认值 defaultMaxMemory（32 << 20，未导出）；
-// 传 0 不会回落到该默认值，而是全部写盘。
-const multipartMemory = 32 << 20
+const maxCookies = 3000 // 对齐 net/http 默认 Cookie 数量上限，防恶意超长头 DoS
 
-var (
-	fileHeaderType  = reflect.TypeFor[*multipart.FileHeader]()
-	fileHeadersType = reflect.TypeFor[[]*multipart.FileHeader]()
-	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
-)
+var ErrNil = errors.New("bind: destination must be a non-nil pointer to IN")
 
-// Parse 把一组参数值解析成 T：标量取第一个，切片/数组写入全部，指针按需分配。
-// 失败返回零值：数组是逐元素写入的，半截结果不能交给丢弃 err 的调用方。
-func Parse[T any](s []string) (v T, err error) {
-	if err = setValues(reflect.ValueOf(&v).Elem(), s); err != nil {
-		var zero T
-		return zero, err
-	}
-	return
-}
-
-// ParseFile 从已解析的 multipart 表单取文件字段并解析成 T。
-// T 必须是 *multipart.FileHeader 或 []*multipart.FileHeader；缺失返回零值。
-func ParseFile[T any](m *multipart.Form, name string) (v T, err error) {
-	dst := reflect.ValueOf(&v).Elem()
-	if !fileKind(dst.Type()) {
-		return v, errors.New("ParseFile requires *multipart.FileHeader or []*multipart.FileHeader")
+// Decode 把请求里的位置来源写进 in；in 必须是 *IN。
+// cache 为 nil 时用一次性缓存，p 为 nil 时按 IN 查表；传入已缓存方案时跳过查表。
+func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err error) {
+	if in == nil {
+		return ErrNil
 	}
 
-	if m != nil {
-		if err = setFiles(dst, m.File[name]); err != nil {
-			return v, err
+	if p == nil {
+		if p, err = PlanFor(reflect.TypeFor[IN]()); err != nil {
+			return err
 		}
 	}
 
-	return
-}
-
-// IsFile 报告 T 是否为文件类型：*multipart.FileHeader 或 []*multipart.FileHeader。
-func IsFile[T any]() bool {
-	return fileKind(reflect.TypeFor[T]())
-}
-
-// setFiles 把文件列表写入 v：文件切片整体替换并复制 slice，
-// 避免 handler 替换元素时反向改到 MultipartForm 里用于清理的列表；*FileHeader 本身仍共享。
-// 单文件要求至多一个。
-func setFiles(v reflect.Value, files []*multipart.FileHeader) (err error) {
-	if v.Type() == fileHeadersType {
-		v.Set(reflect.ValueOf(slices.Clone(files)))
+	v := Deref(in) // 指针 IN 在此按需分配内层 T
+	if !p.HasSources() {
 		return
 	}
 
-	switch len(files) {
-	case 0:
-		v.SetZero()
-	case 1:
-		v.Set(reflect.ValueOf(files[0]))
-	default:
-		return errors.New("multiple files for single field")
+	if cache == nil {
+		cache = &FormCache{}
 	}
 
-	return
+	if err = p.bindForm(r, v, cache); err != nil {
+		return
+	}
+
+	if err = p.bindFile(r, v, cache); err != nil {
+		return
+	}
+
+	if err = p.bindCookie(r, v); err != nil {
+		return
+	}
+
+	if err = p.bindHeader(r, v); err != nil {
+		return
+	}
+
+	return p.bindPath(r, v)
 }
 
-// setValues 把一组字符串写入 v：命名类型交给 TextUnmarshaler 整体解析、指针按需分配，
-// 其余按形状分发——标量取第一个，切片整体替换，数组按序覆盖（多余丢弃、不足补零）。
-func setValues(v reflect.Value, s []string) (err error) {
-	if len(s) == 0 {
-		return
-	}
-
-	// 命名切片/数组（如 net.IP）必须整体解析，不能进 Slice 分支被拆成元素；
-	// 其它形状由 setScalar 自己判定，这里跳过，免得每个标量多付一次 Implements。
-	if v.Kind() == reflect.Slice || v.Kind() == reflect.Array {
-		if ok, e := unmarshalText(v, s[0]); ok {
-			return e
-		}
-	}
-
-	if v.Kind() == reflect.Pointer { // 解析成功后再分配
-		p := reflect.New(v.Type().Elem())
-		if err = setValues(p.Elem(), s); err == nil {
-			v.Set(p)
-		}
-		return
-	}
-
-	switch v.Kind() {
-	case reflect.Slice:
-		ss := reflect.MakeSlice(v.Type(), len(s), len(s))
-		for i := range s {
-			if err = setScalar(ss.Index(i), s[i]); err != nil {
+// bindPath 绑定路由路径参数；索引取址避免复制 64B field，单值复用栈上 [1]string 零分配。
+func (p *Plan) bindPath(r *http.Request, out reflect.Value) (err error) {
+	var one [1]string
+	for i := range p.path {
+		f := &p.path[i]
+		if v := r.PathValue(f.key); v != "" {
+			one[0] = v
+			if err = f.set(out, tagPath, one[:1]); err != nil {
 				return
 			}
 		}
-		v.Set(ss)
-	case reflect.Array:
-		// 先清零：来源值不足时尾部保持零，也清掉前一个来源写的残留。
-		v.SetZero()
-		for i := range min(len(s), v.Len()) {
-			if err = setScalar(v.Index(i), s[i]); err != nil {
+	}
+	return
+}
+
+// bindHeader 按注册期已规范化的 f.key 直接查 r.Header 写入。
+func (p *Plan) bindHeader(r *http.Request, out reflect.Value) (err error) {
+	for i := range p.header {
+		f := &p.header[i]
+		if err = f.set(out, tagHeader, r.Header[f.key]); err != nil {
+			return
+		}
+	}
+	return
+}
+
+// bindCookie 零分配扫描 Cookie 头（IndexByte 切分 ; 与 =），对齐 net/http RFC 6265 校验与 maxCookies 上限。
+func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
+	if len(p.cookie) == 0 {
+		return
+	}
+
+	lines := r.Header["Cookie"]
+	if len(lines) == 0 {
+		return
+	}
+
+	var count int
+	for _, line := range lines {
+		count += strings.Count(line, ";") + 1
+	}
+
+	if count > maxCookies {
+		return
+	}
+
+	// parseValue 对齐 net/http：剥去外层成对双引号并校验 RFC 6265 合法字节。
+	parseValue := func(raw string) (value string, ok bool) {
+		if len(raw) > 1 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+			raw = raw[1 : len(raw)-1]
+		}
+		for _, b := range []byte(raw) {
+			if b < 0x20 || b >= 0x7f || b == '"' || b == ';' || b == '\\' {
 				return
 			}
 		}
-	default:
-		return setScalar(v, s[0])
+		return raw, true
+	}
+
+	var one [1]string // 跨字段复用安全：setValues 对切片总是新建分配，不持有 ss 底层数组
+	scan := func(key string) (ss []string) {
+		for _, line := range lines {
+			for line != "" {
+				var part string
+				if i := strings.IndexByte(line, ';'); i >= 0 {
+					part, line = line[:i], line[i+1:]
+				} else {
+					part, line = line, ""
+				}
+				trimmed := textproto.TrimString(part)
+				i := strings.IndexByte(trimmed, '=')
+				if i < 0 || textproto.TrimString(trimmed[:i]) != key {
+					continue
+				}
+				if val, ok := parseValue(trimmed[i+1:]); ok {
+					if len(ss) == 0 {
+						one[0], ss = val, one[:1]
+					} else {
+						ss = append(ss, val)
+					}
+				}
+			}
+		}
+		return ss
+	}
+
+	for i := range p.cookie {
+		f := &p.cookie[i]
+		if err = f.set(out, tagCookie, scan(f.key)); err != nil {
+			return
+		}
 	}
 
 	return
 }
 
-// setScalar 把字符串解析成标量写入；内置类型解析失败不写，TextUnmarshaler 是否已写由实现决定。
-func setScalar(v reflect.Value, s string) (err error) {
-	// 逐元素路径（[]time.Time 等）与标量路径共用同一判定。
-	if ok, e := unmarshalText(v, s); ok {
-		return e
+// bindForm 按 query 优先于 form 的顺序绑定文本参数；URL 命中时不读 body，文本非法先于 bindFile 早退。
+func (p *Plan) bindForm(r *http.Request, out reflect.Value, cache *FormCache) (err error) {
+	if len(p.form) == 0 {
+		return
 	}
 
-	switch v.Kind() {
-	case reflect.String:
-		v.SetString(s)
-	case reflect.Bool:
-		var b bool
-		if b, err = strconv.ParseBool(s); err == nil {
-			v.SetBool(b)
+	if cache.parseQuery(r); cache.err != nil {
+		return cache.err
+	}
+
+	for i := range p.form {
+		f := &p.form[i]
+		ss, ok := cache.q.lookup(f.key, &cache.vals)
+		if !ok { // URL 命中时不读 body
+			if cache.parseForm(r); cache.err != nil {
+				return cache.err
+			}
+			// 文件 part 不进 PostForm，声明成非文件类型只会静默得到零值。
+			if m := r.MultipartForm; m != nil && len(m.File[f.key]) > 0 {
+				return f.err(tagForm, errors.New("file part must bind to *multipart.FileHeader"))
+			}
+			ss, _ = cache.f.lookup(f.key, &cache.vals)
 		}
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		var n int64
-		if n, err = strconv.ParseInt(s, 10, v.Type().Bits()); err == nil {
-			v.SetInt(n)
+		if err = f.set(out, tagForm, ss); err != nil {
+			return
 		}
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		var n uint64
-		if n, err = strconv.ParseUint(s, 10, v.Type().Bits()); err == nil {
-			v.SetUint(n)
-		}
-	case reflect.Float32, reflect.Float64:
-		var f float64
-		if f, err = strconv.ParseFloat(s, v.Type().Bits()); err == nil {
-			v.SetFloat(f)
-		}
-	default:
-		return errors.New("unsupported scalar kind " + v.Kind().String())
 	}
 
 	return
 }
 
-// scalarKind 判断字段类型能否逐元素解析；指针逐层拆开，切片、数组看元素类型。
-// 实现 encoding.TextUnmarshaler 的类型（time.Time、netip.Addr、net.IP 等）也算标量。
-func scalarKind(t reflect.Type) bool {
-	if t.Kind() == reflect.Pointer {
-		return scalarKind(t.Elem())
+// bindFile 绑定 multipart 上传文件，并对缺失文件字段执行清零以防 JSON/XML body 伪造 FileHeader。
+func (p *Plan) bindFile(r *http.Request, out reflect.Value, cache *FormCache) (err error) {
+	if len(p.file) == 0 {
+		return
 	}
 
-	if t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
-		if reflect.PointerTo(t).Implements(textUnmarshaler) {
-			return true // 命名切片/数组（net.IP）整体解析
+	if cache.parseForm(r); cache.err != nil {
+		return cache.err
+	}
+
+	var files map[string][]*multipart.FileHeader
+	if r.MultipartForm != nil {
+		files = r.MultipartForm.File
+	}
+
+	for i := range p.file {
+		f := &p.file[i]
+		if err = f.setFile(out, files[f.key]); err != nil {
+			return
 		}
-		t = t.Elem()
 	}
 
-	switch t.Kind() {
-	case reflect.String, reflect.Bool,
-		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
-		reflect.Float32, reflect.Float64:
-		return true
-	default:
-		return reflect.PointerTo(t).Implements(textUnmarshaler)
-	}
-}
-
-// fileKind 判断字段是否承载上传文件：单文件或文件切片。
-func fileKind(t reflect.Type) bool {
-	return t == fileHeaderType || t == fileHeadersType
-}
-
-// unmarshalText 报告 v 能否整体交给 TextUnmarshaler，并返回其结果。
-// 只有命名类型可能有方法集，PkgPath 为空先挡掉，省掉每值一次 Implements。
-func unmarshalText(v reflect.Value, s string) (bool, error) {
-	if v.Type().PkgPath() == "" || !v.CanAddr() || !v.Addr().Type().Implements(textUnmarshaler) {
-		return false, nil
-	}
-	return true, v.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(s))
+	return
 }

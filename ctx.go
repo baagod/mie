@@ -85,7 +85,7 @@ func (c *Ctx) release() *Ctx {
 		bound: c.bound[:0],
 		typed: c.typed[:0],
 		body:  reqBody{buf: c.body.buf}, // 回写时已保证 len==0 且 cap<=preallocBody+1
-		form:  bind.FormCache{Body: c.form.Body},
+		form:  c.form.Reset(),
 	}
 
 	return c
@@ -125,17 +125,7 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 	// 纯 body 路由跳过 Decode，但 GET / 空 body 跳过 BindBody 后，*T 仍需在此补分配。
 	if p := c.route.plan(typeIn); p == nil || p.HasSources() {
 		if err = bind.Decode(c.R, in, c.form.Type(c.ContentType(true)), p); err != nil {
-			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-				return Status413RequestEntityTooLarge()
-			}
-			if _, ok := errors.AsType[*Error](err); ok {
-				return err
-			}
-			// 表单体在 bind.Decode 内读取：客户端取消（499）与 body 读错（500）原样透传，不当 400。
-			if errors.Is(err, context.Canceled) || errors.Is(err, c.body.err) {
-				return err
-			}
-			return Status400BadRequest(err.Error())
+			return c.bindErr(err)
 		}
 	} else if typeIn.Kind() == reflect.Pointer {
 		bind.Deref(in)
@@ -146,6 +136,22 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 	}
 
 	return
+}
+
+// bindErr 把 bind.Decode 返回的错误映射为 HTTP 错误：
+// 超限转 413、已有 *Error 与客户端取消/body 读错原样透传，其余按 400 处理。
+func (c *Ctx) bindErr(err error) error {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return Status413RequestEntityTooLarge()
+	}
+	if _, ok := errors.AsType[*Error](err); ok {
+		return err
+	}
+	// 表单体在 bind.Decode 内读取：客户端取消（499）与 body 读错（500）原样透传，不当 400。
+	if errors.Is(err, context.Canceled) || errors.Is(err, c.body.err) {
+		return err
+	}
+	return Status400BadRequest(err.Error())
 }
 
 // BindBody 按 Content-Type 解码 body；GET/HEAD 不读 body。
@@ -360,10 +366,17 @@ func (c *Ctx) ContentType(parsed ...bool) string {
 	}
 
 	if ct := canonHeader(c.R.Header, HeaderContentType); ct != c.ctRaw {
-		c.ctRaw, c.ct = ct, ct
-		// ct 不在编码表里才解析，因为 ParseMediaType 会无条件创建一个参数 map。
-		if _, ok := c.app.config.Codecs.entries[ct]; !ok {
-			c.ct, _, _ = mime.ParseMediaType(ct)
+		c.ctRaw, c.ct = ct, ""
+		// 已知裸媒体免调 mime.ParseMediaType（后者无条件建参数 map）。
+		switch ct {
+		case MIMEFormURLEncoded, MIMEMultipartForm,
+			MIMEJSON, MIMEXML, MIMETOML, MIMEYAML,
+			MIMEMsgpack, MIMEProtobuf, MIMECBOR, MIMEBSON:
+			c.ct = ct
+		default:
+			if mt, _, err := mime.ParseMediaType(ct); err == nil {
+				c.ct = mt
+			}
 		}
 	}
 

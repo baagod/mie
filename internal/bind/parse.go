@@ -1,0 +1,206 @@
+package bind
+
+import (
+	"encoding"
+	"errors"
+	"mime/multipart"
+	"reflect"
+	"slices"
+	"strconv"
+)
+
+var (
+	fileHeaderType  = reflect.TypeFor[*multipart.FileHeader]()
+	fileHeadersType = reflect.TypeFor[[]*multipart.FileHeader]()
+	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
+)
+
+// parse 把一组参数值解析成 T：标量取第一个，切片/数组写入全部，指针按需分配。
+// 失败返回零值：数组是逐元素写入的，半截结果不能交给丢弃 err 的调用方。
+func parse[T any](s []string) (v T, err error) {
+	if err = setValues(reflect.ValueOf(&v).Elem(), s); err != nil {
+		var zero T
+		return zero, err
+	}
+	return
+}
+
+// parseFile 从已解析的 multipart 表单取文件字段并解析成 T。
+// T 必须是 *multipart.FileHeader 或 []*multipart.FileHeader；缺失返回零值。
+func parseFile[T any](m *multipart.Form, name string) (v T, err error) {
+	dst := reflect.ValueOf(&v).Elem()
+	if !fileKind(dst.Type()) {
+		return v, errors.New("parseFile requires *multipart.FileHeader or []*multipart.FileHeader")
+	}
+	if m != nil {
+		err = setFiles(dst, m.File[name])
+	}
+	return
+}
+
+// Deref 解引用非 nil 的 *IN 返回可寻址的 T；若 IN 是 *T 且为 nil，先分配内层对象再解引用。
+func Deref[IN any](in *IN) reflect.Value {
+	return deref(reflect.ValueOf(in).Elem())
+}
+
+// deref 若 v 是指针则按需分配并解引用，否则原样返回。
+func deref(v reflect.Value) reflect.Value {
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			v.Set(reflect.New(v.Type().Elem()))
+		}
+		v = v.Elem()
+	}
+	return v
+}
+
+// setFiles 把文件列表写入 v：文件切片整体替换并复制 slice，
+// 避免 handler 替换元素时反向改到 MultipartForm 里用于清理的列表；*FileHeader 本身仍共享。
+// 单文件要求至多一个。
+func setFiles(v reflect.Value, files []*multipart.FileHeader) (err error) {
+	if v.Type() == fileHeadersType {
+		v.Set(reflect.ValueOf(slices.Clone(files)))
+		return
+	}
+
+	switch len(files) {
+	case 0:
+		v.SetZero()
+	case 1:
+		v.Set(reflect.ValueOf(files[0]))
+	default:
+		return errors.New("multiple files for single field")
+	}
+
+	return
+}
+
+// setValues 把一组字符串写入 v：命名类型交给 TextUnmarshaler 整体解析、指针按需分配，
+// 其余按形状分发——标量取第一个，切片整体替换，数组按序覆盖（多余丢弃、不足补零）。
+func setValues(v reflect.Value, s []string) (err error) {
+	if len(s) == 0 {
+		return
+	}
+
+	// 命名切片/数组（如 net.IP）必须整体解析，不能进 Slice 分支被拆成元素；
+	// 其它形状由 setScalar 自己判定，这里跳过，免得每个标量多付一次 Implements。
+	if v.Kind() == reflect.Slice || v.Kind() == reflect.Array {
+		if ok, e := parseText(v, s[0]); ok {
+			return e
+		}
+	}
+
+	if v.Kind() == reflect.Pointer { // 解析成功后再分配
+		p := reflect.New(v.Type().Elem())
+		if err = setValues(p.Elem(), s); err == nil {
+			v.Set(p)
+		}
+		return
+	}
+
+	switch v.Kind() {
+	case reflect.Slice:
+		if v.CanAddr() {
+			if p, ok := reflect.TypeAssert[*[]string](v.Addr()); ok {
+				*p = slices.Clone(s)
+				return
+			}
+		}
+		ss := reflect.MakeSlice(v.Type(), len(s), len(s))
+		for i := range s {
+			if err = setScalar(ss.Index(i), s[i]); err != nil {
+				return
+			}
+		}
+		v.Set(ss)
+	case reflect.Array:
+		// 先清零：来源值不足时尾部保持零，也清掉前一个来源写的残留。
+		v.SetZero()
+		for i := range min(len(s), v.Len()) {
+			if err = setScalar(v.Index(i), s[i]); err != nil {
+				return
+			}
+		}
+	default:
+		return setScalar(v, s[0])
+	}
+
+	return
+}
+
+// setScalar 把字符串解析成标量写入；内置类型解析失败不写，TextUnmarshaler 是否已写由实现决定。
+// 仅服务于指针、数组、切片元素与 TextUnmarshaler 等冷路径；常见顶层标量已由 (*field).set 直达写入。
+func setScalar(v reflect.Value, s string) (err error) {
+	// 逐元素路径（[]time.Time 等）与标量路径共用同一判定。
+	if ok, e := parseText(v, s); ok {
+		return e
+	}
+
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString(s)
+	case reflect.Bool:
+		var b bool
+		if b, err = strconv.ParseBool(s); err == nil {
+			v.SetBool(b)
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		var n int64
+		if n, err = strconv.ParseInt(s, 10, v.Type().Bits()); err == nil {
+			v.SetInt(n)
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		var n uint64
+		if n, err = strconv.ParseUint(s, 10, v.Type().Bits()); err == nil {
+			v.SetUint(n)
+		}
+	case reflect.Float32, reflect.Float64:
+		var f float64
+		if f, err = strconv.ParseFloat(s, v.Type().Bits()); err == nil {
+			v.SetFloat(f)
+		}
+	default:
+		return errors.New("unsupported scalar kind " + v.Kind().String())
+	}
+
+	return
+}
+
+// scalarKind 判断字段类型能否逐元素解析；指针逐层拆开，切片、数组看元素类型。
+// 实现 encoding.TextUnmarshaler 的类型（time.Time、netip.Addr、net.IP 等）也算标量。
+// 基础类型口径直接复用 classifyScalar（不含 []string 等写路径特例），避免注册期与热路径漂移。
+func scalarKind(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	if t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		if reflect.PointerTo(t).Implements(textUnmarshaler) {
+			return true // 命名切片/数组（net.IP）整体解析
+		}
+		t = t.Elem()
+	}
+
+	if kind, _ := classifyScalar(t); kind != kindGeneral {
+		return true
+	}
+	return reflect.PointerTo(t).Implements(textUnmarshaler)
+}
+
+// fileKind 判断字段是否承载上传文件：单文件或文件切片。
+func fileKind(t reflect.Type) bool {
+	return t == fileHeaderType || t == fileHeadersType
+}
+
+// parseText 尝试把 s 交给 v 实现的 encoding.TextUnmarshaler 解析；ok 报告是否已接管。
+func parseText(v reflect.Value, s string) (ok bool, err error) {
+	// 仅命名类型或匿名结构体（可经嵌入提升方法）可能实现 TextUnmarshaler；需写回原值，必须可寻址。
+	if (v.Type().PkgPath() != "" || v.Kind() == reflect.Struct) && v.CanAddr() {
+		// 按 *T 断言：同时覆盖指针与值接收者，并避免中间装箱。
+		if u, ok := reflect.TypeAssert[encoding.TextUnmarshaler](v.Addr()); ok {
+			return true, u.UnmarshalText([]byte(s))
+		}
+	}
+	return
+}
+

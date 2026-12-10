@@ -1,4 +1,4 @@
-package bind_test
+package bind
 
 import (
 	"net"
@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/baagod/mie/internal/bind"
 )
 
 func TestBindRejectsUnsupportedFieldType(t *testing.T) {
@@ -20,9 +18,19 @@ func TestBindRejectsUnsupportedFieldType(t *testing.T) {
 	}
 
 	var v in
-	err := bind.Decode[in](httptest.NewRequest(http.MethodGet, "/?m=1", nil), &v, nil, nil)
+	err := Decode[in](httptest.NewRequest(http.MethodGet, "/?m=1", nil), &v, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "unsupported binding type map[string]int") {
 		t.Fatalf("err = %v, want unsupported binding type", err)
+	}
+}
+
+// 剥一层后的元素是 []string 时不能按标量放行：[]string 走整片写入，不是叶子。
+func TestBindRejectsNestedStringSlice(t *testing.T) {
+	for _, typ := range []reflect.Type{reflect.TypeFor[[][]string](), reflect.TypeFor[[2][]string]()} {
+		withTag := reflect.StructOf([]reflect.StructField{{Name: "X", Type: typ, Tag: `form:"x"`}})
+		if _, err := PlanFor(withTag); err == nil || !strings.Contains(err.Error(), "unsupported binding type") {
+			t.Errorf("PlanFor(%v) = %v, want unsupported binding type", typ, err)
+		}
 	}
 }
 
@@ -33,12 +41,12 @@ func TestValidateAcceptsMultiLevelPointer(t *testing.T) {
 	}
 
 	for _, typ := range []reflect.Type{reflect.TypeFor[*int](), reflect.TypeFor[**int]()} {
-		if _, err := bind.PlanFor(withFormTag(typ)); err != nil {
+		if _, err := PlanFor(withFormTag(typ)); err != nil {
 			t.Errorf("Validate(%v) = %v, want nil", typ, err)
 		}
 	}
 
-	if _, err := bind.PlanFor(withFormTag(reflect.TypeFor[map[string]int]())); err == nil {
+	if _, err := PlanFor(withFormTag(reflect.TypeFor[map[string]int]())); err == nil {
 		t.Error("Validate(map[string]int) = nil, want error")
 	}
 }
@@ -48,7 +56,7 @@ func TestBindRejectsDoublePointerIN(t *testing.T) {
 		Name string `form:"name"`
 	}
 
-	_, err := bind.PlanFor(reflect.TypeFor[**in]())
+	_, err := PlanFor(reflect.TypeFor[**in]())
 	if err == nil {
 		t.Fatal("Validate(**in) = nil, want error")
 	}
@@ -58,7 +66,7 @@ func TestBindRejectsDoublePointerIN(t *testing.T) {
 
 	var dst **in
 	req := httptest.NewRequest(http.MethodPost, "/?name=x", nil)
-	err = bind.Decode(req, &dst, nil, nil)
+	err = Decode(req, &dst, nil, nil)
 	if err == nil {
 		t.Fatal("Decode(**in) = nil, want error")
 	}
@@ -72,7 +80,7 @@ func TestBindRequiresNonNilPointer(t *testing.T) {
 		ID int `form:"id"`
 	}
 
-	err := bind.Decode[in](httptest.NewRequest(http.MethodGet, "/", nil), nil, nil, nil)
+	err := Decode[in](httptest.NewRequest(http.MethodGet, "/", nil), nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "non-nil pointer") {
 		t.Fatalf("Bind(nil) err = %v, want non-nil pointer error", err)
 	}
@@ -84,7 +92,7 @@ func TestBindPointerInputAllocates(t *testing.T) {
 	}
 
 	var v *in
-	if err := bind.Decode[*in](httptest.NewRequest(http.MethodGet, "/?id=7", nil), &v, nil, nil); err != nil {
+	if err := Decode[*in](httptest.NewRequest(http.MethodGet, "/?id=7", nil), &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if v == nil || v.ID != 7 {
@@ -99,7 +107,7 @@ func TestBindSliceAndArray(t *testing.T) {
 	}
 
 	var v in
-	if err := bind.Decode[in](httptest.NewRequest(http.MethodGet, "/?tag=a&tag=b&n=1", nil), &v, nil, nil); err != nil {
+	if err := Decode[in](httptest.NewRequest(http.MethodGet, "/?tag=a&tag=b&n=1", nil), &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if len(v.Tags) != 2 || v.Tags[0] != "a" || v.Tags[1] != "b" {
@@ -125,7 +133,7 @@ func TestBindCookie(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: "clear", Value: ""})
 
 	v := in{Cleared: "old"}
-	if err := bind.Decode(r, &v, nil, nil); err != nil {
+	if err := Decode(r, &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if v.Session != "abc" {
@@ -151,7 +159,7 @@ func TestBindCookieInvalidValue(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: "n", Value: "abc"})
 
 	var v in
-	err := bind.Decode(r, &v, nil, nil)
+	err := Decode(r, &v, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "bind: cookie.N") {
 		t.Fatalf("err = %v, want bind: cookie.N", err)
 	}
@@ -166,7 +174,7 @@ func TestBindCookieOverridesQuery(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: "id", Value: "from-cookie"})
 
 	var v in
-	if err := bind.Decode(r, &v, nil, nil); err != nil {
+	if err := Decode(r, &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if v.ID != "from-cookie" {
@@ -184,11 +192,25 @@ func TestBindHeaderOverridesCookie(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: "user", Value: "from-cookie"})
 
 	var v in
-	if err := bind.Decode(r, &v, nil, nil); err != nil {
+	if err := Decode(r, &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if v.User != "from-header" {
 		t.Fatalf("User = %q, want from-header", v.User)
+	}
+}
+
+// 头值转换失败必须从 bindHeader 透出，而不是静默把字段留在零值。
+func TestBindHeaderInvalidValue(t *testing.T) {
+	var v struct {
+		N int `header:"X-N"`
+	}
+
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("X-N", "abc")
+
+	if err := Decode(r, &v, nil, nil); err == nil {
+		t.Fatal("Decode = nil, want header parse error")
 	}
 }
 
@@ -201,7 +223,7 @@ func TestBindFormReadsBodyAndQueryWins(t *testing.T) {
 		Page int    `form:"page"`
 		City string `form:"city"`
 	}
-	if err := bind.Decode(r, &v, nil, nil); err != nil {
+	if err := Decode(r, &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if v.Name != "from-query" || v.Page != 3 || v.City != "Paris" {
@@ -228,7 +250,7 @@ func TestBindTextUnmarshaler(t *testing.T) {
 	r.Header.Set("X-Tag", "low")
 
 	var v in
-	if err := bind.Decode(r, &v, nil, nil); err != nil {
+	if err := Decode(r, &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if want := time.Date(2026, 11, 18, 3, 0, 0, 0, time.UTC); !v.At.Equal(want) {
@@ -248,7 +270,7 @@ func TestBindTextUnmarshalerError(t *testing.T) {
 	}
 
 	var v in
-	err := bind.Decode[in](httptest.NewRequest(http.MethodGet, "/?at=nope", nil), &v, nil, nil)
+	err := Decode[in](httptest.NewRequest(http.MethodGet, "/?at=nope", nil), &v, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "bind: form.At:") {
 		t.Fatalf("err = %v, want wrapped as bind: form.At", err)
 	}
@@ -263,7 +285,7 @@ func TestBindTextUnmarshalerSliceAndPointer(t *testing.T) {
 
 	r := httptest.NewRequest(http.MethodGet, "/?tag=a&tag=b&first=hi", nil)
 	var v in
-	if err := bind.Decode(r, &v, nil, nil); err != nil {
+	if err := Decode(r, &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if len(v.Tags) != 2 || v.Tags[0] != "A" || v.Tags[1] != "B" {
@@ -283,7 +305,7 @@ func TestBindTextUnmarshalerNamedSlice(t *testing.T) {
 	}
 
 	var v in
-	if err := bind.Decode[in](httptest.NewRequest(http.MethodGet, "/?ip=::1", nil), &v, nil, nil); err != nil {
+	if err := Decode[in](httptest.NewRequest(http.MethodGet, "/?ip=::1", nil), &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if !v.IP.Equal(net.IPv6loopback) {
@@ -313,7 +335,7 @@ func TestBindTextUnmarshalerArray(t *testing.T) {
 		"/?at=2026-11-18T03:00:00Z&at=2026-11-19T03:00:00Z&mac=00:11:22:33:44:55", nil)
 
 	var v in
-	if err := bind.Decode(r, &v, nil, nil); err != nil {
+	if err := Decode(r, &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if v.At[0].IsZero() || v.At[1].IsZero() {
@@ -338,7 +360,7 @@ func TestBindEmptyValueFollowsTypeParser(t *testing.T) {
 
 	decode := func(q string) (in, error) {
 		var v in
-		err := bind.Decode[in](httptest.NewRequest(http.MethodGet, "/e"+q, nil), &v, nil, nil)
+		err := Decode[in](httptest.NewRequest(http.MethodGet, "/e"+q, nil), &v, nil, nil)
 		return v, err
 	}
 
@@ -366,26 +388,26 @@ func TestBindEmptyValueFollowsTypeParser(t *testing.T) {
 
 // 锁定：Parse 单值得长度 1 的切片、多值按序、缺失为零值、标量取第一个。
 func TestParse(t *testing.T) {
-	if got, err := bind.Parse[[]int]([]string{"1"}); err != nil || !slices.Equal(got, []int{1}) {
+	if got, err := parse[[]int]([]string{"1"}); err != nil || !slices.Equal(got, []int{1}) {
 		t.Fatalf("单值 = %v/%v, want [1]/nil", got, err)
 	}
-	if got, err := bind.Parse[[]int]([]string{"1", "2"}); err != nil || !slices.Equal(got, []int{1, 2}) {
+	if got, err := parse[[]int]([]string{"1", "2"}); err != nil || !slices.Equal(got, []int{1, 2}) {
 		t.Fatalf("多值 = %v/%v, want [1 2]/nil", got, err)
 	}
-	if got, err := bind.Parse[int]([]string{"7", "8"}); err != nil || got != 7 {
+	if got, err := parse[int]([]string{"7", "8"}); err != nil || got != 7 {
 		t.Fatalf("标量 = %d/%v, want 7/nil", got, err)
 	}
-	if got, err := bind.Parse[[]int](nil); err != nil || got != nil {
+	if got, err := parse[[]int](nil); err != nil || got != nil {
 		t.Fatalf("缺失 = %v/%v, want nil/nil", got, err)
 	}
-	if got, err := bind.Parse[*string]([]string{""}); err != nil || got == nil || *got != "" {
+	if got, err := parse[*string]([]string{""}); err != nil || got == nil || *got != "" {
 		t.Fatalf("空串指针 = %v/%v, want 指向空串", got, err)
 	}
-	if got, err := bind.Parse[**int]([]string{"7"}); err != nil || got == nil || **got != 7 {
+	if got, err := parse[**int]([]string{"7"}); err != nil || got == nil || **got != 7 {
 		t.Fatalf("多层指针 = %v/%v, want 7/nil", got, err)
 	}
 	// 数组是逐元素写入的，失败后不能把前几个元素交出去。
-	if got, err := bind.Parse[[2]int]([]string{"1", "abc"}); err == nil || got != [2]int{} {
+	if got, err := parse[[2]int]([]string{"1", "abc"}); err == nil || got != [2]int{} {
 		t.Fatalf("数组半截 = %v/%v, want [0 0]/err", got, err)
 	}
 }
@@ -394,14 +416,14 @@ func TestParse(t *testing.T) {
 func checkScalar[T comparable](t *testing.T, ok map[string]T, bad []string) {
 	t.Helper()
 	for s, want := range ok {
-		got, err := bind.Parse[T]([]string{s})
+		got, err := parse[T]([]string{s})
 		if err != nil || got != want {
 			t.Fatalf("Parse[%T](%q) = %v/%v, want %v/nil", got, s, got, err, want)
 		}
 	}
 	var zero T
 	for _, s := range bad {
-		got, err := bind.Parse[T]([]string{s})
+		got, err := parse[T]([]string{s})
 		if err == nil {
 			t.Errorf("Parse[%T](%q) = %v/nil, want error", got, s, got)
 		}
@@ -426,7 +448,7 @@ func TestParseScalarBounds(t *testing.T) {
 	checkScalar[bool](t, map[string]bool{"true": true, "false": false, "1": true, "0": false}, []string{"yes", "2"})
 	checkScalar[string](t, map[string]string{"abc": "abc"}, nil)
 
-	if got, err := bind.Parse[struct{}]([]string{"x"}); err == nil {
+	if got, err := parse[struct{}]([]string{"x"}); err == nil {
 		t.Fatalf("Parse[struct{}] = %v/nil, want unsupported scalar error", got)
 	}
 }
@@ -440,20 +462,20 @@ func TestDecodePath(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/users/42", nil)
 	req.SetPathValue("id", "42")
 	var hit in
-	if err := bind.Decode[in](req, &hit, nil, nil); err != nil || hit.ID != 42 {
+	if err := Decode[in](req, &hit, nil, nil); err != nil || hit.ID != 42 {
 		t.Fatalf("hit = %d/%v, want 42/nil", hit.ID, err)
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/users/", nil)
 	var miss in
-	if err := bind.Decode[in](req, &miss, nil, nil); err != nil || miss.ID != 0 {
+	if err := Decode[in](req, &miss, nil, nil); err != nil || miss.ID != 0 {
 		t.Fatalf("miss = %d/%v, want 0/nil", miss.ID, err)
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/users/abc", nil)
 	req.SetPathValue("id", "abc")
 	var bad in
-	err := bind.Decode[in](req, &bad, nil, nil)
+	err := Decode[in](req, &bad, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "bind: path.ID:") {
 		t.Fatalf("bad = %v, want bind: path.ID:", err)
 	}
@@ -473,7 +495,7 @@ func TestDecodeCookieRFC6265AndLimits(t *testing.T) {
 	req.Header.Add("Cookie", ` a=1 ; sid="abc" ; tag=x ; tag="y" ; bad=x`)
 	req.Header.Add("Cookie", "tag=z; sid=badval")
 	var got cookieIn
-	if err := bind.Decode(req, &got, nil, nil); err != nil {
+	if err := Decode(req, &got, nil, nil); err != nil {
 		t.Fatalf("Decode err = %v", err)
 	}
 	if got.SID != "abc" {
@@ -487,19 +509,19 @@ func TestDecodeCookieRFC6265AndLimits(t *testing.T) {
 	huge := httptest.NewRequest(http.MethodGet, "/", nil)
 	huge.Header.Set("Cookie", strings.Repeat("k=v;", 3001)+"sid=ok")
 	var gotHuge cookieIn
-	if err := bind.Decode(huge, &gotHuge, nil, nil); err != nil {
+	if err := Decode(huge, &gotHuge, nil, nil); err != nil {
 		t.Fatalf("Decode huge err = %v", err)
 	}
 	if gotHuge.SID != "" {
 		t.Fatalf("huge Cookie SID = %q, want empty", gotHuge.SID)
 	}
 
-	// 反斜杠、孤立双引号与内嵌引号属于 RFC 6265 非法字节，应被过滤且不越界
-	for _, hdr := range []string{`sid=bad\val`, `sid=bad"val`, `sid="`, "sid=badval"} {
+	// 缺少 "="、反斜杠、孤立双引号与内嵌引号属于 RFC 6265 非法片段/字节，应被过滤且不覆盖原值
+	for _, hdr := range []string{"sid", "sid; other=1", `sid=bad\val`, `sid=bad"val`, `sid="`, "sid=bad\x7fval"} {
 		badReq := httptest.NewRequest(http.MethodGet, "/", nil)
 		badReq.Header.Set("Cookie", hdr)
 		gotBad := cookieIn{SID: "keep"}
-		if err := bind.Decode(badReq, &gotBad, nil, nil); err != nil {
+		if err := Decode(badReq, &gotBad, nil, nil); err != nil {
 			t.Fatalf("Decode(%q) err = %v", hdr, err)
 		}
 		if gotBad.SID != "keep" {
@@ -511,7 +533,7 @@ func TestDecodeCookieRFC6265AndLimits(t *testing.T) {
 	emptyReq := httptest.NewRequest(http.MethodGet, "/", nil)
 	emptyReq.Header.Set("Cookie", `sid=""`)
 	gotEmpty := cookieIn{SID: "old"}
-	if err := bind.Decode(emptyReq, &gotEmpty, nil, nil); err != nil {
+	if err := Decode(emptyReq, &gotEmpty, nil, nil); err != nil {
 		t.Fatalf("Decode(empty quoted) err = %v", err)
 	}
 	if gotEmpty.SID != "" {
@@ -527,7 +549,7 @@ func TestBindPointerInputPreservesExisting(t *testing.T) {
 
 	v := &in{Name: "keep"}
 	orig := v
-	if err := bind.Decode[*in](httptest.NewRequest(http.MethodGet, "/?id=7", nil), &v, nil, nil); err != nil {
+	if err := Decode[*in](httptest.NewRequest(http.MethodGet, "/?id=7", nil), &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if v != orig || v.Name != "keep" || v.ID != 7 {
@@ -540,10 +562,84 @@ func TestDecodePointerInputAllocatedWithoutSources(t *testing.T) {
 	type in struct{ N int } // 无 tag，扫描后没有任何来源
 
 	var p *in
-	if err := bind.Decode[*in](httptest.NewRequest(http.MethodGet, "/", nil), &p, nil, nil); err != nil {
+	if err := Decode[*in](httptest.NewRequest(http.MethodGet, "/", nil), &p, nil, nil); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
 	if p == nil {
 		t.Fatal("Decode left pointer IN nil without sources")
+	}
+}
+
+func TestBindNamedTypesWithoutTextUnmarshaler(t *testing.T) {
+	type UserID int64
+	type Tags []string
+	type in struct {
+		ID   UserID `path:"id"`
+		Tags Tags   `form:"tag"`
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/?tag=go&tag=http", nil)
+	req.SetPathValue("id", "99")
+
+	var got in
+	if err := Decode(req, &got, nil, nil); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if got.ID != 99 {
+		t.Fatalf("ID = %d, want 99", got.ID)
+	}
+	if len(got.Tags) != 2 || got.Tags[0] != "go" || got.Tags[1] != "http" {
+		t.Fatalf("Tags = %v, want [go http]", got.Tags)
+	}
+}
+
+func TestDecodeFieldKindFastPaths(t *testing.T) {
+	type in struct {
+		Flag bool     `form:"flag"`
+		I8   int8     `form:"i8"`
+		U8   uint8    `form:"u8"`
+		F32  float32  `form:"f32"`
+		F64  float64  `form:"f64"`
+		Name string   `form:"name"`
+		Tags []string `form:"tag"`
+	}
+
+	t.Run("valid values", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/?flag=true&i8=-128&u8=255&f32=3.5&f64=1.25&name=mie&tag=a&tag=b", nil)
+		var got in
+		if err := Decode(req, &got, nil, nil); err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		if !got.Flag || got.I8 != -128 || got.U8 != 255 || got.F32 != 3.5 || got.F64 != 1.25 || got.Name != "mie" {
+			t.Fatalf("got = %+v", got)
+		}
+		if len(got.Tags) != 2 || got.Tags[0] != "a" || got.Tags[1] != "b" {
+			t.Fatalf("Tags = %v, want [a b]", got.Tags)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		query string
+		field string
+	}{
+		{"invalid bool", "flag=yes", "Flag"},
+		{"int8 overflow", "i8=128", "I8"},
+		{"uint8 negative", "u8=-1", "U8"},
+		{"uint8 overflow", "u8=256", "U8"},
+		{"float32 overflow", "f32=3.5e38", "F32"},
+		{"float64 overflow", "f64=1e400", "F64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/?"+tc.query, nil)
+			var got in
+			err := Decode(req, &got, nil, nil)
+			if err == nil {
+				t.Fatalf("Decode(%q) = nil, want error", tc.query)
+			}
+			if !strings.Contains(err.Error(), "bind: form."+tc.field+":") {
+				t.Fatalf("err = %v, want field %s", err, tc.field)
+			}
+		})
 	}
 }
