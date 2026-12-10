@@ -91,13 +91,15 @@ func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 		return
 	}
 
-	var count int
-	for _, line := range lines {
-		count += strings.Count(line, ";") + 1
-	}
-
-	if count > maxCookies {
-		return
+	// 单行长度 < maxCookies 时，分号数 + 1 数学上不可能超过 maxCookies，直接跳过预扫。
+	if len(lines) > 1 || len(lines[0]) >= maxCookies {
+		var count int
+		for _, line := range lines {
+			count += strings.Count(line, ";") + 1
+		}
+		if count > maxCookies {
+			return
+		}
 	}
 
 	// parseValue 对齐 net/http：剥去外层成对双引号并校验 RFC 6265 合法字节。

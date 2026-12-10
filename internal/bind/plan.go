@@ -78,13 +78,6 @@ func scan(t reflect.Type) (p *Plan) {
 		tag  bool   // 是否带位置 tag
 	}
 
-	// 小助手：一旦发现结构体写得不合法，就把错误原因记到施工图上并立刻收工，
-	// 路由注册阶段拿到这个 err 就会直接 panic，把错误拦在启动期。
-	fail := func(name, msg string) *Plan {
-		p.err = errors.New("field " + t.String() + "." + name + ": " + msg)
-		return p
-	}
-
 	// 导出字段名总表（零 map）：用 outerLen 一刀切开两段——
 	// seen[:outerLen] 是更浅层已出现过的字段（用来遮蔽），seen[outerLen:] 是本层新见到的字段（用来抓同层撞名）。
 	var seen []Seen
@@ -100,8 +93,9 @@ func scan(t reflect.Type) (p *Plan) {
 
 		// 逐个扫描当前层的每一个结构体（range 会先固定 q[start:end] 的切片头，循环内 append(q, ...) 安全无副作用）。
 		for _, node := range q[start:end] {
-			// 挨个看当前结构体里的每一个字段（Go 1.26 的 Fields() 迭代器，省去手写下标）。
-			for f := range node.typ.Fields() {
+			// 用 NumField/Field 替代 range Fields() 迭代器，避免循环体编译成逃逸闭包拖累 seen/q/end 上堆。
+			for i := range node.typ.NumField() {
+				f := node.typ.Field(i)
 				// 拼接从根结构体走到当前字段的“门牌号路径”，比如 [0, 2] 表示“第 0 个嵌入里的第 2 个字段”。
 				// slices.Clip 把切片容量锁死成当前长度，逼着下一层 append 时新开数组，防止兄弟字段互相覆盖路径。
 				idx := slices.Clip(append(node.index, f.Index[0]))
@@ -129,7 +123,7 @@ func scan(t reflect.Type) (p *Plan) {
 						// 只要两家里至少有一家带了位置 tag，就不知道该绑哪个，直接报错。
 						// （如果两家都没带 tag，比如菱形嵌入里左右两边都嵌了 Common，这里不报错，留给下面展开后再抓。）
 						if i >= outerLen && (seen[i].tag || hasTag) {
-							return fail(f.Name, "ambiguous embedded field")
+							return p.fail(t, f.Name, "ambiguous embedded field")
 						}
 						shadowed = true
 					} else {
@@ -176,12 +170,12 @@ func scan(t reflect.Type) (p *Plan) {
 
 				// 要绑定位置参数，但来路经过了未导出指针匿名嵌入，运行时没法给那个 nil 指针 new 对象，启动期直接判死刑。
 				if node.unexpPtr {
-					return fail(f.Name, "unexported embedded pointer struct cannot bind")
+					return p.fail(t, f.Name, "unexported embedded pointer struct cannot bind")
 				}
 
 				// 要绑定位置参数，但它既不是上传文件，也不是可解析的标量/切片/TextUnmarshaler（比如 map 或普通 struct），报错。
 				if !isfile && !scalarKind(f.Type) {
-					return fail(f.Name, "unsupported binding type "+f.Type.String())
+					return p.fail(t, f.Name, "unsupported binding type "+f.Type.String())
 				}
 
 				// 如果声明了 header tag（比如用户写了小写的 "x-tenant-id"），在注册期就一次性规范成 "X-Tenant-Id"，
@@ -215,5 +209,11 @@ func scan(t reflect.Type) (p *Plan) {
 	}
 
 	// 全部层扫完没有报错，交出完整的只读施工图。
+	return p
+}
+
+// fail 记录结构体声明错误并返回 p，供 scan 早退且避免在 range Fields 闭包内捕获局部变量逃逸。
+func (p *Plan) fail(t reflect.Type, name, msg string) *Plan {
+	p.err = errors.New("field " + t.String() + "." + name + ": " + msg)
 	return p
 }
