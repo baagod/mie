@@ -8,7 +8,8 @@
 - **通过只读 `*route` 传递预规划 `*bind.Plan`**：注册期一次性校验并固化 `chain`、`in` 与 `*bind.Plan`，运行期不再每请求查 `xsync.Map`；纯 body 值结构体路由直接跳过 `FormCache` 与 `bind.Decode`，手调不同类型 `c.Bind(&other)` 时回落查表。
 - **`Ctx.Body()` 复用的缓冲上限为 4 KiB（`preallocBody`）**：对不超过 4 KiB 且未超 `MaxBodyBytes` 的定长请求复用池化 `Ctx` 内部缓冲；大包、chunked、读取出错或解压中间件撑大超过 `preallocBody+1` 时绝不回写池中，防大内存常驻。代价是切片仅在本次请求生命周期内有效（跨请求留存传 `c.Body(true)` 或 `bytes.Clone`）；已验证 Go 1.27 `encoding/json/v2` 对 `string`/`[]byte`/`jsontext.Value` 均拷贝，不共享输入切片。
 - **值结构体 `IN` 池化上限 4 KiB（`maxPooledIN`）**：`ctxHandler` 仅对 `Struct && 0 < Size <= maxPooledIN` 建 `sync.Pool` 复用 `*IN`，消除 `c.Bind(&in)` 装箱导致的堆逃逸；`in, *p = *p, in` 一行完成值拷贝并清零 `*p` 后归还，`Bind` 阶段 panic 时不 `Put` 直接丢弃脏对象。
-- **零分配扫描 `Cookie` 头替代 `r.Cookies()`**：`r.Cookies()` 会全量解析并分配 `[]*http.Cookie`；直接扫描 `r.Header["Cookie"]` 并对齐 `net/http` 的 RFC 6265 字节校验与 `maxCookies = 3000` 上限，消除 2 次分配。按 `s.fields` 外层循环重扫在常规 1–2 个 cookie 字段下比建 `map` 更快且零分配。
+- **零分配扫描 `Cookie` 头替代 `r.Cookies()`**：`r.Cookies()` 会全量解析并分配 `[]*http.Cookie`；直接扫描 `r.Header["Cookie"]` 并对齐 `net/http` 的 RFC 6265 字节校验与 `maxCookies = 3000` 上限，消除 2 次分配。按 `p.cookie` 外层循环配合 `strings.IndexByte` 重扫在常规 1–2 个 cookie 字段下比建 `map` 更快且零分配。
+- **零 `map` 扁平 `paramBag` + `fieldKind` 预编译分发**：99.9% 正常请求（`<= 64` 对）以随 `Ctx` 池化复用的扁平 `[]kv` 与 `vals []string` 替代 `net/url.ParseQuery` 双 `map`，超限自动退化为 `url.Values` 防 $O(F \times N)$ DoS，并以整串 `%`/`+` 守卫跳过无转义 `url.QueryUnescape`；注册期 `classifyField` 预判常见具体类型（`string`/`bool`/`int*`/`uint*`/`float*`/`[]string`）让 `(*field).set` 绕开通用反射分发（详见 [design-bind.md](design-bind.md)）。
 
 ## 2. 响应载体与 `Format[T, M]`
 
@@ -48,5 +49,5 @@
 基于 Go 1.27.4 pprof 实测，以下 3 处热点明确不优化，避免后续为跑分破坏安全或精简原则：
 
 1. **响应头 `Vary` / `Content-Type` 的 2 次分配（32 B）**：防外部改写共享切片的安全底线，不回退。
-2. **`net/url.ParseQuery`（占多源绑定约 46% 分配字节 / 4 allocs）**：标准库解析查询串的固有开销，不自写 `RawQuery` 解析器。
+2. **`FormCache.parseForm` 的 `string(b)` 拷贝（64 B / 1 alloc）与 `Ctx.release` 整块清零**：`c.body.buf` 跨请求复用，不用 `unsafe.String` 避免悬垂竞争；`Ctx.release` 保持 `*c = Ctx{...}` 整块清零（实测逐字段原地重置无显著收益且破坏新增字段自动清零安全网）。
 3. **`http.ServeMux` 路由与不可关闭的 `defer recover()`**：分别是零依赖复用标准库与内置安全护栏的必然成本。

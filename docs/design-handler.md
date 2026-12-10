@@ -53,11 +53,11 @@
 - 指针字段（`*int`、`*time.Time`、`*[]int`，可多层）：来源缺失保持 nil；空串按类型解析，字符串得到指向空串的指针，数字、时间解析失败 400 且保持 nil；集合保留空串元素（`?tags=` → `[""]`）。
 - 多值：切片写全部；数组按序填充（超出丢弃、不足补零）；标量取第一个。
 - 命名切片/数组本身实现 `TextUnmarshaler` 时（如 `net.IP`）整体解析、多余值丢弃（空值也算第一个值，`?ip=&ip=::1` 得到零值）；`[]time.Time`、`[2]time.Time` 逐元素解析。
-- 参数与头部只扫顶层字段，不展开匿名嵌入；body 的嵌入按解码器规则处理。
+- 匿名嵌入结构体按层 BFS 提升导出字段（支持值嵌入、未导出值嵌入与导出指针嵌入）；指针匿名嵌入仅在命中非空参数时按需分配，浅层遮蔽深层，同深度重名冲突与未导出指针匿名嵌入含位置 tag 在注册期 panic（详见 [design-bind.md](design-bind.md)）；body 的嵌入按解码器规则处理。
 
 ### 3.3 参数解析
 
-- 只有 `form` 字段才解析参数：先查 URL（`url.ParseQuery`，非法转义 400），命中不读 body；未命中才解析 body。
+- 只有 `form` 字段才解析参数：先查 URL（对齐 `url.ParseQuery` 语义的零 map `paramBag`，含分号或非法转义 400），命中不读 body；未命中才解析 body。
 - urlencoded 复用 `c.Body()` 缓存的字节解析，不再把 body 读掉，解析后 `c.Body()` 仍能读回原文；multipart 走 `ParseMultipartForm`，缺 boundary、part 损坏都 400。
 - 纯 `header`/`path` 的 IN 不解析 URL/form 参数。但 `Bind` 在非 GET/HEAD 且 `ContentLength != 0` 时仍会先走 body 解码（`struct{}` 除外）：有解码器时 body 会被读取，失败 400。
 - 解析结果按请求缓存在 `bind.FormCache`，`Bind` 与 `Ctx.Form` 共用；URL 最多解析一次，urlencoded body 字节由 `Ctx.Body` 缓存。
@@ -219,5 +219,3 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 ## 7. 延后
 
 body 重放/流式；严格未知字段。
-
-
