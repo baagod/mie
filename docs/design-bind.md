@@ -68,17 +68,13 @@ func scan(t reflect.Type) (p *Plan) {
 		name string
 		tag  bool
 	}
-	fail := func(name, msg string) *Plan {
-		p.err = errors.New("field " + t.String() + "." + name + ": " + msg)
-		return p
-	}
-
 	var seen []Seen
 	q := []Node{{typ: t}}
 	for start, end := 0, 1; start < end; start, end = end, len(q) {
 		outerLen := len(seen)
 		for _, node := range q[start:end] {
-			for f := range node.typ.Fields() {
+			for i := range node.typ.NumField() {
+				f := node.typ.Field(i)
 				idx := slices.Clip(append(node.index, f.Index[0]))
 				var keys [4]string
 				isfile := fileKind(f.Type)
@@ -92,7 +88,7 @@ func scan(t reflect.Type) (p *Plan) {
 				if f.IsExported() {
 					if i := slices.IndexFunc(seen, func(s Seen) bool { return s.name == f.Name }); i >= 0 {
 						if i >= outerLen && (seen[i].tag || hasTag) {
-							return fail(f.Name, "ambiguous embedded field")
+							return p.fail(t, f.Name, "ambiguous embedded field")
 						}
 						shadowed = true
 					} else {
@@ -120,10 +116,10 @@ func scan(t reflect.Type) (p *Plan) {
 					continue
 				}
 				if node.unexpPtr {
-					return fail(f.Name, "unexported embedded pointer struct cannot bind")
+					return p.fail(t, f.Name, "unexported embedded pointer struct cannot bind")
 				}
 				if !isfile && !scalarKind(f.Type) {
-					return fail(f.Name, "unsupported binding type "+f.Type.String())
+					return p.fail(t, f.Name, "unsupported binding type "+f.Type.String())
 				}
 				if keys[2] != "" {
 					keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
@@ -150,7 +146,7 @@ func scan(t reflect.Type) (p *Plan) {
 }
 ```
 
-该算法的代价在于注册期使用线性扫描 `seen` 和 `q[:end]`（而非哈希表），对于包含数百个字段的超大结构体，启动期规划会略慢于 map 方案；由于每个类型只扫描一次并永久缓存，这一开销不进入请求热路径。
+循环体使用 `NumField()` 与 `Field(i)` 索引迭代并由 `(*Plan).fail` 方法（`plan.go:216-219`）记录声明错误，避免 `range Fields()` 迭代器与局部闭包将 `seen`、`q`、`end` 拖上堆。该算法的代价在于注册期使用线性扫描 `seen` 和 `q[:end]`（而非哈希表），对于包含数百个字段的超大结构体，启动期规划会略慢于 map 方案；由于每个类型只扫描一次并永久缓存，这一开销不进入请求热路径。
 
 ## 请求期执行与零 map 热路径
 
@@ -381,7 +377,7 @@ if ct := canonHeader(c.R.Header, HeaderContentType); ct != c.ctRaw {
 }
 ```
 
-`bindCookie`（`bind.go:84-151`）将 `parseValue`（RFC 6265 去双引号与字节校验）与 `scan`（`strings.IndexByte` 切分 `;` 与 `=`）内聚为局部函数，Go 1.27 编译器会将两者内联且单值复用栈上 `var one [1]string` 不逃逸。代价是每个带 `cookie` tag 的字段都会扫一遍 `Cookie` 头（复杂度 $O(C \times K)$，$K$ 受 `maxCookies = 3000` 限制），用极少量字段的线性扫描换取免建 `map[string][]string`。
+`bindCookie`（`bind.go:84-153`）在单行 `Cookie` 头长度小于 `maxCookies`（3000）时直接跳过 `strings.Count` 预扫（分号数加 1 数学上不可能越界），并将 `parseValue`（RFC 6265 去双引号与字节校验）与 `scan`（`strings.IndexByte` 切分 `;` 与 `=`）内聚为局部函数，Go 1.27 编译器会将两者内联且单值复用栈上 `var one [1]string` 不逃逸。代价是每个带 `cookie` tag 的字段都会扫一遍 `Cookie` 头（复杂度 $O(C \times K)$，$K$ 受 `maxCookies = 3000` 限制），用极少量字段的线性扫描换取免建 `map[string][]string`。
 
 ## 刻意不做的优化与边界
 
