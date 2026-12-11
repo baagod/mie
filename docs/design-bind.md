@@ -25,32 +25,35 @@
 | :--- | :--- | :--- | :--- |
 | `handler.go` | 请求期入口 | 适配 `HandlerFunc[IN, OUT]`，池化不大于 `maxPooledIN`（4 KiB，`handler.go:12`）的非空结构体 `IN` 并调用 `c.Bind` | `ctxHandler`（`handler.go:22`） |
 | `ctx.go` | 请求期编排 | 串联 `c.bound` 中间件缓存、`BindBody`、`bind.Decode` 与 `bindErr` 状态码映射；`ContentType(true)` 独立解析请求媒体类型，不读取 `Codecs` | `Ctx.Bind`（`ctx.go:107`）、`Ctx.bindErr`（`ctx.go:143`）、`Ctx.BindBody`（`ctx.go:158`）、`Ctx.ContentType`（`ctx.go:363`） |
-| `internal/bind/plan.go` | 注册期（一次） | 按层 BFS 扫描 `struct IN`，展开匿名嵌入、检查遮蔽与冲突、规范化 `header` 键、预判字段 `kind` 与 `bits`，写入进程级只读缓存 `plans` | `Plan`（`plan.go:24`）、`PlanFor`（`plan.go:44`）、`scan`（`plan.go:64`） |
-| `internal/bind/bind.go` | 请求期调度 | 按固定信任顺序分发 4 类位置来源绑定（`bindForm` 内先文本 `form[0]` 后文件 `form[1]`）；Cookie 切分、RFC 6265 值校验与 `maxCookies`（3000，`bind.go:12`）限流内聚在 `bindCookie` 内部 | `Decode`（`bind.go:18`）、`bindForm`（`bind.go:152`）、`bindCookie`（`bind.go:80`）、`bindHeader`（`bind.go:69`）、`bindPath`（`bind.go:54`） |
+| `internal/bind/plan.go` | 注册期（一次） | 按层 BFS 扫描 `struct IN`，展开匿名嵌入、检查遮蔽与冲突、规范化 `header` 键、预判字段 `kind` 与 `bits`，压缩非空来源为稀疏 `sources []source` 写入进程级只读缓存 `plans` | `source`（`plan.go:20`）、`Plan`（`plan.go:31`）、`PlanFor`（`plan.go:48`）、`scan`（`plan.go:68`） |
+| `internal/bind/bind.go` | 请求期调度 | 遍历 `Plan.sources` 经 `(*source).bind` 按固定信任顺序分发 4 类非空来源绑定（`bindForm` 内先文本后文件）；各 `bind*` 脱离 `*Plan`，Cookie 切分、RFC 6265 值校验与 `maxCookies`（3000，`bind.go:12`）限流内聚在 `bindCookie` 内部 | `Decode`（`bind.go:18`）、`(*source).bind`（`bind.go:48`）、`(*source).bindForm`（`bind.go:157`）、`(*source).bindCookie`（`bind.go:89`）、`(*source).bindHeader`（`bind.go:78`）、`(*source).bindPath`（`bind.go:63`） |
 | `internal/bind/form.go` | 请求期缓存 | 惰性解析并随 `Ctx` 池化缓存 query 与表单参数；不超过 64 对走扁平 `[]kv`，超限经 `promote` 升级为 `url.Values`；提供单值读取 `Get[T]` | `FormCache`（`form.go:119`）、`paramBag`（`form.go:24`）、`Reset`（`form.go:128`）、`Get`（`form.go:145`） |
 | `internal/bind/field.go` | 请求期写入 | 执行顶层快路径定位、6 类常见具体类型直达写入以及文件缺失路径安全清零 | `(*field).value`（`field.go:21`）、`(*field).set`（`field.go:31`）、`(*field).setFile`（`field.go:83`） |
 | `internal/bind/parse.go` | 类型分类与通用反射转换 | 维护唯一类型分类函数 `classifyField` 与 `fieldKind` 枚举；提供指针按需分配、文件写入、切片/数组与 `encoding.TextUnmarshaler` 通用写入，并在注册期通过 `scalarKind` 校验标量合法性 | `Deref`（`parse.go:55`）、`setValues`（`parse.go:93`）、`setScalar`（`parse.go:146`）、`scalarKind`（`parse.go:185`）、`classifyField`（`parse.go:206`）、`parseText`（`parse.go:235`） |
 
 ## 注册期规划与匿名嵌入
 
-路由注册时调用 `bind.PlanFor(reflect.TypeFor[IN]())`（`plan.go:44-60`），拆开一层指针（多层指针直接返回声明错误）并将扫描结果写入全局只读缓存 `plans`（`plan.go:20`）。路由表在编译期有界，缓存不设淘汰。
+路由注册时调用 `bind.PlanFor(reflect.TypeFor[IN]())`（`plan.go:48-64`），拆开一层指针（多层指针直接返回声明错误）并将扫描结果写入全局只读缓存 `plans`（`plan.go:27`）。路由表在编译期有界，缓存不设淘汰。
 
-`scan(t)`（`plan.go:64-213`）在零 map 前提下同时完成匿名嵌入展平、遮蔽判定、同层冲突检测、环剪枝、header 键规范化与字段热路径分类：
+`scan(t)`（`plan.go:68-221`）在零 map 前提下同时完成匿名嵌入展平、遮蔽判定、同层冲突检测、环剪枝、header 键规范化与字段热路径分类：
 
 1. 单队列 `q []Node` 配合层边界 `start, end` 将当前层、下一层与已访问集合合三为一：`q[start:end]` 是当前层待扫结构体，`q[:end]` 是更浅层与本层已展开的节点（用于拦截自引用、互引用及更深层重复嵌入），本层新发现的匿名结构体追加到 `q[end:]`。同深度菱形嵌入落在 `q[end:]`（即 `q[:end]` 之外），因此双方都会进入下一层并触发冲突检测。
 2. 单切片 `seen []Seen` 记录已见导出字段名、是否带位置 tag 以及所在层号 `depth int32`（刚好填进 `bool` 后的对齐空洞，总大小仍为 24 B）：`seen[j].depth < depth` 为更浅层（命中则遮蔽深层同名字段），`seen[j].depth == depth` 为本层（命中且任一方带位置 tag 即报 `ambiguous embedded field`）。
 3. 路径经过未导出指针匿名嵌入时标记 `unexpPtr = true`；Go 反射无法对未导出指针字段调用 `Set`，一旦内部存在任意位置 tag 即在注册期报错（纯 body 字段放行）。
 4. 合法导出字段在注册期一次性完成两项预计算：`header` 键经 `textproto.CanonicalMIMEHeaderKey` 规范化，非文件字段经 `classifyField(f.Type)` 预填 `kind` 与 `bits`。
 
-核心结构与主干扫描循环（`internal/bind/plan.go:24-35`、`plan.go:64-213`）：
+核心结构与主干扫描循环（`internal/bind/plan.go:20-39`、`plan.go:68-221`）：
 
 ```go
+type source struct {
+	tag    string
+	fields []field
+	files  []field // 仅 tagForm 使用，其余来源为 nil
+}
+
 type Plan struct {
-	form   [2][]field // 0=文本字段，1=文件字段（文本校验先于大文件解析早退）
-	cookie []field
-	header []field
-	path   []field
-	err    error
+	sources []source // 按信任顺序只存非空来源：form < cookie < header < path
+	err     error
 }
 
 func scan(t reflect.Type) (p *Plan) {
@@ -70,18 +73,23 @@ func scan(t reflect.Type) (p *Plan) {
 	}
 	var seen []Seen
 	q := []Node{{typ: t}}
-	dst := [4]*[]field{&p.form[0], &p.cookie, &p.header, &p.path}
+	buckets := [4]source{{tag: tagForm}, {tag: tagCookie}, {tag: tagHeader}, {tag: tagPath}}
 	for start, end, depth := 0, 1, int32(0); start < end; start, end, depth = end, len(q), depth+1 {
 		for _, node := range q[start:end] {
 			for i := range node.typ.NumField() {
 				f := node.typ.Field(i)
 				idx := slices.Clip(append(node.index, f.Index[0]))
 				isfile := fileKind(f.Type)
-				keys := [4]string{f.Tag.Get(tagForm)}
-				if !isfile {
-					keys[1], keys[2], keys[3] = f.Tag.Get(tagCookie), f.Tag.Get(tagHeader), f.Tag.Get(tagPath)
+				var hasTag bool
+				for j := range buckets {
+					if f.Tag.Get(buckets[j].tag) != "" {
+						hasTag = true
+						break
+					}
+					if isfile {
+						break
+					}
 				}
-				hasTag := keys != [4]string{}
 
 				var shadowed bool
 				if f.IsExported() {
@@ -118,35 +126,40 @@ func scan(t reflect.Type) (p *Plan) {
 					return p.fail(t, f.Name, "unexported embedded pointer struct cannot bind")
 				}
 				if isfile {
-					p.form[1] = append(p.form[1], field{index: idx, name: f.Name, key: keys[0]})
+					buckets[0].files = append(buckets[0].files, field{index: idx, name: f.Name, key: f.Tag.Get(tagForm)})
 					continue
 				}
 				if !scalarKind(f.Type) {
 					return p.fail(t, f.Name, "unsupported binding type "+f.Type.String())
 				}
-				if keys[2] != "" {
-					keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
-				}
-				fk, bits := classifyField(f.Type)
-				for j, k := range keys {
-					if k != "" {
-						*dst[j] = append(*dst[j], field{index: idx, name: f.Name, key: k, kind: fk, bits: bits})
+				kind, bits := classifyField(f.Type)
+				for j := range buckets {
+					if k := f.Tag.Get(buckets[j].tag); k != "" {
+						if buckets[j].tag == tagHeader {
+							k = textproto.CanonicalMIMEHeaderKey(k)
+						}
+						buckets[j].fields = append(buckets[j].fields, field{index: idx, name: f.Name, key: k, kind: kind, bits: bits})
 					}
 				}
 			}
+		}
+	}
+	for _, s := range buckets {
+		if len(s.fields) > 0 || len(s.files) > 0 {
+			p.sources = append(p.sources, s)
 		}
 	}
 	return p
 }
 ```
 
-循环体使用 `NumField()` 与 `Field(i)` 索引迭代并由 `(*Plan).fail` 方法（`plan.go:38-41`）记录声明错误，避免 `range Fields()` 迭代器与局部闭包将 `seen`、`q`、`end` 拖上堆。该算法的代价在于注册期使用线性扫描 `seen` 和 `q[:end]`（而非哈希表），对于包含数百个字段的超大结构体，启动期规划会略慢于 map 方案；由于每个类型只扫描一次并永久缓存，这一开销不进入请求热路径。
+循环体使用 `NumField()` 与 `Field(i)` 索引迭代并由 `(*Plan).fail` 方法（`plan.go:42-45`）记录声明错误，避免 `range Fields()` 迭代器与局部闭包将 `seen`、`q`、`end` 拖上堆。该算法的代价在于注册期使用线性扫描 `seen` 和 `q[:end]`（而非哈希表），对于包含数百个字段的超大结构体，启动期规划会略慢于 map 方案；由于每个类型只扫描一次并永久缓存，这一开销不进入请求热路径。
 
 ## 请求期执行与零 map 热路径
 
 请求进入 `ctxHandler`（`handler.go:22-54`）后，若 `IN` 为不大于 4 KiB 的非空结构体，从路由独享的 `sync.Pool` 取出 `*IN` 传入 `c.Bind(p)`，随后用 `in, *p = *p, in` 单行完成值拷贝与 `*p` 清零并直接归还池（不用 `defer`，panic 时直接丢弃脏对象）。`Ctx.Bind`（`ctx.go:107-139`）依次执行：`c.bound` 中间件缓存查询、`c.BindBody(in)`、`bind.Decode`（纯 body 的 `*T` 路由则补调 `bind.Deref`），出错经 `c.bindErr`（`ctx.go:143-155`）映射为 413 / 透传 `*Error` / 透传 `context.Canceled` 与 `c.body.err` / 400，中间件阶段回写 `c.bound`。
 
-`bind.Decode`（`bind.go:18-51`）按固定信任顺序调用 `bindForm`、`bindCookie`、`bindHeader`、`bindPath` 四步（`bindForm` 内先绑文本 `form[0]`，出错早退不读大文件，再绑文件 `form[1]`；纯文件结构体跳过 `parseQuery`）。其中四处热路径直接决定了常规请求的分配与耗时。
+`bind.Decode`（`bind.go:18-45`）遍历 `Plan.sources` 并经 `(*source).bind`（`bind.go:48-60`）按固定信任顺序分发到非空的 `bindForm`、`bindCookie`、`bindHeader`、`bindPath`（`bindForm` 内先绑文本 `fields`，出错早退不读大文件，再绑文件 `files`；纯文件结构体跳过 `parseQuery`）。其中四处热路径直接决定了常规请求的分配与耗时。
 
 ### paramBag 双模式与池化边界
 
@@ -367,7 +380,7 @@ if ct := canonHeader(c.R.Header, HeaderContentType); ct != c.ctRaw {
 }
 ```
 
-`bindCookie`（`bind.go:80-149`）在单行 `Cookie` 头长度小于 `maxCookies`（3000）时直接跳过 `strings.Count` 预扫（分号数加 1 数学上不可能越界），并将 `parseValue`（RFC 6265 去双引号与字节校验）与 `scanCookie`（`strings.IndexByte` 切分 `;` 与 `=`）内聚为局部函数，Go 1.27 编译器会将两者内联且单值复用栈上 `var one [1]string` 不逃逸。代价是每个带 `cookie` tag 的字段都会扫一遍 `Cookie` 头（复杂度 $O(C \times K)$，$K$ 受 `maxCookies = 3000` 限制），用极少量字段的线性扫描换取免建 `map[string][]string`。
+`(*source).bindCookie`（`bind.go:89-154`）在单行 `Cookie` 头长度小于 `maxCookies`（3000）时直接跳过 `strings.Count` 预扫（分号数加 1 数学上不可能越界），并将 `parseValue`（RFC 6265 去双引号与字节校验）与 `scanCookie`（`strings.IndexByte` 切分 `;` 与 `=`）内聚为局部函数，Go 1.27 编译器会将两者内联且单值复用栈上 `var one [1]string` 不逃逸。代价是每个带 `cookie` tag 的字段都会扫一遍 `Cookie` 头（复杂度 $O(C \times K)$，$K$ 受 `maxCookies = 3000` 限制），用极少量字段的线性扫描换取免建 `map[string][]string`。
 
 ## 刻意不做的优化与边界
 
@@ -383,7 +396,7 @@ if ct := canonHeader(c.R.Header, HeaderContentType); ct != c.ctRaw {
 
 修改绑定层代码时必须维持以下三条不变量。
 
-来源覆盖优先级固定为 `body < form < cookie < header < path`（`form` 内按 query 优先于 form body，且文本 `form[0]` 先于文件 `form[1]` 早退），由 `Ctx.Bind` 先调 `BindBody`、再由 `Decode` 按固定顺序调用四个 `bind*` 方法共同保证（`ctx.go:120-128`、`bind.go:38-50`）。
+来源覆盖优先级固定为 `body < form < cookie < header < path`（`form` 内按 query 优先于 form body，且文本 `fields` 先于文件 `files` 早退），由 `Ctx.Bind` 先调 `BindBody`、再由 `scan` 按固定顺序压入 `Plan.sources` 并由 `Decode` 顺序遍历共同保证（`ctx.go:120-128`、`plan.go:98`、`bind.go:38-42`）。
 
 类型分类集合由 `classifyField`（`parse.go:206-227`）单一定义。`scalarKind`（`parse.go:197`）在剥离一层切片/数组后复用 `classifyField` 时必须排除 `kindStringSlice`，防止注册期误放行 `[][]string` 等非标量组合类型。
 

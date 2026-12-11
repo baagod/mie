@@ -31,30 +31,38 @@ func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err err
 		return
 	}
 
+	for i := range p.sources {
+		if err = p.sources[i].bind(r, v, cache); err != nil {
+			return
+		}
+	}
+
+	return
+}
+
+// bind 按来源 tag 分发到对应位置绑定实现。
+func (s *source) bind(r *http.Request, out reflect.Value, cache *FormCache) error {
 	if cache == nil {
 		cache = &FormCache{}
 	}
-
-	if err = p.bindForm(r, v, cache); err != nil {
-		return
+	switch s.tag {
+	case tagForm:
+		return s.bindForm(r, out, cache)
+	case tagCookie:
+		return s.bindCookie(r, out)
+	case tagHeader:
+		return s.bindHeader(r, out)
+	case tagPath:
+		return s.bindPath(r, out)
 	}
-
-	if err = p.bindCookie(r, v); err != nil {
-		return
-	}
-
-	if err = p.bindHeader(r, v); err != nil {
-		return
-	}
-
-	return p.bindPath(r, v)
+	return nil
 }
 
 // bindPath 绑定路由路径参数；索引取址避免复制 64B field，单值复用栈上 [1]string 零分配。
-func (p *Plan) bindPath(r *http.Request, out reflect.Value) (err error) {
+func (s *source) bindPath(r *http.Request, out reflect.Value) (err error) {
 	var one [1]string
-	for i := range p.path {
-		f := &p.path[i]
+	for i := range s.fields {
+		f := &s.fields[i]
 		if v := r.PathValue(f.key); v != "" {
 			one[0] = v
 			if err = f.set(out, tagPath, one[:1]); err != nil {
@@ -66,9 +74,9 @@ func (p *Plan) bindPath(r *http.Request, out reflect.Value) (err error) {
 }
 
 // bindHeader 按注册期已规范化的 f.key 直接查 r.Header 写入。
-func (p *Plan) bindHeader(r *http.Request, out reflect.Value) (err error) {
-	for i := range p.header {
-		f := &p.header[i]
+func (s *source) bindHeader(r *http.Request, out reflect.Value) (err error) {
+	for i := range s.fields {
+		f := &s.fields[i]
 		if err = f.set(out, tagHeader, r.Header[f.key]); err != nil {
 			return
 		}
@@ -77,11 +85,7 @@ func (p *Plan) bindHeader(r *http.Request, out reflect.Value) (err error) {
 }
 
 // bindCookie 零分配扫描 Cookie 头（IndexByte 切分 ; 与 =），对齐 net/http RFC 6265 校验与 maxCookies 上限。
-func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
-	if len(p.cookie) == 0 {
-		return
-	}
-
+func (s *source) bindCookie(r *http.Request, out reflect.Value) (err error) {
 	lines := r.Header["Cookie"]
 	if len(lines) == 0 {
 		return
@@ -138,8 +142,8 @@ func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 		return ss
 	}
 
-	for i := range p.cookie {
-		f := &p.cookie[i]
+	for i := range s.fields {
+		f := &s.fields[i]
 		if err = f.set(out, tagCookie, scanCookie(f.key)); err != nil {
 			return
 		}
@@ -148,14 +152,14 @@ func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 	return
 }
 
-// bindForm 先按 query 优先于 form 绑定文本参数（form[0]，非法早退不读大文件），再绑定上传文件（form[1]）。
-func (p *Plan) bindForm(r *http.Request, out reflect.Value, cache *FormCache) (err error) {
-	if len(p.form[0]) > 0 {
+// bindForm 先按 query 优先于 form 绑定文本参数（非法早退不读大文件），再绑定上传文件。
+func (s *source) bindForm(r *http.Request, out reflect.Value, cache *FormCache) (err error) {
+	if len(s.fields) > 0 {
 		if cache.parseQuery(r); cache.err != nil {
 			return cache.err
 		}
-		for i := range p.form[0] {
-			f := &p.form[0][i]
+		for i := range s.fields {
+			f := &s.fields[i]
 			ss, ok := cache.q.lookup(f.key, &cache.vals)
 			if !ok { // URL 命中时不读 body
 				if cache.parseForm(r); cache.err != nil {
@@ -173,17 +177,17 @@ func (p *Plan) bindForm(r *http.Request, out reflect.Value, cache *FormCache) (e
 		}
 	}
 
-	if len(p.form[1]) > 0 {
+	if len(s.files) > 0 {
 		if cache.parseForm(r); cache.err != nil {
 			return cache.err
 		}
-		var files map[string][]*multipart.FileHeader
+		var fileMap map[string][]*multipart.FileHeader
 		if r.MultipartForm != nil {
-			files = r.MultipartForm.File
+			fileMap = r.MultipartForm.File
 		}
-		for i := range p.form[1] {
-			f := &p.form[1][i]
-			if err = f.setFile(out, files[f.key]); err != nil {
+		for i := range s.files {
+			f := &s.files[i]
+			if err = f.setFile(out, fileMap[f.key]); err != nil {
 				return
 			}
 		}
