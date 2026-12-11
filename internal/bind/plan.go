@@ -108,10 +108,6 @@ func scan(t reflect.Type) (p *Plan) {
 			for i := range n.typ.NumField() {
 				f := n.typ.Field(i)
 
-				// 拼接从根结构体走到当前字段的 “门牌号路径”，比如 [0, 2] 表示 “第 0 个嵌入里的第 2 个字段”。
-				// slices.Clip 把切片容量锁死成当前长度，逼着下一层 append 时新开数组，防止兄弟字段互相覆盖路径。
-				index := slices.Clip(append(n.index, f.Index[0]))
-
 				// 判断是否为上传文件字段（*multipart.FileHeader 或 []*multipart.FileHeader），
 				// 并按 buckets 顺序检查是否声明了任意位置 tag（文件字段仅支持第 0 个 form，首轮即结束）。
 				hasTag, isfile := false, fileKind(f.Type)
@@ -138,6 +134,10 @@ func scan(t reflect.Type) (p *Plan) {
 						seen = append(seen, Seen{name: f.Name, tag: hasTag, depth: depth})
 					}
 				}
+
+				// 拼接从根结构体走到当前字段的 “门牌号路径”，比如 [0, 2] 表示 “第 0 个嵌入里的第 2 个字段”。
+				// slices.Clip 把切片容量锁死成当前长度，逼着下一层 append 时新开数组，防止兄弟字段互相覆盖路径。
+				index := slices.Clip(append(n.index, f.Index[0]))
 
 				// 情况一：无位置 tag 的匿名嵌入字段（比如直接写 PageQuery 或 *PageQuery）。
 				// 说明用户想把它里面的字段“提拔”到外层来用，只要是结构体且没在更浅层/本层展开过，就追加到队列尾部。
