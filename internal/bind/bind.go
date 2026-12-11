@@ -39,10 +39,6 @@ func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err err
 		return
 	}
 
-	if err = p.bindFile(r, v, cache); err != nil {
-		return
-	}
-
 	if err = p.bindCookie(r, v); err != nil {
 		return
 	}
@@ -152,56 +148,44 @@ func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 	return
 }
 
-// bindForm 按 query 优先于 form 的顺序绑定文本参数；URL 命中时不读 body，文本非法先于 bindFile 早退。
+// bindForm 先按 query 优先于 form 绑定文本参数（form[0]，非法早退不读大文件），再绑定上传文件（form[1]）。
 func (p *Plan) bindForm(r *http.Request, out reflect.Value, cache *FormCache) (err error) {
-	if len(p.form) == 0 {
-		return
-	}
-
-	if cache.parseQuery(r); cache.err != nil {
-		return cache.err
-	}
-
-	for i := range p.form {
-		f := &p.form[i]
-		ss, ok := cache.q.lookup(f.key, &cache.vals)
-		if !ok { // URL 命中时不读 body
-			if cache.parseForm(r); cache.err != nil {
-				return cache.err
-			}
-			// 文件 part 不进 PostForm，声明成非文件类型只会静默得到零值。
-			if m := r.MultipartForm; m != nil && len(m.File[f.key]) > 0 {
-				return f.err(tagForm, errors.New("file part must bind to *multipart.FileHeader"))
-			}
-			ss, _ = cache.f.lookup(f.key, &cache.vals)
+	if len(p.form[0]) > 0 {
+		if cache.parseQuery(r); cache.err != nil {
+			return cache.err
 		}
-		if err = f.set(out, tagForm, ss); err != nil {
-			return
+		for i := range p.form[0] {
+			f := &p.form[0][i]
+			ss, ok := cache.q.lookup(f.key, &cache.vals)
+			if !ok { // URL 命中时不读 body
+				if cache.parseForm(r); cache.err != nil {
+					return cache.err
+				}
+				// 文件 part 不进 PostForm，声明成非文件类型只会静默得到零值。
+				if m := r.MultipartForm; m != nil && len(m.File[f.key]) > 0 {
+					return f.err(tagForm, errors.New("file part must bind to *multipart.FileHeader"))
+				}
+				ss, _ = cache.f.lookup(f.key, &cache.vals)
+			}
+			if err = f.set(out, tagForm, ss); err != nil {
+				return
+			}
 		}
 	}
 
-	return
-}
-
-// bindFile 绑定 multipart 上传文件，并对缺失文件字段执行清零以防 JSON/XML body 伪造 FileHeader。
-func (p *Plan) bindFile(r *http.Request, out reflect.Value, cache *FormCache) (err error) {
-	if len(p.file) == 0 {
-		return
-	}
-
-	if cache.parseForm(r); cache.err != nil {
-		return cache.err
-	}
-
-	var files map[string][]*multipart.FileHeader
-	if r.MultipartForm != nil {
-		files = r.MultipartForm.File
-	}
-
-	for i := range p.file {
-		f := &p.file[i]
-		if err = f.setFile(out, files[f.key]); err != nil {
-			return
+	if len(p.form[1]) > 0 {
+		if cache.parseForm(r); cache.err != nil {
+			return cache.err
+		}
+		var files map[string][]*multipart.FileHeader
+		if r.MultipartForm != nil {
+			files = r.MultipartForm.File
+		}
+		for i := range p.form[1] {
+			f := &p.form[1][i]
+			if err = f.setFile(out, files[f.key]); err != nil {
+				return
+			}
 		}
 	}
 

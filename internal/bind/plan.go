@@ -20,19 +20,18 @@ const (
 var plans xsync.Map[reflect.Type, *Plan]
 
 // Plan 是 IN 类型的只读绑定方案，存入后不再修改。
-// 执行顺序由 Decode 固定为：form < query < cookie < header < path（信任等级从低到高，后写覆盖先写）。
+// 执行顺序由 Decode 固定为：form < cookie < header < path（信任等级从低到高，后写覆盖先写）。
 type Plan struct {
-	form   []field
-	file   []field
+	form   [2][]field // 0=文本字段，1=文件字段（文本校验先于大文件解析早退）
 	cookie []field
 	header []field
 	path   []field
 	err    error
 }
 
-// HasSources 报告该绑定方案是否包含任何位置来源（form/query/cookie/header/path）。
+// HasSources 报告该绑定方案是否包含任何位置来源（form/cookie/header/path）。
 func (p *Plan) HasSources() bool {
-	return p != nil && len(p.form)+len(p.file)+len(p.cookie)+len(p.header)+len(p.path) > 0
+	return p != nil && len(p.form[0])+len(p.form[1])+len(p.cookie)+len(p.header)+len(p.path) > 0
 }
 
 // fail 记录结构体声明错误并返回 p，供 scan 早退且避免在 range Fields 闭包内捕获局部变量逃逸。
@@ -127,7 +126,7 @@ func scan(t reflect.Type) (p *Plan) {
 				var shadowed bool
 				if f.IsExported() {
 					if j := slices.IndexFunc(seen, func(s Seen) bool { return s.name == f.Name }); j >= 0 {
-						// seen[i].depth < depth 说明被更浅层遮蔽；seen[i].depth == depth 说明在本层撞名了：
+						// seen[j].depth < depth 说明被更浅层遮蔽；seen[j].depth == depth 说明在本层撞名了：
 						// 只要两家里至少有一家带了位置 tag，就不知道该绑哪个，直接报错。
 						// （如果两家都没带 tag，比如菱形嵌入里左右两边都嵌了 Common，这里不报错，留给下面展开后再抓。）
 						if seen[j].depth == depth && (seen[j].tag || hasTag) {
@@ -193,10 +192,10 @@ func scan(t reflect.Type) (p *Plan) {
 				}
 
 				// 把 4 个 tag 格子一一对应到施工图里的 4 个目标切片。
-				dst := [4]*[]field{&p.form, &p.cookie, &p.header, &p.path}
-				// 如果是文件字段，0 号位不放进普通 form，而是改放进专门的 file 切片。
+				dst := [4]*[]field{&p.form[0], &p.cookie, &p.header, &p.path}
+				// 如果是文件字段，0 号位改放进 form[1]（文件槽位）。
 				if isfile {
-					dst[0] = &p.file
+					dst[0] = &p.form[1]
 				}
 
 				// 遍历 4 个格子，哪个格子有值，就把这个字段的门牌号、字段名和 tag 键塞进对应的切片里。

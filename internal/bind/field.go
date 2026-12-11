@@ -21,12 +21,15 @@ const (
 	kindStringSlice
 )
 
-// 仅精确匹配 []string，命名切片类型落回 kindGeneral。
-var stringSliceType = reflect.TypeFor[[]string]()
-
-// classifyScalar 判断 t 是否为内置标量类型并返回对应的 (fieldKind, 位宽)；
-// 注册期合法性校验（scalarKind）与热路径分类（classifyField）共用此唯一类型表。
-func classifyScalar(t reflect.Type) (fieldKind, uint8) {
+// classifyField 在 scan 阶段预判常见具体字段类型并返回 (fieldKind, 位宽)，供热路径直达写入；
+// 包含 []string 特例，实现 TextUnmarshaler 的命名类型回落 kindGeneral；scalarKind 校验时排除 kindStringSlice。
+func classifyField(t reflect.Type) (fieldKind, uint8) {
+	if t == reflect.TypeFor[[]string]() { // 仅精确匹配 []string，命名切片类型落回 kindGeneral。
+		return kindStringSlice, 0
+	}
+	if t.PkgPath() != "" && reflect.PointerTo(t).Implements(textUnmarshaler) {
+		return kindGeneral, 0
+	}
 	switch t.Kind() {
 	case reflect.String:
 		return kindString, 0
@@ -41,18 +44,6 @@ func classifyScalar(t reflect.Type) (fieldKind, uint8) {
 	default:
 		return kindGeneral, 0
 	}
-}
-
-// classifyField 在 scan 阶段预判常见无 TextUnmarshaler 的具体字段类型，
-// 让热路径跳过 setValues/setScalar/parseText 与重复反射元数据查询。
-func classifyField(t reflect.Type) (fieldKind, uint8) {
-	if t == stringSliceType {
-		return kindStringSlice, 0
-	}
-	if t.PkgPath() != "" && reflect.PointerTo(t).Implements(textUnmarshaler) {
-		return kindGeneral, 0
-	}
-	return classifyScalar(t)
 }
 
 // field 是 struct IN 的一个取值项；同一字段声明多个来源时在对应切片各存一项。

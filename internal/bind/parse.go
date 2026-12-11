@@ -168,7 +168,7 @@ func setScalar(v reflect.Value, s string) (err error) {
 
 // scalarKind 判断字段类型能否逐元素解析；指针逐层拆开，切片、数组看元素类型。
 // 实现 encoding.TextUnmarshaler 的类型（time.Time、netip.Addr、net.IP 等）也算标量。
-// 基础类型口径直接复用 classifyScalar（不含 []string 等写路径特例），避免注册期与热路径漂移。
+// 基础类型口径直接复用 classifyField（排除 []string 写路径特例），避免注册期与热路径漂移。
 func scalarKind(t reflect.Type) bool {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -181,9 +181,10 @@ func scalarKind(t reflect.Type) bool {
 		t = t.Elem()
 	}
 
-	if kind, _ := classifyScalar(t); kind != kindGeneral {
+	if kind, _ := classifyField(t); kind != kindGeneral && kind != kindStringSlice {
 		return true
 	}
+
 	return reflect.PointerTo(t).Implements(textUnmarshaler)
 }
 
@@ -203,4 +204,3 @@ func parseText(v reflect.Value, s string) (ok bool, err error) {
 	}
 	return
 }
-
