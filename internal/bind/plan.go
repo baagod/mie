@@ -93,22 +93,21 @@ func scan(t reflect.Type) (p *Plan) {
 	// 本层发现的匿名嵌入结构体追加到 q[end:]，等本层扫完后自动成为下一层。
 	q := []Node{{typ: t}}
 
-	for start, end := 0, 1; start < end; start, end = end, len(q) {
+	// 把 4 个文本 tag 格子对应到施工图里的 4 个目标切片。
+	sources := [4]*[]field{&p.form[0], &p.cookie, &p.header, &p.path}
+
+	for start, end, depth := 0, 1, int32(0); start < end; start, end, depth = end, len(q), depth+1 {
 		// 逐个扫描当前层的每一个结构体（range 会先固定 q[start:end] 的切片头，循环内 append(q, ...) 安全无副作用）。
 		for _, node := range q[start:end] {
-			// 每个结构体算一次当前层号
-			depth := int32(len(node.index))
-
 			// 用 NumField/Field 替代 range Fields() 迭代器，避免循环体编译成逃逸闭包拖累 seen/q/end 上堆。
 			//goland:noinspection GoFixStdIterators
 			for i := range node.typ.NumField() {
 				f := node.typ.Field(i)
+				isfile := fileKind(f.Type) // 该字段是否
+
 				// 拼接从根结构体走到当前字段的 “门牌号路径”，比如 [0, 2] 表示 “第 0 个嵌入里的第 2 个字段”。
 				// slices.Clip 把切片容量锁死成当前长度，逼着下一层 append 时新开数组，防止兄弟字段互相覆盖路径。
 				idx := slices.Clip(append(node.index, f.Index[0]))
-
-				// 先看看这个字段是不是用来接上传文件的（*multipart.FileHeader 或它的切片）。
-				isfile := fileKind(f.Type)
 
 				// 准备 4 个格子按顺序装 4 种 tag（0=form, 1=cookie, 2=header, 3=path）；
 				// 无论是不是文件字段，都先读 form tag。
@@ -180,8 +179,14 @@ func scan(t reflect.Type) (p *Plan) {
 					return p.fail(t, f.Name, "unexported embedded pointer struct cannot bind")
 				}
 
-				// 要绑定位置参数，但它既不是上传文件，也不是可解析的标量/切片/TextUnmarshaler（比如 map 或普通 struct），报错。
-				if !isfile && !scalarKind(f.Type) {
+				// 文件字段只绑 form（keys[0] 必非空），直接写入 form[1] 槽位后早退，跳过文本校验与预分类。
+				if isfile {
+					p.form[1] = append(p.form[1], field{index: idx, name: f.Name, key: keys[0]})
+					continue
+				}
+
+				// 文本位置参数必须是可解析的标量/切片/TextUnmarshaler（拒绝 map 或普通 struct）。
+				if !scalarKind(f.Type) {
 					return p.fail(t, f.Name, "unsupported binding type "+f.Type.String())
 				}
 
@@ -191,24 +196,12 @@ func scan(t reflect.Type) (p *Plan) {
 					keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
 				}
 
-				// 把 4 个 tag 格子一一对应到施工图里的 4 个目标切片。
-				dst := [4]*[]field{&p.form[0], &p.cookie, &p.header, &p.path}
-				// 如果是文件字段，0 号位改放进 form[1]（文件槽位）。
-				if isfile {
-					dst[0] = &p.form[1]
-				}
-
-				// 遍历 4 个格子，哪个格子有值，就把这个字段的门牌号、字段名和 tag 键塞进对应的切片里。
-				// （如果一个字段同时写了 form 和 header 两个 tag，就会在两个切片里各留一条记录。）
-				// 注册期一次性预判非文件字段的具体类型与位宽，请求期热路径按 kind 直达写入。
-				fk, bits := fieldKind(0), uint8(0)
-				if !isfile {
-					fk, bits = classifyField(f.Type)
-				}
-
+				// 注册期一次性预判字段的具体类型与位宽，请求期热路径按 kind 直达写入；
+				// 遍历 4 个格子，哪个格子有值，就在对应切片里留一条记录（同一字段可写多个来源 tag）。
+				kind, bits := classifyField(f.Type)
 				for j, k := range keys {
 					if k != "" {
-						*dst[j] = append(*dst[j], field{index: idx, name: f.Name, key: k, kind: fk, bits: bits})
+						*sources[j] = append(*sources[j], field{index: idx, name: f.Name, key: k, kind: kind, bits: bits})
 					}
 				}
 			}
