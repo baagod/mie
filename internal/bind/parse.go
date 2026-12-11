@@ -9,6 +9,19 @@ import (
 	"strconv"
 )
 
+// fieldKind 标记 scan 期预判的具体字段形态，用于 (*field).set 热路径直达写入，绕开通用反射分发。
+type fieldKind uint8
+
+const (
+	kindGeneral fieldKind = iota // TextUnmarshaler、指针、数组、非 []string 切片等回落 setValues
+	kindString
+	kindBool
+	kindInt
+	kindUint
+	kindFloat
+	kindStringSlice
+)
+
 var (
 	fileHeaderType  = reflect.TypeFor[*multipart.FileHeader]()
 	fileHeadersType = reflect.TypeFor[[]*multipart.FileHeader]()
@@ -186,6 +199,31 @@ func scalarKind(t reflect.Type) bool {
 	}
 
 	return reflect.PointerTo(t).Implements(textUnmarshaler)
+}
+
+// classifyField 在 scan 阶段预判常见具体字段类型并返回 (fieldKind, 位宽)，供热路径直达写入；
+// 包含 []string 特例，实现 TextUnmarshaler 的命名类型回落 kindGeneral；scalarKind 校验时排除 kindStringSlice。
+func classifyField(t reflect.Type) (fieldKind, uint8) {
+	if t == reflect.TypeFor[[]string]() { // 仅精确匹配 []string，命名切片类型落回 kindGeneral。
+		return kindStringSlice, 0
+	}
+	if t.PkgPath() != "" && reflect.PointerTo(t).Implements(textUnmarshaler) {
+		return kindGeneral, 0
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return kindString, 0
+	case reflect.Bool:
+		return kindBool, 0
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return kindInt, uint8(t.Bits())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return kindUint, uint8(t.Bits())
+	case reflect.Float32, reflect.Float64:
+		return kindFloat, uint8(t.Bits())
+	default:
+		return kindGeneral, 0
+	}
 }
 
 // fileKind 判断字段是否承载上传文件：单文件或文件切片。
