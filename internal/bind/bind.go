@@ -116,7 +116,7 @@ func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 	}
 
 	var one [1]string // 跨字段复用安全：setValues 对切片总是新建分配，不持有 ss 底层数组
-	scan := func(key string) (ss []string) {
+	scanCookie := func(key string) (ss []string) {
 		for _, line := range lines {
 			for line != "" {
 				var part string
@@ -144,7 +144,7 @@ func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 
 	for i := range p.cookie {
 		f := &p.cookie[i]
-		if err = f.set(out, tagCookie, scan(f.key)); err != nil {
+		if err = f.set(out, tagCookie, scanCookie(f.key)); err != nil {
 			return
 		}
 	}

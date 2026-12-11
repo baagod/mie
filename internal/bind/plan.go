@@ -35,6 +35,12 @@ func (p *Plan) HasSources() bool {
 	return p != nil && len(p.form)+len(p.file)+len(p.cookie)+len(p.header)+len(p.path) > 0
 }
 
+// fail 记录结构体声明错误并返回 p，供 scan 早退且避免在 range Fields 闭包内捕获局部变量逃逸。
+func (p *Plan) fail(t reflect.Type, name, msg string) *Plan {
+	p.err = errors.New("field " + t.String() + "." + name + ": " + msg)
+	return p
+}
+
 // PlanFor 取类型的绑定方案；指针按元素类型规划，多层指针是声明错误。并发首批请求可能各自扫描一次，结果一致。
 func PlanFor(t reflect.Type) (p *Plan, err error) {
 	if t.Kind() == reflect.Pointer {
@@ -72,14 +78,15 @@ func scan(t reflect.Type) (p *Plan) {
 		unexpPtr bool         // 路径上是否经过未导出指针匿名嵌入
 	}
 
-	// Seen 记录已见过的导出字段名及其是否带位置 tag，两者绑定在一起天然对齐。
+	// Seen 记录已见过的导出字段名、是否带位置 tag 及所在层级（depth 填进对齐空洞，总大小仍为 24 字节）。
 	type Seen struct {
-		name string // 导出字段名
-		tag  bool   // 是否带位置 tag
+		name  string // 导出字段名
+		tag   bool   // 是否带位置 tag
+		depth int32  // 所在层级，即 len(node.index)
 	}
 
-	// 导出字段名总表（零 map）：用 outerLen 一刀切开两段——
-	// seen[:outerLen] 是更浅层已出现过的字段（用来遮蔽），seen[outerLen:] 是本层新见到的字段（用来抓同层撞名）。
+	// 导出字段名总表（零 map）：按字段所在层级 depth 区分——
+	// depth 小于当前层的用来遮蔽更深层同名字段，depth 等于当前层的用来抓同层撞名。
 	var seen []Seen
 
 	// 单队列按层 BFS：把 cur、next、visited 三合一进同一个切片 q。
@@ -88,24 +95,25 @@ func scan(t reflect.Type) (p *Plan) {
 	q := []Node{{typ: t}}
 
 	for start, end := 0, 1; start < end; start, end = end, len(q) {
-		// 划界：这一刻之前 seen 里存的字段全属于更浅层，本层新加的追加在 outerLen 之后。
-		outerLen := len(seen)
-
 		// 逐个扫描当前层的每一个结构体（range 会先固定 q[start:end] 的切片头，循环内 append(q, ...) 安全无副作用）。
 		for _, node := range q[start:end] {
+			// 每个结构体算一次当前层号
+			depth := int32(len(node.index))
+
 			// 用 NumField/Field 替代 range Fields() 迭代器，避免循环体编译成逃逸闭包拖累 seen/q/end 上堆。
+			//goland:noinspection GoFixStdIterators
 			for i := range node.typ.NumField() {
 				f := node.typ.Field(i)
-				// 拼接从根结构体走到当前字段的“门牌号路径”，比如 [0, 2] 表示“第 0 个嵌入里的第 2 个字段”。
+				// 拼接从根结构体走到当前字段的 “门牌号路径”，比如 [0, 2] 表示 “第 0 个嵌入里的第 2 个字段”。
 				// slices.Clip 把切片容量锁死成当前长度，逼着下一层 append 时新开数组，防止兄弟字段互相覆盖路径。
 				idx := slices.Clip(append(node.index, f.Index[0]))
 
-				// 准备 4 个格子，按固定顺序装 4 种 tag：0=form, 1=cookie, 2=header, 3=path。
-				var keys [4]string
 				// 先看看这个字段是不是用来接上传文件的（*multipart.FileHeader 或它的切片）。
 				isfile := fileKind(f.Type)
+
+				// 准备 4 个格子按顺序装 4 种 tag（0=form, 1=cookie, 2=header, 3=path）；
 				// 无论是不是文件字段，都先读 form tag。
-				keys[0] = f.Tag.Get(tagForm)
+				keys := [4]string{f.Tag.Get(tagForm)}
 
 				// 如果不是文件字段，才去读另外 3 种 tag；上传文件只能来自 form，其它 tag 一律当没看见。
 				if !isfile {
@@ -116,19 +124,19 @@ func scan(t reflect.Type) (p *Plan) {
 				hasTag := keys != [4]string{}
 
 				// 一次查重同时做完浅层遮蔽与同层撞名检查（导出字段无论普通还是匿名嵌入都占一个 Go 字段名）。
-				shadowed := false
+				var shadowed bool
 				if f.IsExported() {
-					if i := slices.IndexFunc(seen, func(s Seen) bool { return s.name == f.Name }); i >= 0 {
-						// i < outerLen 说明被更浅层遮蔽；i >= outerLen 说明在本层撞名了：
+					if j := slices.IndexFunc(seen, func(s Seen) bool { return s.name == f.Name }); j >= 0 {
+						// seen[i].depth < depth 说明被更浅层遮蔽；seen[i].depth == depth 说明在本层撞名了：
 						// 只要两家里至少有一家带了位置 tag，就不知道该绑哪个，直接报错。
 						// （如果两家都没带 tag，比如菱形嵌入里左右两边都嵌了 Common，这里不报错，留给下面展开后再抓。）
-						if i >= outerLen && (seen[i].tag || hasTag) {
+						if seen[j].depth == depth && (seen[j].tag || hasTag) {
 							return p.fail(t, f.Name, "ambiguous embedded field")
 						}
 						shadowed = true
 					} else {
-						// 第一次见到这个字段名：把字段名和是否带 tag 成对追加进本层区间。
-						seen = append(seen, Seen{f.Name, hasTag})
+						// 第一次见到这个字段名：记录字段名、是否带 tag 以及当前层号。
+						seen = append(seen, Seen{name: f.Name, tag: hasTag, depth: depth})
 					}
 				}
 
@@ -153,7 +161,7 @@ func scan(t reflect.Type) (p *Plan) {
 						q = append(q, Node{
 							typ:   ft,  // 下一层要扫的结构体类型
 							index: idx, // 走到它的门牌号路径
-							// 只要路径上任意一环经过了“未导出的指针匿名嵌入”（如 *pageQuery），就打上标记：
+							// 只要路径上任意一环经过了 “未导出的指针匿名嵌入”（如 *pageQuery），就打上标记：
 							// 因为 Go 反射不允许给未导出指针分配内存（Set 会 panic），后面如果真要绑定里面的字段就得拦下来。
 							unexpPtr: node.unexpPtr || (isPtr && !f.IsExported()),
 						})
@@ -194,11 +202,11 @@ func scan(t reflect.Type) (p *Plan) {
 				// 遍历 4 个格子，哪个格子有值，就把这个字段的门牌号、字段名和 tag 键塞进对应的切片里。
 				// （如果一个字段同时写了 form 和 header 两个 tag，就会在两个切片里各留一条记录。）
 				// 注册期一次性预判非文件字段的具体类型与位宽，请求期热路径按 kind 直达写入。
-				var fk fieldKind
-				var bits uint8
+				fk, bits := fieldKind(0), uint8(0)
 				if !isfile {
 					fk, bits = classifyField(f.Type)
 				}
+
 				for j, k := range keys {
 					if k != "" {
 						*dst[j] = append(*dst[j], field{index: idx, name: f.Name, key: k, kind: fk, bits: bits})
@@ -209,11 +217,5 @@ func scan(t reflect.Type) (p *Plan) {
 	}
 
 	// 全部层扫完没有报错，交出完整的只读施工图。
-	return p
-}
-
-// fail 记录结构体声明错误并返回 p，供 scan 早退且避免在 range Fields 闭包内捕获局部变量逃逸。
-func (p *Plan) fail(t reflect.Type, name, msg string) *Plan {
-	p.err = errors.New("field " + t.String() + "." + name + ": " + msg)
 	return p
 }
