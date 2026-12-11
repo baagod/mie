@@ -25,7 +25,7 @@
 | :--- | :--- | :--- | :--- |
 | `handler.go` | 请求期入口 | 适配 `HandlerFunc[IN, OUT]`，池化不大于 `maxPooledIN`（4 KiB，`handler.go:12`）的非空结构体 `IN` 并调用 `c.Bind` | `ctxHandler`（`handler.go:22`） |
 | `ctx.go` | 请求期编排 | 串联 `c.bound` 中间件缓存、`BindBody`、`bind.Decode` 与 `bindErr` 状态码映射；`ContentType(true)` 独立解析请求媒体类型，不读取 `Codecs` | `Ctx.Bind`（`ctx.go:107`）、`Ctx.bindErr`（`ctx.go:143`）、`Ctx.BindBody`（`ctx.go:158`）、`Ctx.ContentType`（`ctx.go:363`） |
-| `internal/bind/plan.go` | 注册期（一次） | 按层 BFS 扫描 `struct IN`，展开匿名嵌入、检查遮蔽与冲突、规范化 `header` 键、预判字段 `kind` 与 `bits`，按包级 `sources` 顺序写入扁平 `Plan.fields [4][]field` 与 `Plan.files` 并存入进程级只读缓存 `plans` | `sources`（`plan.go:20`）、`Plan`（`plan.go:27`）、`PlanFor`（`plan.go:48`）、`scan`（`plan.go:68`） |
+| `internal/bind/plan.go` | 注册期（一次） | 按层 BFS 扫描 `struct IN`，展开匿名嵌入、检查遮蔽与冲突、规范化 `header` 键、预判字段 `kind` 与 `bits`，写入扁平 `Plan.fields [4][]field` 与 `Plan.files` 并存入进程级只读缓存 `plans` | `Plan`（`plan.go:24`）、`PlanFor`（`plan.go:45`）、`scan`（`plan.go:65`） |
 | `internal/bind/bind.go` | 请求期调度 | 按固定信任顺序直接调用 `(*Plan).bindForm`、`bindCookie`、`bindHeader`、`bindPath` 四步直发（零循环与 `switch` 分发开销，`bindForm` 内先文本后文件）；Cookie 切分、RFC 6265 值校验与 `maxCookies`（3000，`bind.go:12`）限流内聚在 `bindCookie` 内部 | `Decode`（`bind.go:18`）、`(*Plan).bindForm`（`bind.go:151`）、`(*Plan).bindCookie`（`bind.go:78`）、`(*Plan).bindHeader`（`bind.go:66`）、`(*Plan).bindPath`（`bind.go:50`） |
 | `internal/bind/form.go` | 请求期缓存 | 惰性解析并随 `Ctx` 池化缓存 query 与表单参数；不超过 64 对走扁平 `[]kv`，超限经 `promote` 升级为 `url.Values`；提供单值读取 `Get[T]` | `FormCache`（`form.go:119`）、`paramBag`（`form.go:24`）、`Reset`（`form.go:128`）、`Get`（`form.go:145`） |
 | `internal/bind/field.go` | 请求期写入 | 执行顶层快路径定位、6 类常见具体类型直达写入以及文件缺失路径安全清零 | `(*field).value`（`field.go:21`）、`(*field).set`（`field.go:31`）、`(*field).setFile`（`field.go:83`） |
@@ -33,20 +33,18 @@
 
 ## 注册期规划与匿名嵌入
 
-路由注册时调用 `bind.PlanFor(reflect.TypeFor[IN]())`（`plan.go:48-64`），拆开一层指针（多层指针直接返回声明错误）并将扫描结果写入全局只读缓存 `plans`（`plan.go:23`）。路由表在编译期有界，缓存不设淘汰。
+路由注册时调用 `bind.PlanFor(reflect.TypeFor[IN]())`（`plan.go:45-61`），拆开一层指针（多层指针直接返回声明错误）并将扫描结果写入全局只读缓存 `plans`（`plan.go:20`）。路由表在编译期有界，缓存不设淘汰。
 
-`scan(t)`（`plan.go:68-208`）在零 map 前提下同时完成匿名嵌入展平、遮蔽判定、同层冲突检测、环剪枝、header 键规范化与字段热路径分类：
+`scan(t)`（`plan.go:65-202`）在零 map 前提下同时完成匿名嵌入展平、遮蔽判定、同层冲突检测、环剪枝、header 键规范化与字段热路径分类：
 
 1. 单队列 `q []Node` 配合层边界 `start, end` 将当前层、下一层与已访问集合合三为一：`q[start:end]` 是当前层待扫结构体，`q[:end]` 是更浅层与本层已展开的节点（用于拦截自引用、互引用及更深层重复嵌入），本层新发现的匿名结构体追加到 `q[end:]`。同深度菱形嵌入落在 `q[end:]`（即 `q[:end]` 之外），因此双方都会进入下一层并触发冲突检测。
 2. 单切片 `seen []Seen` 记录已见导出字段名、是否带位置 tag 以及所在层号 `depth int32`（刚好填进 `bool` 后的对齐空洞，总大小仍为 24 B）：`seen[j].depth < depth` 为更浅层（命中则遮蔽深层同名字段），`seen[j].depth == depth` 为本层（命中且任一方带位置 tag 即报 `ambiguous embedded field`）。
 3. 路径经过未导出指针匿名嵌入时标记 `unexpPtr = true`；Go 反射无法对未导出指针字段调用 `Set`，一旦内部存在任意位置 tag 即在注册期报错（纯 body 字段放行）。
 4. 合法导出字段在注册期一次性完成两项预计算：`header` 键经 `textproto.CanonicalMIMEHeaderKey` 规范化，非文件字段经 `classifyField(f.Type)` 预填 `kind` 与 `bits`。
 
-核心结构与主干扫描循环（`internal/bind/plan.go:20-31`、`plan.go:68-208`）：
+核心结构与主干扫描循环（`internal/bind/plan.go:24-28`、`plan.go:65-202`）：
 
 ```go
-var sources = [4]string{tagForm, tagCookie, tagHeader, tagPath}
-
 type Plan struct {
 	fields [4][]field // 按信任顺序固定存放：0=form < 1=cookie < 2=header < 3=path
 	files  []field    // 仅 form 上传文件使用
@@ -74,13 +72,11 @@ func scan(t reflect.Type) (p *Plan) {
 		for _, n := range q[start:end] {
 			for i := range n.typ.NumField() {
 				f := n.typ.Field(i)
-				hasTag, isfile := false, fileKind(f.Type)
-				for _, tag := range sources {
-					if has := f.Tag.Get(tag) != ""; has || isfile {
-						hasTag = has
-						break
-					}
+				keys, isfile := [4]string{f.Tag.Get(tagForm)}, fileKind(f.Type)
+				if !isfile {
+					keys[1], keys[2], keys[3] = f.Tag.Get(tagCookie), f.Tag.Get(tagHeader), f.Tag.Get(tagPath)
 				}
+				hasTag := keys != [4]string{}
 
 				var shadowed bool
 				if f.IsExported() {
@@ -118,18 +114,18 @@ func scan(t reflect.Type) (p *Plan) {
 					return p.fail(t, f.Name, "unexported embedded pointer struct cannot bind")
 				}
 				if isfile {
-					p.files = append(p.files, field{index: index, name: f.Name, key: f.Tag.Get(tagForm)})
+					p.files = append(p.files, field{index: index, name: f.Name, key: keys[0]})
 					continue
 				}
 				if !scalarKind(f.Type) {
 					return p.fail(t, f.Name, "unsupported binding type "+f.Type.String())
 				}
+				if keys[2] != "" {
+					keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
+				}
 				kind, bits := classifyField(f.Type)
-				for j, tag := range sources {
-					if k := f.Tag.Get(tag); k != "" {
-						if tag == tagHeader {
-							k = textproto.CanonicalMIMEHeaderKey(k)
-						}
+				for j, k := range keys {
+					if k != "" {
 						p.fields[j] = append(p.fields[j], field{index: index, name: f.Name, key: k, kind: kind, bits: bits})
 					}
 				}
@@ -140,7 +136,7 @@ func scan(t reflect.Type) (p *Plan) {
 }
 ```
 
-循环体使用 `NumField()` 与 `Field(i)` 索引迭代并由 `(*Plan).fail` 方法（`plan.go:42-45`）记录声明错误，避免 `range Fields()` 迭代器与局部闭包将 `seen`、`q`、`end` 拖上堆。该算法的代价在于注册期使用线性扫描 `seen` 和 `q[:end]`（而非哈希表），对于包含数百个字段的超大结构体，启动期规划会略慢于 map 方案；由于每个类型只扫描一次并永久缓存，这一开销不进入请求热路径。
+循环体使用 `NumField()` 与 `Field(i)` 索引迭代并由 `(*Plan).fail` 方法（`plan.go:39-42`）记录声明错误，避免 `range Fields()` 迭代器与局部闭包将 `seen`、`q`、`end` 拖上堆。该算法的代价在于注册期使用线性扫描 `seen` 和 `q[:end]`（而非哈希表），对于包含数百个字段的超大结构体，启动期规划会略慢于 map 方案；由于每个类型只扫描一次并永久缓存，这一开销不进入请求热路径。
 
 ## 请求期执行与零 map 热路径
 
@@ -383,7 +379,7 @@ if ct := canonHeader(c.R.Header, HeaderContentType); ct != c.ctRaw {
 
 修改绑定层代码时必须维持以下三条不变量。
 
-来源覆盖优先级固定为 `body < form < cookie < header < path`（`form` 内按 query 优先于 form body，且文本 `fields` 先于文件 `files` 早退），由 `Ctx.Bind` 先调 `BindBody`、再由 `scan` 按包级 `sources` 顺序写入 `Plan.fields` 并由 `Decode` 四步顺序调用共同保证（`ctx.go:120-128`、`plan.go:20`、`bind.go:34-47`）。
+来源覆盖优先级固定为 `body < form < cookie < header < path`（`form` 内按 query 优先于 form body，且文本 `fields` 先于文件 `files` 早退），由 `Ctx.Bind` 先调 `BindBody`、再由 `scan` 按固定 `0..3` 顺序写入 `Plan.fields` 并由 `Decode` 四步顺序调用共同保证（`ctx.go:120-128`、`plan.go:107-111`、`bind.go:34-47`）。
 
 类型分类集合由 `classifyField`（`parse.go:206-227`）单一定义。`scalarKind`（`parse.go:197`）在剥离一层切片/数组后复用 `classifyField` 时必须排除 `kindStringSlice`，防止注册期误放行 `[][]string` 等非标量组合类型。
 

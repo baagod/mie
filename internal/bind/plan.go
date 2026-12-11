@@ -16,9 +16,6 @@ const (
 	tagPath   = "path"
 )
 
-// sources 按信任等级从低到高排列，下标与 Plan.fields 一一对应（0=form, 1=cookie, 2=header, 3=path）。
-var sources = [4]string{tagForm, tagCookie, tagHeader, tagPath}
-
 // plans 按 IN 的元素类型缓存方案：类型集合编译期固定，条目有界，不淘汰。
 var plans xsync.Map[reflect.Type, *Plan]
 
@@ -105,15 +102,13 @@ func scan(t reflect.Type) (p *Plan) {
 			for i := range n.typ.NumField() {
 				f := n.typ.Field(i)
 
-				// 判断是否为上传文件字段（*multipart.FileHeader 或 []*multipart.FileHeader），
-				// 并按 sources 顺序检查是否声明了任意位置 tag（文件字段仅支持第 0 个 form，首轮即结束）。
-				hasTag, isfile := false, fileKind(f.Type)
-				for _, tag := range sources {
-					if has := f.Tag.Get(tag) != ""; has || isfile {
-						hasTag = has
-						break
-					}
+				// 按固定顺序读取 4 种位置 tag（0=form, 1=cookie, 2=header, 3=path）；
+				// 文件字段仅支持 form，其余 3 种 tag 一律忽略。
+				keys, isfile := [4]string{f.Tag.Get(tagForm)}, fileKind(f.Type)
+				if !isfile {
+					keys[1], keys[2], keys[3] = f.Tag.Get(tagCookie), f.Tag.Get(tagHeader), f.Tag.Get(tagPath)
 				}
+				hasTag := keys != [4]string{}
 
 				// 一次查重同时做完浅层遮蔽与同层撞名检查（导出字段无论普通还是匿名嵌入都占一个 Go 字段名）。
 				var shadowed bool
@@ -179,7 +174,7 @@ func scan(t reflect.Type) (p *Plan) {
 
 				// 文件字段只绑 form，直接写入 p.files 后早退，跳过文本校验与预分类。
 				if isfile {
-					p.files = append(p.files, field{index: index, name: f.Name, key: f.Tag.Get(tagForm)})
+					p.files = append(p.files, field{index: index, name: f.Name, key: keys[0]})
 					continue
 				}
 
@@ -188,14 +183,14 @@ func scan(t reflect.Type) (p *Plan) {
 					return p.fail(t, f.Name, "unsupported binding type "+f.Type.String())
 				}
 
-				// 注册期一次性预判字段的具体类型与位宽，并按 sources 逐来源写入；
-				// header 键在注册期规范化，省掉请求期重复转大小写。
+				// 注册期一次性预判字段的具体类型与位宽，并将 header 键规范化，省掉请求期重复转大小写。
+				if keys[2] != "" {
+					keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
+				}
+
 				kind, bits := classifyField(f.Type)
-				for j, tag := range sources {
-					if k := f.Tag.Get(tag); k != "" {
-						if tag == tagHeader {
-							k = textproto.CanonicalMIMEHeaderKey(k)
-						}
+				for j, k := range keys {
+					if k != "" {
 						p.fields[j] = append(p.fields[j], field{index: index, name: f.Name, key: k, kind: kind, bits: bits})
 					}
 				}
