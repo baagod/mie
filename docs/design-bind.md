@@ -19,7 +19,7 @@
 | 机制 | 参考来源 | `mie` 的适配 |
 | :--- | :--- | :--- |
 | 扁平 `[]kv` 参数表 | `cloudwego/hertz`、`gofiber/fiber/v3` | 统一承载 query 与 urlencoded 表单；表单体保留 `string(b)` 拷贝换取零 `unsafe` 内存安全 |
-| 64 对双模式退化 | `gofiber/fiber/v3`（`bindPairs` / `bindMap`） | 第 65 对由 `paramBag.promote` 迁入 `url.Values`，阻断 $O(F 	imes N)$ 平方级 DoS |
+| 64 对双模式退化 | `gofiber/fiber/v3`（`bindPairs` / `bindMap`） | 第 65 对由 `paramBag.promote` 迁入 `url.Values`，阻断 $O(F \times N)$ 平方级 DoS |
 | 池化容量护栏 | `gofiber/fiber/v3`、`danielgtaylor/huma/v2` | `cap > 64` 直接丢弃不回池，回池前对整段容量 `clear` 防旧引用泄漏 |
 | 池化 `vals` 与 `IndexByte` 切分 | `danielgtaylor/huma/v2`、Go 1.27 `net/url` | 循环外预扫 `;` 与 `%`/`+`，无转义整段跳过 `url.QueryUnescape` |
 | RFC 6265 Cookie 扫描 | Go 标准库 `net/http` | `strings.IndexByte` 切分，剥外层双引号并校验字节，超 3000 条整头忽略 |
@@ -51,7 +51,7 @@
 
 `paramBag.lookup` 在扁平模式下复用池化 `vals []string`，升级后直接查 `b.m[name]`；中间件预解析的 `r.PostForm` 与 `multipart/form-data` 文本字段由 `parseForm` 直接挂到 `b.m`。`paramBag.reset` 与 `FormCache.Reset` 在 `cap > 64` 时直接丢弃缓冲，否则用 `clear` 清空整段容量并归零切片，由 `internal/bind/form_test.go` 的 `TestFormCacheResetValsClearsTailAndDropsOversized` 锁定。
 
-这一设计的代价有三项：64 对以内 `lookup` 的线性扫描复杂度为 $O(F 	imes N)$（$F$ 为表单字段数，$N \le 64$），第 65 对触发一次迁移拷贝，每个池化 `Ctx` 常驻至多 64 个 `kv` 与 64 个 `string` 槽位的底层数组。
+这一设计的代价有三项：64 对以内 `lookup` 的线性扫描复杂度为 $O(F \times N)$（$F$ 为表单字段数，$N \le 64$），第 65 对触发一次迁移拷贝，每个池化 `Ctx` 常驻至多 64 个 `kv` 与 64 个 `string` 槽位的底层数组。
 
 ### 字段预分类与延迟分配写入
 
@@ -65,7 +65,7 @@
 
 `ctx.go` 的 `Ctx.ContentType(true)` 用 `switch` 直接匹配 10 个已知裸媒体常量（2 种表单加 8 种内置结构化媒体），跳过总会分配参数 map 的 `mime.ParseMediaType`，且不读取 `c.app.config.Codecs`。带参数、大小写混写或自定义媒体回落 `mime.ParseMediaType`，解析失败置空触发 415，由 `ctx_test.go` 的 `TestContentTypeKnownMediaSkipsParse` 与 `TestContentTypeCodecEntriesAreBareMedia` 锁定。`internal/bind/form.go` 的 `parseForm` 对两种裸表单头做同构兜底，覆盖脱离 `Ctx` 直接调用 `bind.Decode` 的场景。
 
-`internal/bind/bind.go` 的 `(*Plan).bindCookie` 在单行 `Cookie` 头长度小于 `maxCookies`（3000）时跳过 `strings.Count` 预扫（分号数加 1 数学上无法越界）。`parseValue`（RFC 6265 去双引号与字节校验）与 `scanCookie`（`strings.IndexByte` 切分 `;` 与 `=`）内聚为局部函数，Go 1.27 编译器将两者内联，单值复用栈上 `var one [1]string` 不逃逸。代价是每个带 `cookie` tag 的字段都会扫描一遍 `Cookie` 头（复杂度 $O(C 	imes K)$，$K \le 3000$），用少量字段的线性扫描换取免建 `map[string][]string`。
+`internal/bind/bind.go` 的 `(*Plan).bindCookie` 在单行 `Cookie` 头长度小于 `maxCookies`（3000）时跳过 `strings.Count` 预扫（分号数加 1 数学上无法越界）。`parseValue`（RFC 6265 去双引号与字节校验）与 `scanCookie`（`strings.IndexByte` 切分 `;` 与 `=`）内聚为局部函数，Go 1.27 编译器将两者内联，单值复用栈上 `var one [1]string` 不逃逸。代价是每个带 `cookie` tag 的字段都会扫描一遍 `Cookie` 头（复杂度 $O(C \times K)$，$K \le 3000$），用少量字段的线性扫描换取免建 `map[string][]string`。
 
 ## 刻意保留的分配与清零
 
