@@ -85,12 +85,12 @@
 
 ## 实测数据与分配归因
 
-实测环境为 `go1.27.4 linux/amd64`、`Intel Xeon 6985P-C`，采集日期 `2026-12-10`，端到端基准采用 `benchstat` 10 轮统计（`n=10`）。
+实测环境为 `go1.27.4 linux/amd64`、`Intel Xeon 6985P-C`，采集日期 `2026-12-12`，端到端基准采用 `mie-benchcmp` 10 轮交错 `benchstat`（`n=10`，`204 No Content` 口径，剥离上文 `Vary`/`Content-Type` 响应头写出噪声以纯测路由与绑定）。
 
 微基准 `go test -bench=BenchmarkParamBagShortQuery -benchmem ./internal/bind`（`internal/bind/form_test.go`）实测为 `44.80 ns/op`、`0 B/op`、`0 allocs/op`，验证短 query 解析与查值全路径零分配。
 
 | 基准场景 | 耗时（`n=10`） | 内存 / 分配 | 分配来源（`pprof` 实测） |
 | :--- | :--- | :--- | :--- |
-| `EmbedPtr_NoHeader` | `338.0ns ±1%` | `48 B / 3 allocs` | `ServeMux` 路径匹配（16 B / 1）、`Vary` 切片（16 B / 1）、`Content-Type` 切片（16 B / 1）；`internal/bind` 为 `0 B / 0 allocs`（约 22 ns，6.5% CPU） |
-| `QueryOnly_FourSource` | `638.4ns ±2%` | `80 B / 4 allocs` | 上述 3 次基础上增加 `[]string` 的 `slices.Clone`（32 B / 1） |
-| `PostForm_FourSource` | `743.0ns ±2%` | `128 B / 5 allocs` | 上述 4 次基础上增加 `form.go` 的 `string(b)` 拷贝（48 B / 1） |
+| `EmbedPtr_NoHeader` | `233.4ns ±2%` | `16 B / 1 alloc` | 仅 `ServeMux` 路径匹配（16 B / 1）；`internal/bind` 为 `0 B / 0 allocs` |
+| `QueryOnly_FourSource` | `514.8ns ±2%` | `48 B / 2 allocs` | 上述 1 次基础上增加 `[]string` 的 `slices.Clone`（32 B / 1） |
+| `PostForm_FourSource` | `602.5ns ±2%` | `96 B / 3 allocs` | 上述 2 次基础上增加 `form.go` 的 `string(b)` 拷贝（48 B / 1） |
