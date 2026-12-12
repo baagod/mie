@@ -35,7 +35,7 @@ func (p *Plan) HasSources() bool {
 	return len(p.fields[0])+len(p.files)+len(p.fields[1])+len(p.fields[2])+len(p.fields[3]) > 0
 }
 
-// fail 记录结构体声明错误并返回 p，供 scan 早退且避免在 range Fields 闭包内捕获局部变量逃逸。
+// fail 记录结构体声明错误并返回 p，供 scan 统一早退。
 func (p *Plan) fail(t reflect.Type, name, msg string) *Plan {
 	p.err = errors.New("field " + t.String() + "." + name + ": " + msg)
 	return p
@@ -101,44 +101,44 @@ func scan(t reflect.Type) (p *Plan) {
 			//goland:noinspection GoFixStdIterators
 			for i := range n.typ.NumField() {
 				// 取出当前结构体的第 i 个直接字段。
-				f := n.typ.Field(i)
+				sf := n.typ.Field(i)
 
 				// 按信任顺序读取 4 种位置 tag（0=form, 1=cookie, 2=header, 3=path）；
 				// 文件字段仅支持 form，其余 3 种位置 tag 一律忽略。
-				keys, isfile := [4]string{f.Tag.Get(tagForm)}, fileKind(f.Type)
+				keys, isfile := [4]string{sf.Tag.Get(tagForm)}, fileKind(sf.Type)
 				if !isfile {
-					keys[1], keys[2], keys[3] = f.Tag.Get(tagCookie), f.Tag.Get(tagHeader), f.Tag.Get(tagPath)
+					keys[1], keys[2], keys[3] = sf.Tag.Get(tagCookie), sf.Tag.Get(tagHeader), sf.Tag.Get(tagPath)
 				}
 				// 只要 4 个槽位里任意一个非空，就说明该字段声明了位置绑定。
 				hasTag := keys != [4]string{}
 
 				// 默认仅“导出且带位置 tag”的字段才参与绑定；若被外层遮蔽则在下方拉回 false。
-				bind := f.IsExported() && hasTag
+				bind := sf.IsExported() && hasTag
 				// 导出字段（无论普通字段还是匿名嵌入）都占一个 Go 字段名，统一走遮蔽与同层撞名检查。
-				if f.IsExported() {
+				if sf.IsExported() {
 					// 在总表里查是否见过同名导出字段。
-					if j := slices.IndexFunc(seen, func(s Seen) bool { return s.name == f.Name }); j >= 0 {
+					if j := slices.IndexFunc(seen, func(s Seen) bool { return s.name == sf.Name }); j >= 0 {
 						// seen[j].depth == depth 说明同层撞名：只要两方至少有一方带位置 tag，绑定目标有歧义，直接报错；
 						// 若两方都无 tag（如菱形嵌入里左右都嵌了 Common），此处不报错，留给下一层展开后抓内部冲突。
 						if seen[j].depth == depth && (seen[j].tag || hasTag) {
-							return p.fail(t, f.Name, "ambiguous embedded field")
+							return p.fail(t, sf.Name, "ambiguous embedded field")
 						}
 						// 命中更浅层遮蔽或同层无 tag 重复，本字段不再绑定。
 						bind = false
 					} else {
 						// 首次见到该导出字段名，登记字段名、是否带 tag 以及当前层号。
-						seen = append(seen, Seen{f.Name, hasTag, depth})
+						seen = append(seen, Seen{sf.Name, hasTag, depth})
 					}
 				}
 
 				// 不参与直接绑定的字段统一收口：只有“无位置 tag 的匿名嵌入结构体”需要入队继续往里剥，其余直接跳过。
 				if !bind {
-					if f.Anonymous && !hasTag {
+					if sf.Anonymous && !hasTag {
 						// 取出匿名字段类型并继承上游的未导出指针标记。
-						ft, unexpPtr := f.Type, n.unexpPtr
+						ft, unexpPtr := sf.Type, n.unexpPtr
 						// 若为指针匿名嵌入（如 *PageQuery / *pageQuery），拆掉指针并检查该指针字段本身是否未导出。
 						if ft.Kind() == reflect.Pointer {
-							ft, unexpPtr = ft.Elem(), unexpPtr || !f.IsExported()
+							ft, unexpPtr = ft.Elem(), unexpPtr || !sf.IsExported()
 						}
 						// 仅展开指向结构体的匿名嵌入。
 						if ft.Kind() == reflect.Struct {
@@ -158,33 +158,38 @@ func scan(t reflect.Type) (p *Plan) {
 
 				// 要绑定位置参数，但来路经过了未导出指针匿名嵌入，运行时反射 Set 必 panic，注册期直接判死刑。
 				if n.unexpPtr {
-					return p.fail(t, f.Name, "unexported embedded pointer struct cannot bind")
+					return p.fail(t, sf.Name, "unexported embedded pointer struct cannot bind")
 				}
 
-				// 延后到确定绑定时才分配索引路径，避免纯 body/未导出/被遮蔽字段产生无用堆分配；Clip 锁死容量防踩踏。
-				index := slices.Clip(append(n.index, i))
+				// 栈上构造公共模板：首层下标直存 index0，顶层字段免分配 []int 切片；
+				// 匿名嵌入字段仅存剩余路径（n.index 已 Clip，n.index[1:] 同样 len == cap，append 不会踩踏）。
+				f := field{index0: int32(i), name: sf.Name, key: keys[0]}
+				if len(n.index) > 0 {
+					f.index0, f.index = int32(n.index[0]), slices.Clip(append(n.index[1:], i))
+				}
 
 				// 文件字段只绑 form，直接写入 p.files 后早退，跳过文本校验与标量预分类。
 				if isfile {
-					p.files = append(p.files, field{index: index, name: f.Name, key: keys[0]})
+					p.files = append(p.files, f)
 					continue
 				}
 
 				// 文本位置参数必须是可解析的标量、切片/数组或 TextUnmarshaler（拒绝 map 或普通 struct）。
-				if !scalarKind(f.Type) {
-					return p.fail(t, f.Name, "unsupported binding type "+f.Type.String())
+				if !scalarKind(sf.Type) {
+					return p.fail(t, sf.Name, "unsupported binding type "+sf.Type.String())
 				}
 
 				// 注册期一次性规范化 header 键（空串时零分配直返 ""），省掉请求期重复转大小写。
 				keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
 
 				// 注册期一次性预判字段具体类型与位宽，请求期热路径按 kind 直达写入。
-				kind, bits := classifyField(f.Type)
+				f.kind, f.bits = classifyField(sf.Type)
 
 				// 按 0=form < 1=cookie < 2=header < 3=path 写入对应来源桶（同一字段可声明多个来源 tag）。
 				for j, k := range keys {
 					if k != "" {
-						p.fields[j] = append(p.fields[j], field{index: index, name: f.Name, key: k, kind: kind, bits: bits})
+						f.key = k
+						p.fields[j] = append(p.fields[j], f)
 					}
 				}
 			}
