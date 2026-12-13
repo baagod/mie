@@ -78,30 +78,38 @@ func scan(t reflect.Type) (p *Plan) {
 		unexpPtr bool         // 来路上是否经过未导出指针匿名嵌入（如 *pageQuery）
 	}
 
-	// Seen 记录已见过的导出字段名、是否带位置 tag 及所在层号（depth 填进 bool 后的对齐空洞，总大小仍为 24 字节）。
+	// Seen 记录已见过的导出字段名与是否带位置 tag（层级边界由循环水位 base 切分）。
 	type Seen struct {
-		name  string // 导出字段名
-		tag   bool   // 是否带任意位置 tag
-		depth int32  // 所在层级，即 len(node.index)
+		name string // 导出字段名
+		tag  bool   // 是否带任意位置 tag
 	}
 
 	// 导出字段名总表（零 map，栈上不逃逸）：
-	// depth 小于当前层的用于遮蔽更深层同名字段；depth 等于当前层的用于抓同层撞名冲突。
+	// seen[:base] 为更浅层（用于遮蔽更深层同名字段）；seen[base:] 为本层（用于抓同层撞名冲突）。
 	var seen []Seen
 
 	// 单队列三合一按层 BFS：q[start:end] 是当前层待扫结构体；q[:end] 是更浅层与本层已展开节点（防环与深层剪枝表）；
 	// 本层发现的匿名嵌入结构体追加到 q[end:]，本层扫完后自动成为下一层。
 	q := []Node{{typ: t}}
 
-	// 逐层推进：每层结束后把上一层的 [end:len(q)] 接棒为下一层的 [start:end]，层号 depth 递增。
-	for start, end, depth := 0, 1, int32(0); start < end; start, end, depth = end, len(q), depth+1 {
-		// 遍历当前层的所有结构体（Go range 会先按值固定 q[start:end] 的切片头，循环内 append(q, ...) 安全无副作用）。
-		for _, n := range q[start:end] {
+	// 逐层推进：每层结束后把上一层的 [end:len(q)] 接棒为下一层的 [start:end]，并用 base 记录本层在 seen 中的起始水位。
+	for start, end, base := 0, 1, 0; start < end; start, end, base = end, len(q), len(seen) {
+		// 遍历当前层的所有结构体（Go range 会先按值固定 q[start:end] 切片头，循环内 append(q, ...) 安全）：
+		// last 标记是否为本层末尾节点；exported 统计当前节点导出字段数供末尾按需精准扩容；limit 锁定入节点前的已见边界以跳过自查。
+		for idx, n := range q[start:end] {
+			last := idx+1 == end-start
+			exported, limit := 0, len(seen)
+
 			// 用 NumField/Field 替代 range Fields() 迭代器，避免循环体编译成逃逸闭包拖累 seen/q/end 上堆。
 			//goland:noinspection GoFixStdIterators
 			for i := range n.typ.NumField() {
 				// 取出当前结构体的第 i 个直接字段。
 				sf := n.typ.Field(i)
+
+				// 普通未导出字段既不占导出名表，也不参与匿名展开或绑定，直接跳过。
+				if !sf.IsExported() && !sf.Anonymous {
+					continue
+				}
 
 				// 按信任顺序读取 4 种位置 tag（0=form, 1=cookie, 2=header, 3=path）；
 				// 文件字段仅支持 form，其余 3 种位置 tag 一律忽略。
@@ -109,25 +117,22 @@ func scan(t reflect.Type) (p *Plan) {
 				if !isfile {
 					keys[1], keys[2], keys[3] = sf.Tag.Get(tagCookie), sf.Tag.Get(tagHeader), sf.Tag.Get(tagPath)
 				}
-				// 只要 4 个槽位里任意一个非空，就说明该字段声明了位置绑定。
-				hasTag := keys != [4]string{}
 
-				// 默认仅“导出且带位置 tag”的字段才参与绑定；若被外层遮蔽则在下方拉回 false。
-				bind := sf.IsExported() && hasTag
+				// hasTag 标记是否声明了任意位置 tag；bind 默认为 false，仅首次见到且带位置 tag 的导出字段才拉成 true。
+				hasTag, bind := keys != [4]string{}, false
+
 				// 导出字段（无论普通字段还是匿名嵌入）都占一个 Go 字段名，统一走遮蔽与同层撞名检查。
 				if sf.IsExported() {
-					// 在总表里查是否见过同名导出字段。
-					if j := slices.IndexFunc(seen, func(s Seen) bool { return s.name == sf.Name }); j >= 0 {
-						// seen[j].depth == depth 说明同层撞名：只要两方至少有一方带位置 tag，绑定目标有歧义，直接报错；
-						// 若两方都无 tag（如菱形嵌入里左右都嵌了 Common），此处不报错，留给下一层展开后抓内部冲突。
-						if seen[j].depth == depth && (seen[j].tag || hasTag) {
-							return p.fail(t, sf.Name, "ambiguous embedded field")
+					exported++
+					if j := slices.IndexFunc(seen[:limit], func(s Seen) bool { return s.name == sf.Name }); j < 0 {
+						// 同层后面还有兄弟时当场登记字段名与 hasTag；本层末尾节点暂不写入，待翻层前按需补录。
+						if bind = hasTag; !last {
+							seen = append(seen, Seen{sf.Name, hasTag})
 						}
-						// 命中更浅层遮蔽或同层无 tag 重复，本字段不再绑定。
-						bind = false
-					} else {
-						// 首次见到该导出字段名，登记字段名、是否带 tag 以及当前层号。
-						seen = append(seen, Seen{sf.Name, hasTag, depth})
+					} else if j >= base && (seen[j].tag || hasTag) {
+						// j >= base 说明落在本层区间内（同层撞名）：任一方带位置 tag 即有歧义，直接报错；
+						// 若两方都无 tag（如菱形嵌入里左右都嵌了 Common），留给下一层展开后抓内部冲突。
+						return p.fail(t, sf.Name, "ambiguous embedded field")
 					}
 				}
 
@@ -143,7 +148,7 @@ func scan(t reflect.Type) (p *Plan) {
 						// 仅展开指向结构体的匿名嵌入。
 						if ft.Kind() == reflect.Struct {
 							// 闭包会被内联进标准库 slices.IndexFunc / ContainsFunc，不逃逸。
-							eq := func(n Node) bool { return n.typ == ft }
+							eq := func(x Node) bool { return x.typ == ft }
 							// 命中 q[:end]（环或更浅/本层已展开）直接剪枝；
 							// 未见过（j < 0）或仅在下一层 q[end:] 出现过 1 次时入队——
 							// 留足 2 份给下一层抓同层菱形冲突，同时把多层菱形的队列规模锁死在 <= 2V，防 2^N 爆炸。
@@ -190,6 +195,18 @@ func scan(t reflect.Type) (p *Plan) {
 					if k != "" {
 						f.key = k
 						p.fields[j] = append(p.fields[j], f)
+					}
+				}
+			}
+
+			// 本层末尾节点扫完后，仅当确实存在下一层且含导出字段时，
+			// 按 exported 精准扩容一次并补录字段名（翻层后只用于遮蔽，无需 tag）。
+			if len(q) > end && last && exported > 0 {
+				seen = slices.Grow(seen, exported)
+				//goland:noinspection GoFixStdIterators
+				for i := range n.typ.NumField() {
+					if sf := n.typ.Field(i); sf.IsExported() {
+						seen = append(seen, Seen{name: sf.Name})
 					}
 				}
 			}
