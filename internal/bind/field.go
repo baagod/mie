@@ -80,18 +80,13 @@ func (f *field) setFile(out reflect.Value, files []*multipart.FileHeader) (err e
 		if v.Kind() == reflect.Pointer {
 			if v.IsNil() {
 				if len(files) == 0 {
-					return nil
+					return
 				}
 				v.Set(reflect.New(v.Type().Elem()))
 			}
 			v = v.Elem()
 		}
 		v = v.Field(i)
-	}
-
-	if len(files) == 0 {
-		v.SetZero()
-		return
 	}
 
 	if err = setFiles(v, files); err != nil {
