@@ -33,8 +33,8 @@
 `Plan` 用固定数组 `fields [4][]field` 按 `0=form < 1=cookie < 2=header < 3=path` 分桶，文件字段单独存入 `files []field`。`scan` 在零 map、零排序前提下一次遍历完成匿名嵌入展平、遮蔽判定、冲突拦截与热路径预计算：
 
 1. 单队列 `q []Node` 配合层边界 `start, end` 合并当前层、下一层与已访问集合：`q[start:end]` 是当前层待扫结构体，`q[:end]` 拦截环与深层重复嵌入，`q[end:]` 承接下一层。通过 `slices.IndexFunc(q, eq)` 与 `!slices.ContainsFunc(q[j+1:], eq)` 将同层重复类型入队上限封顶为 2 次，既保留双份入队触发同层菱形冲突检测，又把连续空菱形的队列规模锁死在 $\le 2V$。
-2. 单切片 `seen []Seen` 记录已见导出字段名、是否带位置 tag 与层号 `depth int32`（填进 `bool` 后的对齐空洞，总大小 24 B）。`seen[j].depth < depth` 遮蔽深层同名字段；`seen[j].depth == depth` 且任一方带位置 tag 时立即报 `ambiguous embedded field`。
-3. 路径经过未导出指针匿名嵌入时标记 `unexpPtr = true`。Go 反射无法对未导出指针字段调用 `Set`，内部出现任意位置 tag 时在注册期直接报错，纯 body 字段放行。
+2. 单切片 `seen []Seen` 配合层水位 `base` 与节点快照 `limit` 记录已见导出字段名及是否带位置 tag（仅扫 `seen[:limit]` 跳过同结构体自查）：`j < base` 遮蔽深层同名字段，`j >= base` 且任一方带位置 tag 时立即报 `ambiguous embedded field`。仅同层尚有后续兄弟（`!last`）时当场登记 `hasTag`，本层末尾节点仅在发现下一层且存在导出字段（`len(q) > end && last && exported > 0`）时经 `slices.Grow(seen, exported)` 按导出字段数精准扩容一次并补录字段名，平铺与终点结构体全程零写入。
+3. 普通未导出字段在读取 tag 前直接跳过；路径经过未导出指针匿名嵌入时标记 `unexpPtr = true`。Go 反射无法对未导出指针字段调用 `Set`，内部出现任意位置 tag 时在注册期直接报错，纯 body 字段放行。
 4. 合法导出字段在栈上构造公共 `field` 模板，一次性完成三项预计算：首层下标写入 `index0 int32`（顶层字段 `index == nil` 免分配 `[]int`，匿名嵌入字段用 `slices.Clip(append(n.index[1:], i))` 保存剩余路径），`header` 键经 `textproto.CanonicalMIMEHeaderKey` 规范化（空串零分配直返），非文件字段经 `classifyField` 预填 `kind` 与 `bits`。
 
 循环体使用 `NumField()` 与 `Field(i)` 索引迭代，避免 `range Fields()` 迭代器生成逃逸闭包将 `seen`、`q`、`end` 拖上堆；声明错误由 `(*Plan).fail` 统一记录并早退。这一实现的代价是注册期线性扫描 `seen` 和 `q`，数百字段的超大结构体启动耗时高于哈希表方案，但每个类型只扫描一次，开销不进入请求热路径。
