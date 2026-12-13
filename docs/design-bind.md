@@ -12,7 +12,7 @@
 | `internal/bind/bind.go` | 请求期 | 按固定信任顺序四步直发，内聚 Cookie 扫描与限流 | `Decode`、`bindForm`、`bindCookie`、`bindHeader`、`bindPath` |
 | `internal/bind/form.go` | 请求期 | 池化缓存 query 与表单参数，64 对双模式自动升级 | `FormCache`、`paramBag`、`Reset`、`Get` |
 | `internal/bind/field.go` | 请求期 | 64 B `field` 顶层直达写入与文件缺失安全清零 | `field`、`(*field).set`、`(*field).setFile` |
-| `internal/bind/parse.go` | 注册期与请求期 | 单一类型分类表、标量校验与通用反射转换 | `Deref`、`setValues`、`setScalar`、`scalarKind`、`classifyField`、`parseText` |
+| `internal/bind/parse.go` | 注册期与请求期 | 单一类型分类表、标量校验与通用反射转换 | `Deref`、`setValues`、`setScalar`、`classifyField`、`parseText` |
 
 ## 外部参考与取舍
 
@@ -33,9 +33,9 @@
 `Plan` 用固定数组 `fields [4][]field` 按 `0=form < 1=cookie < 2=header < 3=path` 分桶，文件字段单独存入 `files []field`。`scan` 在零 map、零排序前提下一次遍历完成匿名嵌入展平、遮蔽判定、冲突拦截与热路径预计算：
 
 1. 单队列 `q []Node` 配合层边界 `start, end` 合并当前层、下一层与已访问集合：`q[start:end]` 是当前层待扫结构体，`q[:end]` 拦截环与深层重复嵌入，`q[end:]` 承接下一层。通过 `slices.IndexFunc(q, eq)` 与 `!slices.ContainsFunc(q[j+1:], eq)` 将同层重复类型入队上限封顶为 2 次，既保留双份入队触发同层菱形冲突检测，又把连续空菱形的队列规模锁死在 $\le 2V$。
-2. 单切片 `seen []Seen` 配合层水位 `base` 与节点快照 `limit` 记录已见导出字段名及是否带位置 tag（仅扫 `seen[:limit]` 跳过同结构体自查）：`j < base` 遮蔽深层同名字段，`j >= base` 且任一方带位置 tag 时立即报 `ambiguous embedded field`。仅同层尚有后续兄弟或已发现下一层（`n+1 < len(layer) || len(q) > end`）时当场登记；本层末尾节点在首次触发下一层入队（`n+1 == len(layer) && len(q) == end`）时按 `node.typ.NumField()` 扩一次容量并补齐前缀 `[0:i)` 与当前 `sf`（单未导出嵌入跳过扩容，嵌入在第 0 位时零次重扫），后续字段直接写入，平铺与终点结构体全程零写入、零分配。
+2. 单切片 `seen []Seen` 配合层水位 `base` 与节点快照 `limit` 记录已见导出字段名及是否带位置 tag（仅扫 `seen[:limit]` 跳过同结构体自查）：`j < base` 遮蔽深层同名字段，`j >= base` 且任一方带位置 tag 时立即报 `ambiguous embedded field`。仅同层尚有后续兄弟或已发现下一层（`!last || len(q) > end`）时当场登记，`last := n+1 == len(layer)` 标记本层末尾节点；末尾节点在首次触发下一层入队（`last && len(q) == end`）时按 `node.typ.NumField()` 扩一次容量并补齐前缀 `[0:i)` 与当前 `sf`（单未导出嵌入跳过扩容，嵌入在第 0 位时零次重扫），后续字段直接写入，平铺与终点结构体全程零写入、零分配。
 3. 普通未导出字段在读取 tag 前直接跳过；路径经过未导出指针匿名嵌入时标记 `unexpPtr = true`。Go 反射无法对未导出指针字段调用 `Set`，内部出现任意位置 tag 时在注册期直接报错，纯 body 字段放行。
-4. 合法导出字段在栈上构造公共 `field` 模板，一次性完成三项预计算：首层下标写入 `index0 int32`（顶层字段 `index == nil` 免分配 `[]int`，匿名嵌入字段用 `slices.Clip(append(n.index[1:], i))` 保存剩余路径），`header` 键经 `textproto.CanonicalMIMEHeaderKey` 规范化（空串零分配直返），非文件字段经 `classifyField` 预填 `kind` 与 `bits`。
+4. 合法导出字段在栈上构造公共 `field` 模板，一次性完成三项预计算：首层下标写入 `index0 int32`（顶层字段 `index == nil` 免分配 `[]int`，匿名嵌入字段用 `slices.Clip(append(node.index[1:], i))` 保存剩余路径），声明 `header` tag 时经 `textproto.CanonicalMIMEHeaderKey` 规范化（空串直接跳过跨包调用），非文件字段经 `classifyField` 预填 `kind` 与 `bits`。
 
 循环体使用 `NumField()` 与 `Field(i)` 索引迭代，避免 `range Fields()` 迭代器生成逃逸闭包将 `seen`、`q`、`end` 拖上堆；声明错误由 `(*Plan).fail` 统一记录并早退。这一实现的代价是注册期线性扫描 `seen` 和 `q`，数百字段的超大结构体启动耗时高于哈希表方案，但每个类型只扫描一次，开销不进入请求热路径。
 
@@ -55,7 +55,7 @@
 
 ### 字段预分类与延迟分配写入
 
-`internal/bind/parse.go` 的 `classifyField` 在注册期单趟完成位置参数合法性校验与热路径类型位宽预判，不支持的类型返回零值 `kindInvalid`，`[]string` 特例仅在剥壳前匹配一次从而天然阻止 `[][]string` 等嵌套切片漏过；`scalarKind` 作为纯布尔包装复用同一定义表。
+`internal/bind/parse.go` 的 `classifyField` 在注册期单趟完成位置参数合法性校验与热路径类型位宽预判，不支持的类型返回零值 `kindInvalid`，`[]string` 特例仅在剥壳前匹配一次从而天然阻止 `[][]string` 等嵌套切片漏过。
 
 `internal/bind/field.go` 的 `(*field).set` 使用指针接收者避免复制 64 B `field`（`index0 int32` 填进 `kind` 与 `bits` 后的 6 B 对齐空洞）。空切片直接返回，保证未传参时不分配中间 `nil` 嵌入指针；顶层字段（`f.index == nil`）经 `out.Field(int(f.index0))` 后循环 0 次直达，6 类常见具体类型按 `f.kind` 直达写入。`(*field).setFile` 在文件缺失时从 `out.Field(int(f.index0))` 沿 `f.index` 逐层解引用非空嵌入指针并清零叶字段，防止 JSON 或 XML body 伪造 `*multipart.FileHeader`，同时避免中间 `nil` 指针分配与 `FieldByIndexErr` 的错误对象分配。
 
