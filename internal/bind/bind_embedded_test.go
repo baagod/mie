@@ -260,7 +260,7 @@ func TestEmbeddedConflictsAndValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("multi-layer diamond embedding pruned without exponential blowup", func(t *testing.T) {
+	t.Run("multi-layer diamond collision reports ambiguous embedded field", func(t *testing.T) {
 		type d0 struct {
 			Page int `form:"page"`
 		}
@@ -717,4 +717,34 @@ func TestPlanFileFieldIgnoresNonFormTags(t *testing.T) {
 			t.Fatal("expected HasSources() == false when file slice has no form tag")
 		}
 	})
+}
+
+// TestScanDiamondPruningBounded 锁定 scan 的同层 2-copy 剪枝上限：无位置 tag 的连续菱形
+// 若退化为逐层全量入队，节点数按 2^depth 膨胀，单次扫描分配数会从两位数跳到数千。
+// 用 reflect.StructOf 现场搭出 conflict-free 菱形，免去手写 2^depth 个嵌入类型。
+// 直接调 scan（而非 PlanFor）以绕开进程级缓存，才能用 AllocsPerRun 观察单次扫描成本。
+func TestScanDiamondPruningBounded(t *testing.T) {
+	const depth = 12
+	leafA := reflect.StructOf([]reflect.StructField{{Name: "X", Type: reflect.TypeFor[int]()}})
+	leafB := reflect.StructOf([]reflect.StructField{{Name: "Y", Type: reflect.TypeFor[int]()}})
+	mk := func(t1, t2 reflect.Type) reflect.Type {
+		return reflect.StructOf([]reflect.StructField{
+			{Name: "A", Type: t1, Anonymous: true},
+			{Name: "B", Type: t2, Anonymous: true},
+		})
+	}
+	prevA, prevB := leafA, leafB
+	for range depth {
+		prevA, prevB = mk(prevA, prevB), mk(prevB, prevA)
+	}
+	top := mk(prevA, prevB)
+
+	if p := scan(top); p.err != nil || p.HasSources() {
+		t.Fatalf("scan err = %v, sources = %v; want a conflict-free plan without sources", p.err, p.HasSources())
+	}
+	// 剪枝生效时每个类型每层最多入队 2 次，分配数为两位数；剪枝缺失时按 2^depth 膨胀。
+	// 阈值只拦指数膨胀，不约束固定的常数分配。
+	if allocs := testing.AllocsPerRun(3, func() { _ = scan(top) }); allocs > 200 {
+		t.Fatalf("scan allocated %.0f times for a %d-level conflict-free diamond, want <= 200 (2-copy pruning may be missing)", allocs, depth)
+	}
 }
