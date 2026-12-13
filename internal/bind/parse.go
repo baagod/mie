@@ -13,7 +13,8 @@ import (
 type fieldKind uint8
 
 const (
-	kindGeneral fieldKind = iota // TextUnmarshaler、指针、数组、非 []string 切片等回落 setValues
+	kindInvalid fieldKind = iota // 不支持的绑定类型（map、普通 struct 等）
+	kindGeneral                  // TextUnmarshaler、指针、数组、非 []string 切片等回落 setValues
 	kindString
 	kindBool
 	kindInt
@@ -179,51 +180,62 @@ func setScalar(v reflect.Value, s string) (err error) {
 	return
 }
 
-// scalarKind 判断字段类型能否逐元素解析；指针逐层拆开，切片、数组看元素类型。
-// 实现 encoding.TextUnmarshaler 的类型（time.Time、netip.Addr、net.IP 等）也算标量。
-// 基础类型口径直接复用 classifyField（排除 []string 写路径特例），避免注册期与热路径漂移。
+// scalarKind 判断字段类型能否作为位置参数绑定；直接复用 classifyField 单一定义表。
 func scalarKind(t reflect.Type) bool {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-
-	if t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
-		if reflect.PointerTo(t).Implements(textUnmarshaler) {
-			return true // 命名切片/数组（net.IP）整体解析
-		}
-		t = t.Elem()
-	}
-
-	if kind, _ := classifyField(t); kind != kindGeneral && kind != kindStringSlice {
-		return true
-	}
-
-	return reflect.PointerTo(t).Implements(textUnmarshaler)
+	k, _ := classifyField(t)
+	return k != kindInvalid
 }
 
-// classifyField 在 scan 阶段预判常见具体字段类型并返回 (fieldKind, 位宽)，供热路径直达写入；
-// 包含 []string 特例，实现 TextUnmarshaler 的命名类型回落 kindGeneral；scalarKind 校验时排除 kindStringSlice。
-func classifyField(t reflect.Type) (fieldKind, uint8) {
-	if t == reflect.TypeFor[[]string]() { // 仅精确匹配 []string，命名切片类型落回 kindGeneral。
+// classifyField 在 scan 阶段一次性完成位置参数合法性校验与热路径预分类，返回 (fieldKind, 位宽)；
+// 不支持的类型返回 (kindInvalid, 0)；指针、数组、非 []string 切片及 TextUnmarshaler 返回 (kindGeneral, 0)。
+func classifyField(t reflect.Type) (kind fieldKind, bits uint8) {
+	// 仅在剥壳前精确匹配 []string（避免 [][]string 剥壳后误入），命名切片类型落回 kindGeneral。
+	if t == reflect.TypeFor[[]string]() {
 		return kindStringSlice, 0
 	}
-	if t.PkgPath() != "" && reflect.PointerTo(t).Implements(textUnmarshaler) {
+
+	isText := func(t reflect.Type) bool {
+		return (t.PkgPath() != "" || t.Kind() == reflect.Struct) && reflect.PointerTo(t).Implements(textUnmarshaler)
+	}
+
+	// 逐层拆开指针并标记 wrapped：包装类型校验合法后统一回落 kindGeneral，不走标量直达分支。
+	var wrapped bool
+	for t.Kind() == reflect.Pointer {
+		t, wrapped = t.Elem(), true
+	}
+
+	// 命名类型或匿名结构体（如 time.Time、netip.Addr、net.IP）实现 TextUnmarshaler 时整体合法。
+	if isText(t) {
 		return kindGeneral, 0
 	}
+
+	// 切片或数组剥离一层检查元素类型（元素本身实现 TextUnmarshaler 如 []net.IP 也直接放行）。
+	if t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		if t, wrapped = t.Elem(), true; isText(t) {
+			return kindGeneral, 0
+		}
+	}
+
 	switch t.Kind() {
 	case reflect.String:
-		return kindString, 0
+		kind = kindString
 	case reflect.Bool:
-		return kindBool, 0
+		kind = kindBool
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return kindInt, uint8(t.Bits())
+		kind, bits = kindInt, uint8(t.Bits())
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return kindUint, uint8(t.Bits())
+		kind, bits = kindUint, uint8(t.Bits())
 	case reflect.Float32, reflect.Float64:
-		return kindFloat, uint8(t.Bits())
+		kind, bits = kindFloat, uint8(t.Bits())
 	default:
+		return
+	}
+
+	if wrapped {
 		return kindGeneral, 0
 	}
+
+	return
 }
 
 // fileKind 判断字段是否承载上传文件：单文件或文件切片。

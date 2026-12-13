@@ -94,25 +94,26 @@ func scan(t reflect.Type) (p *Plan) {
 
 	// 逐层推进：每层结束后把上一层的 [end:len(q)] 接棒为下一层的 [start:end]，并用 base 记录本层在 seen 中的起始水位。
 	for start, end, base := 0, 1, 0; start < end; start, end, base = end, len(q), len(seen) {
+		// 切出本层只读窗口，固定切片头，循环内 append(q, ...) 不会影响本层遍历。
 		layer := q[start:end]
-		// 遍历当前层的所有结构体（Go range 会先按值固定 q[start:end] 切片头，循环内 append(q, ...) 安全）：
-		// last 标记是否为本层末尾节点；exported 统计当前节点导出字段数供末尾按需精准扩容；limit 锁定入节点前的已见边界以跳过自查。
-		for n, node := range q[start:end] {
-			exported, limit := 0, len(seen)
 
-			// 用 NumField/Field 替代 range Fields() 迭代器，避免循环体编译成逃逸闭包拖累 seen/q/end 上堆。
-			//goland:noinspection GoFixStdIterators
-			for i := range node.typ.NumField() {
+		// 依次扫描本层所有结构体节点。
+		for n, node := range layer {
+			// limit 锁定入节点前的已见边界以跳过同结构体自查；nf 缓存当前结构体字段总数，避免循环与扩容重复调用接口。
+			limit, nf := len(seen), node.typ.NumField()
+
+			// 用下标循环替代 range node.typ.Fields() 迭代器，避免循环体编译成逃逸闭包拖累 seen/q/end 上堆。
+			for i := range nf {
 				// 取出当前结构体的第 i 个直接字段。
 				sf := node.typ.Field(i)
 
-				// 普通未导出字段既不占导出名表，也不参与匿名展开或绑定，直接跳过。
+				// 普通未导出字段既不占导出名表，也不参与匿名展开或绑定，直接跳过以省去后续 tag 读取。
 				if !sf.IsExported() && !sf.Anonymous {
 					continue
 				}
 
 				// 按信任顺序读取 4 种位置 tag（0=form, 1=cookie, 2=header, 3=path）；
-				// 文件字段仅支持 form，其余 3 种位置 tag 一律忽略。
+				// 先读 form 并判定是否为文件字段，文件字段仅支持 form，非文件字段才继续读其余 3 种 tag。
 				keys, isfile := [4]string{sf.Tag.Get(tagForm)}, fileKind(sf.Type)
 				if !isfile {
 					keys[1], keys[2], keys[3] = sf.Tag.Get(tagCookie), sf.Tag.Get(tagHeader), sf.Tag.Get(tagPath)
@@ -123,41 +124,70 @@ func scan(t reflect.Type) (p *Plan) {
 
 				// 导出字段（无论普通字段还是匿名嵌入）都占一个 Go 字段名，统一走遮蔽与同层撞名检查。
 				if sf.IsExported() {
-					exported++
+					// 只在 seen[:limit] 中查重（同结构体字段名由编译器保证唯一，跳过自查）。
 					if j := slices.IndexFunc(seen[:limit], func(s Seen) bool { return s.name == sf.Name }); j < 0 {
-						// 同层后面还有兄弟时当场登记字段名与 hasTag；本层末尾节点暂不写入，待翻层前按需补录。
-						if bind = hasTag; n < len(layer) {
+						// 首次见到该导出字段名：带 tag 则标记参与绑定；
+						// 仅当同层后面还有兄弟或已发现下一层时当场写入 seen，本层末尾节点在首次入队前暂不写入。
+						if bind = hasTag; n+1 < len(layer) || len(q) > end {
 							seen = append(seen, Seen{sf.Name, hasTag})
 						}
 					} else if j >= base && (seen[j].tag || hasTag) {
 						// j >= base 说明落在本层区间内（同层撞名）：任一方带位置 tag 即有歧义，直接报错；
-						// 若两方都无 tag（如菱形嵌入里左右都嵌了 Common），留给下一层展开后抓内部冲突。
+						// 若两方都无 tag（如菱形嵌入里左右都嵌了 Common），留给下一层展开后抓内部冲突；
+						// 若 j < base 则被更浅层同名字段遮蔽，静默跳过（bind 保持 false）。
 						return p.fail(t, sf.Name, "ambiguous embedded field")
 					}
 				}
 
-				// 不参与直接绑定的字段统一收口：只有 “无位置 tag 的匿名嵌入结构体” 需要入队继续往里剥，其余直接跳过。
+				// 不参与直接绑定的字段统一收口：只有“无位置 tag 的匿名嵌入结构体”需要入队继续往里剥，其余直接跳过。
 				if !bind {
-					if sf.Anonymous && !hasTag {
-						// 取出匿名字段类型并继承上游的未导出指针标记。
-						ft, unexpPtr := sf.Type, node.unexpPtr
-						// 若为指针匿名嵌入 (如 *PageQuery / *pageQuery)，拆掉指针并检查该指针字段本身是否未导出。
-						if ft.Kind() == reflect.Pointer {
-							ft, unexpPtr = ft.Elem(), unexpPtr || !sf.IsExported()
+					// 非匿名字段或带位置 tag 的匿名字段（被外层遮蔽或未导出）均不展开。
+					if !sf.Anonymous || hasTag {
+						continue
+					}
+
+					// 取出匿名字段类型并继承上游的未导出指针标记。
+					ft, unexpPtr := sf.Type, node.unexpPtr
+					// 若为指针匿名嵌入（如 *PageQuery / *pageQuery），拆掉一层指针并记录是否经过未导出指针。
+					if ft.Kind() == reflect.Pointer {
+						ft, unexpPtr = ft.Elem(), unexpPtr || !sf.IsExported()
+					}
+
+					// 仅展开指向结构体的匿名嵌入（忽略接口或非结构体匿名类型）。
+					if ft.Kind() != reflect.Struct {
+						continue
+					}
+
+					// 闭包会被内联进标准库 slices.IndexFunc / ContainsFunc，不逃逸。
+					// 命中 q[:end]（环或更浅/本层已展开）或下一层 q[end:] 已入队 2 次时直接剪枝：
+					// 留足 2 份给下一层抓同层菱形冲突，同时把多层菱形的队列规模锁死在 <= 2V，防 2^N 爆炸。
+					eq := func(x Node) bool { return x.typ == ft }
+					if j := slices.IndexFunc(q, eq); j >= 0 && (j < end || slices.ContainsFunc(q[j+1:], eq)) {
+						continue
+					}
+
+					// 本层末尾节点首次触发下一层入队：此时才确认后续存在更深层，
+					// 补齐 [0:i) 漏记前缀与当前 sf，紧接着 q 入队后 len(q) > end 成立，后续 i+1.. 全由上方直写。
+					if n+1 == len(layer) && len(q) == end {
+						// 排除“仅含单个未导出嵌入”的零导出场景后，按字段总数上界一次扩容（余量供深层复用）。
+						if nf > 1 || sf.IsExported() {
+							seen = slices.Grow(seen, nf)
 						}
-						// 仅展开指向结构体的匿名嵌入
-						if ft.Kind() == reflect.Struct {
-							// 闭包会被内联进标准库 slices.IndexFunc / ContainsFunc，不逃逸。
-							eq := func(x Node) bool { return x.typ == ft }
-							// 命中 q[:end]（环或更浅/本层已展开）直接剪枝；
-							// 未见过（j < 0）或仅在下一层 q[end:] 出现过 1 次时入队——
-							// 留足 2 份给下一层抓同层菱形冲突，同时把多层菱形的队列规模锁死在 <= 2V，防 2^N 爆炸。
-							if j := slices.IndexFunc(q, eq); j < 0 || (j >= end && !slices.ContainsFunc(q[j+1:], eq)) {
-								// 仅在真正入队时才拼接并 Clip 索引路径，防止兄弟节点共享底层数组互相踩踏。
-								q = append(q, Node{ft, slices.Clip(append(node.index, i)), unexpPtr})
+						// 仅回头补录触发点之前漏记的 [0:i) 导出字段名（匿名嵌入在第 0 位时执行 0 次）。
+						//goland:noinspection GoFixStdIterators
+						for k := range i {
+							if prev := node.typ.Field(k); prev.IsExported() {
+								seen = append(seen, Seen{name: prev.Name})
 							}
 						}
+						// 若当前入队的匿名嵌入字段本身为导出字段，顺手补录（翻层后只用于遮蔽，无需 tag）。
+						if sf.IsExported() {
+							seen = append(seen, Seen{name: sf.Name})
+						}
 					}
+
+					// 仅在真正入队时才拼接并 Clip 索引路径，防止兄弟节点共享底层数组互相踩踏。
+					q = append(q, Node{ft, slices.Clip(append(node.index, i)), unexpPtr})
 					continue
 				}
 
@@ -167,7 +197,7 @@ func scan(t reflect.Type) (p *Plan) {
 				}
 
 				// 栈上构造公共模板：首层下标直存 index0，顶层字段免分配 []int 切片；
-				// 匿名嵌入字段仅存剩余路径（n.index 已 Clip，n.index[1:] 同样 len == cap，append 不会踩踏）。
+				// 匿名嵌入字段改用根路径首下标填 index0，并仅存剩余路径（node.index 已 Clip，append 不会踩踏）。
 				f := field{index0: int32(i), name: sf.Name, key: keys[0]}
 				if len(node.index) > 0 {
 					f.index0, f.index = int32(node.index[0]), slices.Clip(append(node.index[1:], i))
@@ -179,34 +209,20 @@ func scan(t reflect.Type) (p *Plan) {
 					continue
 				}
 
-				// 文本位置参数必须是可解析的标量、切片/数组或 TextUnmarshaler（拒绝 map 或普通 struct）。
-				if !scalarKind(sf.Type) {
+				// 文本位置参数必须是可解析的标量、切片/数组或 TextUnmarshaler（拒绝 map 或普通 struct）；
+				// 一次性完成合法性校验与类型位宽预判，请求期热路径按 kind 直达写入。
+				if f.kind, f.bits = classifyField(sf.Type); f.kind == kindInvalid {
 					return p.fail(t, sf.Name, "unsupported binding type "+sf.Type.String())
 				}
 
 				// 注册期一次性规范化 header 键（空串时零分配直返 ""），省掉请求期重复转大小写。
 				keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
 
-				// 注册期一次性预判字段具体类型与位宽，请求期热路径按 kind 直达写入。
-				f.kind, f.bits = classifyField(sf.Type)
-
 				// 按 0=form < 1=cookie < 2=header < 3=path 写入对应来源桶（同一字段可声明多个来源 tag）。
 				for j, k := range keys {
 					if k != "" {
 						f.key = k
 						p.fields[j] = append(p.fields[j], f)
-					}
-				}
-			}
-
-			// 本层末尾节点扫完后，仅当确实存在下一层且含导出字段时，
-			// 按 exported 精准扩容一次并补录字段名（翻层后只用于遮蔽，无需 tag）。
-			if len(q) > end && n+1 == len(layer) && exported > 0 {
-				seen = slices.Grow(seen, exported)
-				//goland:noinspection GoFixStdIterators
-				for i := range node.typ.NumField() {
-					if sf := node.typ.Field(i); sf.IsExported() {
-						seen = append(seen, Seen{name: sf.Name})
 					}
 				}
 			}
