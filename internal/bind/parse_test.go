@@ -493,7 +493,7 @@ func TestDecodeCookieRFC6265AndLimits(t *testing.T) {
 	// 引号剥离、前后空白、多行 Cookie 头、同名多值与非法控制字符忽略
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Header.Add("Cookie", ` a=1 ; sid="abc" ; tag=x ; tag="y" ; bad=x`)
-	req.Header.Add("Cookie", "tag=z; sid=badval")
+	req.Header.Add("Cookie", "tag=z; sid=bad\x01val")
 	var got cookieIn
 	if err := Decode(req, &got, nil, nil); err != nil {
 		t.Fatalf("Decode err = %v", err)

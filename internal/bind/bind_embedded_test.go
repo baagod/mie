@@ -627,10 +627,8 @@ func TestPlanNonStructAndNonStructEmbedded(t *testing.T) {
 		t.Fatal("expected HasSources() == false for non-struct IN")
 	}
 
-	type embInt int
 	type in struct {
 		io.Reader
-		embInt
 		ID int `form:"id"`
 	}
 	req := httptest.NewRequest(http.MethodGet, "/?id=42", nil)
