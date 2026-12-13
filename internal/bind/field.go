@@ -18,27 +18,18 @@ type field struct {
 	index0 int32     // 首层字段下标（填进对齐空洞，结构体总大小仍为 64B）
 }
 
-// value 沿字段路径定位目标字段，仅对路径中间的 nil 嵌入指针按需分配，不解引用叶字段本身。
-func (f *field) value(out reflect.Value) reflect.Value {
-	v := out.Field(int(f.index0))
-	for _, i := range f.index {
-		v = deref(v).Field(i)
-	}
-	return v
-}
-
 // set 非空时写入字段并包装错误来源；空切片跳过，不分配中间 nil 嵌入指针。
-// 顶层字段免调 value()；常见具体类型按预判 kind 直达写入，跳过 setValues/setScalar/parseText 反射链路。
+// 顶层字段 f.index 为 nil，循环 0 次直达；常见具体类型按预判 kind 直达写入，跳过 setValues/setScalar/parseText 反射链路。
 func (f *field) set(out reflect.Value, tag string, ss []string) (err error) {
 	if len(ss) == 0 {
 		return
 	}
-	var v reflect.Value
-	if len(f.index) == 0 {
-		v = out.Field(int(f.index0))
-	} else {
-		v = f.value(out)
+
+	v := out.Field(int(f.index0))
+	for _, i := range f.index {
+		v = deref(v).Field(i)
 	}
+
 	switch f.kind {
 	case kindString:
 		v.SetString(ss[0])
@@ -74,29 +65,36 @@ func (f *field) set(out reflect.Value, tag string, ss []string) (err error) {
 	default:
 		err = setValues(v, ss)
 	}
+
 	if err != nil {
 		return f.err(tag, err)
 	}
+
 	return
 }
 
 // setFile 写入文件字段；文件缺失时清零已有路径上的文件字段，不分配中间 nil 嵌入指针。
 func (f *field) setFile(out reflect.Value, files []*multipart.FileHeader) (err error) {
-	if len(files) == 0 {
-		v := out.Field(int(f.index0))
-		for _, i := range f.index {
-			if v.Kind() == reflect.Pointer {
-				if v = v.Elem(); !v.IsValid() {
-					return
+	v := out.Field(int(f.index0))
+	for _, i := range f.index {
+		if v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				if len(files) == 0 {
+					return nil
 				}
+				v.Set(reflect.New(v.Type().Elem()))
 			}
-			v = v.Field(i)
+			v = v.Elem()
 		}
+		v = v.Field(i)
+	}
+
+	if len(files) == 0 {
 		v.SetZero()
 		return
 	}
 
-	if err = setFiles(f.value(out), files); err != nil {
+	if err = setFiles(v, files); err != nil {
 		return f.err(tagForm, err)
 	}
 
