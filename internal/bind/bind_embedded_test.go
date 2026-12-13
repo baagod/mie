@@ -193,6 +193,21 @@ func TestEmbeddedShadowing(t *testing.T) {
 		}
 	})
 
+	t.Run("outer field before embedded shadows inner via seen backfill", func(t *testing.T) {
+		type in struct {
+			Page int `form:"p"` // 位于匿名嵌入之前（i > 0），触发末尾节点补录 [0:i)
+			EmbPage
+		}
+		req := httptest.NewRequest(http.MethodGet, "/?page=1&p=9&size=30", nil)
+		var got in
+		if err := Decode(req, &got, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got.Page != 9 || got.EmbPage.Page != 0 || got.Size != 30 {
+			t.Fatalf("got = %+v, want outer Page=9 inner Page=0 Size=30", got)
+		}
+	})
+
 	t.Run("outer field shadows unexported pointer embedded field", func(t *testing.T) {
 		type in struct {
 			*embUnexportedPtr
@@ -244,6 +259,134 @@ func TestEmbeddedConflictsAndValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("multi-layer diamond embedding pruned without exponential blowup", func(t *testing.T) {
+		type d0 struct {
+			Page int `form:"page"`
+		}
+		type d1a struct{ d0 }
+		type d1b struct{ d0 }
+		type d2a struct {
+			d1a
+			d1b
+		}
+		type d2b struct {
+			d1a
+			d1b
+		}
+		type d3a struct {
+			d2a
+			d2b
+		}
+		type d3b struct {
+			d2a
+			d2b
+		}
+		type d4a struct {
+			d3a
+			d3b
+		}
+		type d4b struct {
+			d3a
+			d3b
+		}
+		type d5a struct {
+			d4a
+			d4b
+		}
+		type d5b struct {
+			d4a
+			d4b
+		}
+		type d6a struct {
+			d5a
+			d5b
+		}
+		type d6b struct {
+			d5a
+			d5b
+		}
+		type d7a struct {
+			d6a
+			d6b
+		}
+		type d7b struct {
+			d6a
+			d6b
+		}
+		type d8a struct {
+			d7a
+			d7b
+		}
+		type d8b struct {
+			d7a
+			d7b
+		}
+		type d9a struct {
+			d8a
+			d8b
+		}
+		type d9b struct {
+			d8a
+			d8b
+		}
+		type d10a struct {
+			d9a
+			d9b
+		}
+		type d10b struct {
+			d9a
+			d9b
+		}
+		type d11a struct {
+			d10a
+			d10b
+		}
+		type d11b struct {
+			d10a
+			d10b
+		}
+		type d12a struct {
+			d11a
+			d11b
+		}
+		type d12b struct {
+			d11a
+			d11b
+		}
+		type d13a struct {
+			d12a
+			d12b
+		}
+		type d13b struct {
+			d12a
+			d12b
+		}
+		type d14a struct {
+			d13a
+			d13b
+		}
+		type d14b struct {
+			d13a
+			d13b
+		}
+		type d15a struct {
+			d14a
+			d14b
+		}
+		type d15b struct {
+			d14a
+			d14b
+		}
+		type in struct {
+			d15a
+			d15b
+		}
+		_, err := PlanFor(reflect.TypeFor[in]())
+		if err == nil || !strings.Contains(err.Error(), "ambiguous embedded field") {
+			t.Fatalf("err = %v, want ambiguous embedded field", err)
+		}
+	})
+
 	t.Run("same depth collision without positional tags allowed", func(t *testing.T) {
 		type a struct {
 			Note string
@@ -286,6 +429,36 @@ func TestEmbeddedConflictsAndValidation(t *testing.T) {
 		}
 		if !p.HasSources() {
 			t.Fatal("expected HasSources() == true")
+		}
+	})
+
+	t.Run("unexported anonymous struct with positional tag is not expanded", func(t *testing.T) {
+		type in struct {
+			embUnexportedVal `form:"u"`
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if p.HasSources() {
+			t.Fatal("expected HasSources() == false for tagged unexported anonymous struct")
+		}
+	})
+
+	t.Run("shadowed anonymous struct with positional tag is not expanded", func(t *testing.T) {
+		type inner struct {
+			EmbPage `form:"ep"`
+		}
+		type in struct {
+			EmbPage string // 遮蔽内层带 tag 的匿名结构体 EmbPage
+			inner
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if p.HasSources() {
+			t.Fatal("expected HasSources() == false for shadowed tagged anonymous struct")
 		}
 	})
 
@@ -434,5 +607,12 @@ func TestEmbeddedFieldParseError(t *testing.T) {
 	err := Decode(req, &got, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "bind: form.Page:") {
 		t.Fatalf("err = %v, want bind: form.Page:", err)
+	}
+}
+
+func TestPlanNilHasSources(t *testing.T) {
+	var p *Plan
+	if p.HasSources() {
+		t.Fatal("expected (*Plan)(nil).HasSources() == false")
 	}
 }

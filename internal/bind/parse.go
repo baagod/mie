@@ -181,12 +181,6 @@ func setScalar(v reflect.Value, s string) (err error) {
 	return
 }
 
-// scalarKind 判断字段类型能否作为位置参数绑定；直接复用 classifyField 单一定义表。
-func scalarKind(t reflect.Type) bool {
-	k, _ := classifyField(t)
-	return k != kindInvalid
-}
-
 // classifyField 在 scan 阶段一次性完成位置参数合法性校验与热路径预分类，返回 (fieldKind, 位宽)；
 // 不支持的类型返回 (kindInvalid, 0)；指针、数组、非 []string 切片及 TextUnmarshaler 返回 (kindGeneral, 0)。
 func classifyField(t reflect.Type) (kind fieldKind, bits uint8) {
