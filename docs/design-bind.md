@@ -11,7 +11,7 @@
 | `internal/bind/plan.go` | 注册期 | 零 map BFS 扫描结构体、校验冲突并缓存只读 `*Plan` | `Plan`、`PlanFor`、`scan` |
 | `internal/bind/bind.go` | 请求期 | 按固定信任顺序四步直发，内聚 Cookie 扫描与限流 | `Decode`、`bindForm`、`bindCookie`、`bindHeader`、`bindPath` |
 | `internal/bind/form.go` | 请求期 | 池化缓存 query 与表单参数，64 对双模式自动升级 | `FormCache`、`paramBag`、`Reset`、`Get` |
-| `internal/bind/field.go` | 请求期 | 64 B `field` 顶层直达写入与文件缺失安全清零 | `field`、`(*field).value`、`(*field).set`、`(*field).setFile` |
+| `internal/bind/field.go` | 请求期 | 64 B `field` 顶层直达写入与文件缺失安全清零 | `field`、`(*field).set`、`(*field).setFile` |
 | `internal/bind/parse.go` | 注册期与请求期 | 单一类型分类表、标量校验与通用反射转换 | `Deref`、`setValues`、`setScalar`、`scalarKind`、`classifyField`、`parseText` |
 
 ## 外部参考与取舍
@@ -57,7 +57,7 @@
 
 `internal/bind/parse.go` 的 `classifyField` 在注册期单趟完成位置参数合法性校验与热路径类型位宽预判，不支持的类型返回零值 `kindInvalid`，`[]string` 特例仅在剥壳前匹配一次从而天然阻止 `[][]string` 等嵌套切片漏过；`scalarKind` 作为纯布尔包装复用同一定义表。
 
-`internal/bind/field.go` 的 `(*field).set` 使用指针接收者避免复制 64 B `field`（`index0 int32` 填进 `kind` 与 `bits` 后的 6 B 对齐空洞）。空切片直接返回，保证未传参时不分配中间 `nil` 嵌入指针；顶层字段（`len(f.index) == 0`）直接走 `out.Field(int(f.index0))` 跳过切片解引用与 `value()` 调用，6 类常见具体类型按 `f.kind` 直达写入。`(*field).setFile` 在文件缺失时从 `out.Field(int(f.index0))` 沿 `f.index` 逐层解引用非空嵌入指针并清零叶字段，防止 JSON 或 XML body 伪造 `*multipart.FileHeader`，同时避免中间 `nil` 指针分配与 `FieldByIndexErr` 的错误对象分配。
+`internal/bind/field.go` 的 `(*field).set` 使用指针接收者避免复制 64 B `field`（`index0 int32` 填进 `kind` 与 `bits` 后的 6 B 对齐空洞）。空切片直接返回，保证未传参时不分配中间 `nil` 嵌入指针；顶层字段（`f.index == nil`）经 `out.Field(int(f.index0))` 后循环 0 次直达，6 类常见具体类型按 `f.kind` 直达写入。`(*field).setFile` 在文件缺失时从 `out.Field(int(f.index0))` 沿 `f.index` 逐层解引用非空嵌入指针并清零叶字段，防止 JSON 或 XML body 伪造 `*multipart.FileHeader`，同时避免中间 `nil` 指针分配与 `FieldByIndexErr` 的错误对象分配。
 
 代价在于 `field` 增加 `kind` 与 `bits` 两字节元数据，5 类标量 `strconv` 解析分支在 `(*field).set` 与冷路径 `setScalar` 中各维护一份。指针、数组、命名切片与 `encoding.TextUnmarshaler` 统一回落 `setValues`，其中 `reflect.Slice` 分支保留带 `v.CanAddr()` 守卫的 `[]string` 零装箱快路径。
 
