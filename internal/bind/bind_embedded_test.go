@@ -2,6 +2,7 @@ package bind
 
 import (
 	"bytes"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -615,4 +616,105 @@ func TestPlanNilHasSources(t *testing.T) {
 	if p.HasSources() {
 		t.Fatal("expected (*Plan)(nil).HasSources() == false")
 	}
+}
+
+func TestPlanNonStructAndNonStructEmbedded(t *testing.T) {
+	p, err := PlanFor(reflect.TypeFor[[]string]())
+	if err != nil {
+		t.Fatalf("PlanFor([]string) err = %v, want nil", err)
+	}
+	if p.HasSources() {
+		t.Fatal("expected HasSources() == false for non-struct IN")
+	}
+
+	type embInt int
+	type in struct {
+		io.Reader
+		embInt
+		ID int `form:"id"`
+	}
+	req := httptest.NewRequest(http.MethodGet, "/?id=42", nil)
+	var got in
+	if err := Decode(req, &got, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != 42 {
+		t.Fatalf("ID = %d, want 42", got.ID)
+	}
+}
+
+func TestPlanDeepSiblingEmbeddedIndexIsolation(t *testing.T) {
+	type leafA struct {
+		A string `form:"a"`
+	}
+	type leafB struct {
+		B string `form:"b"`
+	}
+	type lvl3 struct {
+		leafA
+		leafB
+	}
+	type lvl2 struct{ lvl3 }
+	type lvl1 struct{ lvl2 }
+	type in struct{ lvl1 }
+
+	req := httptest.NewRequest(http.MethodGet, "/?a=alpha&b=beta", nil)
+	var got in
+	if err := Decode(req, &got, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got.A != "alpha" || got.B != "beta" {
+		t.Fatalf("got = (A=%q, B=%q), want (alpha, beta)", got.A, got.B)
+	}
+
+	p, err := PlanFor(reflect.TypeFor[in]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range p.fields[0] {
+		if cap(f.index) != len(f.index) {
+			t.Fatalf("field %s index cap = %d, want len %d (clipped)", f.name, cap(f.index), len(f.index))
+		}
+	}
+}
+
+func TestPlanFileFieldIgnoresNonFormTags(t *testing.T) {
+	t.Run("single file with header tag only", func(t *testing.T) {
+		type in struct {
+			Avatar *multipart.FileHeader `header:"X-Avatar"`
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("PlanFor err = %v, want nil", err)
+		}
+		if p.HasSources() {
+			t.Fatal("expected HasSources() == false when file field has no form tag")
+		}
+	})
+
+	t.Run("single file with form and cookie tags binds form only", func(t *testing.T) {
+		type in struct {
+			Avatar *multipart.FileHeader `form:"avatar" cookie:"c"`
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("PlanFor err = %v, want nil", err)
+		}
+		if len(p.files) != 1 || len(p.fields[1]) != 0 {
+			t.Fatalf("files=%d cookie=%d, want 1 and 0", len(p.files), len(p.fields[1]))
+		}
+	})
+
+	t.Run("file slice with path tag only", func(t *testing.T) {
+		type in struct {
+			Files []*multipart.FileHeader `path:"files"`
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("PlanFor err = %v, want nil", err)
+		}
+		if p.HasSources() {
+			t.Fatal("expected HasSources() == false when file slice has no form tag")
+		}
+	})
 }
