@@ -203,26 +203,24 @@ func TestScanMatchesNaiveOracle(t *testing.T) {
 		}
 		okCount++
 
-		var gotRecs []oracleRec
+		var wantByBucket [4][]oracleRec
+		for _, wr := range wantRecs {
+			wantByBucket[wr.bucket] = append(wantByBucket[wr.bucket], wr)
+		}
 		for b := range got.fields {
-			for _, f := range got.fields[b] {
+			gotBucket, wantBucket := got.fields[b], wantByBucket[b]
+			if len(gotBucket) != len(wantBucket) {
+				t.Fatalf("case %d bucket %d: got %d bound fields, want %d\ngot:  %v\nwant: %v", c, b, len(gotBucket), len(wantBucket), gotBucket, wantBucket)
+			}
+			for i, f := range gotBucket {
 				if cap(f.index) != len(f.index) {
 					t.Fatalf("case %d: field %s index cap=%d != len=%d (aliasing risk)", c, f.name, cap(f.index), len(f.index))
 				}
-				full := append([]int{int(f.index0)}, f.index...)
-				gotRecs = append(gotRecs, oracleRec{bucket: b, name: f.name, key: f.key, path: full})
-			}
-		}
-
-		if len(gotRecs) != len(wantRecs) {
-			t.Fatalf("case %d: got %d bound fields, want %d\ngot:  %v\nwant: %v", c, len(gotRecs), len(wantRecs), gotRecs, wantRecs)
-		}
-		for _, wr := range wantRecs {
-			found := slices.ContainsFunc(gotRecs, func(gr oracleRec) bool {
-				return gr.bucket == wr.bucket && gr.name == wr.name && gr.key == wr.key && slices.Equal(gr.path, wr.path)
-			})
-			if !found {
-				t.Fatalf("case %d: missing oracle field %+v in scan output %v", c, wr, gotRecs)
+				gr := oracleRec{bucket: b, name: f.name, key: f.key, path: append([]int{int(f.index0)}, f.index...)}
+				wr := wantBucket[i]
+				if gr.name != wr.name || gr.key != wr.key || !slices.Equal(gr.path, wr.path) {
+					t.Fatalf("case %d bucket %d field %d: got %+v, want %+v (order matters)", c, b, i, gr, wr)
+				}
 			}
 		}
 	}
@@ -418,7 +416,7 @@ func TestScanCycleQueueBounded(t *testing.T) {
 // 1. seen[tagAt:limit]：base > 0 时非末节点无 tag 字段撞上同层带 tag 兄弟仍报歧义；
 // 2. seen[:base]：末节点无 tag 字段与浅层同名字段同名时不误报（无 tag 分支只查本层）；
 // 3. keep=false：末节点无 tag 字段与同层无 tag 兄弟同名时不误报（不查也不落账）；
-// 4. seen[base:tagAt]：非末节点无 tag 字段与同层无 tag 兄弟同名时跳过重复落账、不误报。
+// 4. seen[base:tagAt]：非末节点无 tag 字段与同层无 tag 兄弟同名时不误报（去重只省 seen 容量，对外无可观测差异）。
 func TestPlanScanLayerSeenBounds(t *testing.T) {
 	t.Run("non-last untagged sibling conflicts with tagged sibling when base > 0", func(t *testing.T) {
 		type a struct {
@@ -484,7 +482,7 @@ func TestPlanScanLayerSeenBounds(t *testing.T) {
 		}
 	})
 
-	t.Run("non-last untagged sibling sharing untagged name skips duplicate lookup", func(t *testing.T) {
+	t.Run("non-last untagged sibling sharing untagged name does not conflict", func(t *testing.T) {
 		type a struct{ Plain int }
 		type b struct{ Plain int }
 		type c struct{ Other int }
@@ -493,6 +491,7 @@ func TestPlanScanLayerSeenBounds(t *testing.T) {
 			b
 			c
 		}
+		// 只锁“不误报”：seen[base:tagAt] 去重只避免 seen 冗余，删掉也不改变 Plan 输出。
 		p, err := PlanFor(reflect.TypeFor[in]())
 		if err != nil {
 			t.Fatalf("PlanFor err = %v, want nil", err)
