@@ -11,18 +11,24 @@ import (
 // LevelTrace 是访问日志的级别，比 Debug 低一档。
 const LevelTrace = slog.LevelDebug - 4
 
-// logAccess 每个请求调用一次，按状态码分级写访问日志。
-// Hijack 后 StatusCode 为 0；panicked 表示响应已发出后 panic，状态不可信但必须留下一条。
-func (c *Ctx) logAccess(err error, panicked bool) {
+// logAccess 每个请求调用一次，按状态码、错误与响应是否已提交分级写访问日志。
+// Hijack 后 StatusCode 为 0；panicked 表示 panic 逃出了请求边界，响应可能已发出，未提交时状态记 0。
+// lateError 表示响应已提交或已 Hijack 后才返回的非取消失败，此时访问日志按 Error 记。
+func (c *Ctx) logAccess(err error, panicked, lateError bool) {
 	if c.start.IsZero() {
 		return
 	}
 
-	level := LevelTrace
-	status := c.StatusCode()
+	level, status := LevelTrace, c.StatusCode()
+	// 未提交的 panic 兜底日志没有最终状态；StatusCode() 默认给 200，这里显式记 0。
+	if panicked && !c.W.committed() {
+		status = 0
+	}
 
 	switch {
-	case panicked || status >= 500:
+	case panicked || status >= 500 || lateError:
+		// 5xx、panic，以及响应已提交/已 Hijack 后才报错属于服务端侧问题；
+		// 后者的 status 可能是 404、其他 4xx 或 Hijack 后的 0，不能被降级成 Info/Warn。
 		level = slog.LevelError
 	case status == 0, status == Status499ClientClosedRequest:
 		level = slog.LevelInfo
@@ -42,7 +48,7 @@ func (c *Ctx) logAccess(err error, panicked bool) {
 		return
 	}
 
-	attrs := []slog.Attr{
+	attrs := append(make([]slog.Attr, 0, 8),
 		slog.String("method", c.R.Method),
 		slog.Int("status", status),
 		slog.String("path", c.Path()),
@@ -50,7 +56,7 @@ func (c *Ctx) logAccess(err error, panicked bool) {
 		slog.Duration("latency", time.Since(c.start)),
 		slog.String("traceid", c.TraceID()),
 		slog.String("ip", c.IP()),
-	}
+	)
 
 	if err != nil {
 		attrs = append(attrs, slog.Any("error", err))

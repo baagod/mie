@@ -141,6 +141,32 @@ func TestPanicAfterWriteAbortsResponse(t *testing.T) {
 	}
 }
 
+// 未写出响应就中止（如 ErrAbortHandler）：访问日志记 Error，status 记 0 并带上 panic 原因。
+func TestPanicAbortBeforeWriteLogsStatusZeroAndCause(t *testing.T) {
+	l, buf := testLogger()
+	r := New(Config{Logger: l})
+	r.Get("/abort", func(*Ctx, struct{}) error { panic(http.ErrAbortHandler) })
+
+	func() {
+		defer func() {
+			if p := recover(); p != http.ErrAbortHandler {
+				t.Fatalf("recover = %v，want http.ErrAbortHandler", p)
+			}
+		}()
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/abort", nil))
+	}()
+
+	out := buf.String()
+	for _, want := range []string{
+		"level=ERROR", "msg=access", "status=0",
+		"panic: " + http.ErrAbortHandler.Error(),
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("日志 = %q，缺少 %q", out, want)
+		}
+	}
+}
+
 // 锁定：RecoverHandler 自己 panic 时，请求仍留一条访问日志。
 func TestPanicRecoverHandlerPanicStillLogs(t *testing.T) {
 	l, buf := testLogger()
@@ -160,8 +186,13 @@ func TestPanicRecoverHandlerPanicStillLogs(t *testing.T) {
 		}
 	}
 
-	if !strings.Contains(buf.String(), "msg=access") {
-		t.Fatalf("日志 = %q，缺少 RecoverHandler panic 的访问日志", buf.String())
+	out := buf.String()
+	for _, want := range []string{
+		"level=ERROR", "msg=access", "status=0", "panic: recover handler boom",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("日志 = %q，缺少 RecoverHandler panic 访问日志的 %q", out, want)
+		}
 	}
 }
 
@@ -235,6 +266,9 @@ func TestWriteErrorAfterHijackLeavesConnectionAlone(t *testing.T) {
 		})
 		if status != 0 {
 			t.Fatalf("access status = %d, want 0（Hijack 后未写状态码）", status)
+		}
+		if rec.Level != slog.LevelError {
+			t.Fatalf("access level = %v, want ERROR", rec.Level)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("没有记录 Hijack 请求的 access 日志")

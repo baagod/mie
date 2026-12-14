@@ -86,14 +86,11 @@
 
 `FormCache` 与 `Ctx` 共享池化生命周期。增删 `FormCache` 字段时必须同步更新 `internal/bind/form.go` 的 `FormCache.Reset`，确保旧请求引用全部清零且超限缓冲不回池。
 
-## 实测数据与分配归因
+## 性能验证与分配归因
 
-实测环境为 `go1.27.4 linux/amd64`、`Intel Xeon 6985P-C`，采集日期 `2026-12-12`，端到端基准采用 `mie-benchcmp` 10 轮交错 `benchstat`（`n=10`，`204 No Content` 口径，剥离上文 `Vary`/`Content-Type` 响应头写出噪声以纯测路由与绑定）。
+`internal/bind` 热路径本身零分配（可通过 `go test -bench=BenchmarkParamBagShortQuery -benchmem ./internal/bind` 验证短 query 解析与查值 `0 B/op, 0 allocs/op`）。端到端四源绑定中，`bind` 层仅在两处有意保留分配以换取内存安全：
 
-微基准 `go test -bench=BenchmarkParamBagShortQuery -benchmem ./internal/bind`（`internal/bind/form_test.go`）实测为 `44.80 ns/op`、`0 B/op`、`0 allocs/op`，验证短 query 解析与查值全路径零分配。
+- `[]string` 字段写回目标结构体时执行 `slices.Clone`，脱离池化复用的 `FormCache.vals`；
+- `application/x-www-form-urlencoded` 表单体执行 `string(b)` 拷贝，避免 `unsafe` 零拷贝在请求结束后悬空。
 
-| 基准场景 | 耗时（`n=10`） | 内存 / 分配 | 分配来源（`pprof` 实测） |
-| :--- | :--- | :--- | :--- |
-| `EmbedPtr_NoHeader` | `233.4ns ±2%` | `16 B / 1 alloc` | 仅 `ServeMux` 路径匹配（16 B / 1）；`internal/bind` 为 `0 B / 0 allocs` |
-| `QueryOnly_FourSource` | `514.8ns ±2%` | `48 B / 2 allocs` | 上述 1 次基础上增加 `[]string` 的 `slices.Clone`（32 B / 1） |
-| `PostForm_FourSource` | `602.5ns ±2%` | `96 B / 3 allocs` | 上述 2 次基础上增加 `form.go` 的 `string(b)` 拷贝（48 B / 1） |
+完整端到端耗时、内存对比与复现方法见 [benchmark.md](benchmark.md)。

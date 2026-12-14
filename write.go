@@ -49,7 +49,7 @@ func (w *ResponseWriter) StatusCode() int {
 // SetStatus 设置状态码。1xx 立即经 WriteHeader 写出（仅 101 锁成最终状态）；
 // 其余码先记下，等写 body、Flush 或 ReadFrom 时提交。已出最终头或已 Hijack 后无效。
 func (w *ResponseWriter) SetStatus(code int) {
-	if w.hijacked || w.written {
+	if w.committed() {
 		return
 	}
 
@@ -179,7 +179,7 @@ func (w *ResponseWriter) EnableFullDuplex() error {
 // commit 保证写 body/Flush 前先出最终头（0 或 1xx 补 200）；Hijack 后不再写头。
 // 101 已由 WriteHeader 锁成最终状态，不会走到这里。
 func (w *ResponseWriter) commit() {
-	if w.hijacked || w.written {
+	if w.committed() {
 		return
 	}
 
@@ -205,4 +205,9 @@ func checkStatus(code int) {
 	if code < 100 || code > 999 {
 		panic(fmt.Sprintf("mie: invalid status code %v", code))
 	}
+}
+
+// committed 报告响应是否已经不可再写：最终头已写出，或连接已被调用方 Hijack。
+func (w *ResponseWriter) committed() bool {
+	return w.written || w.hijacked
 }

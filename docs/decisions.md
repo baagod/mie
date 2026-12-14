@@ -24,7 +24,7 @@
 ## 3. 响应输出链路与零逃逸边界
 
 - **四层正交职责**：`handler.go` 只做 `IN → h → error / c.send` 包装；`send.go` 承载唯一泛型流水线 `send[T]` / `sendAny[T]`；`negotiate.go` 只做纯 MIME 协商；`codecs.go` 只做固定 8 种结构化媒体表，不维护 `Send`/`sendRaw` 平行流水线。
-- **协商命中 `ownMedia` 天然免查 `Codecs.lookup`**：经 Go 1.27.4 `net/http/internal/sniff.go` 核实，`http.DetectContentType` 返回的所有 `application/*` 均不含 `+json`/`+xml` 且与 8 种 `Codecs` 零交集，因此 `media == ownMedia` 在数学上必然表外，可直接跳过查表。
+- **协商命中 `ownMedia` 天然免查 `Codecs.lookup`**：经 Go 1.27.5 `net/http/internal/sniff.go` 核实，`http.DetectContentType` 返回的所有 `application/*` 均不含 `+json`/`+xml` 且与 8 种 `Codecs` 零交集，因此 `media == ownMedia` 在数学上必然表外，可直接跳过查表。
 - **零逃逸边界（`-gcflags="-m"` 实证）**：
   - `sendAny` 不可在主路径无条件 `out = v`，必须隔离在 `!isRaw` 与冷路径 `codec.Encode` 内，否则精确 `string`/`[]byte` 会退化为堆装箱；
   - `write(v any)` 的 `default` 必须用静态 `panic` 字符串，写成 `fmt.Sprintf("%T", v)` 会把整个参数 `v` 染成堆逃逸。
@@ -46,7 +46,7 @@
 
 ## 6. 明确不做的性能优化（红线）
 
-基于 Go 1.27.4 pprof 实测，以下 3 处热点明确不优化，避免后续为跑分破坏安全或精简原则：
+基于 Go 1.27.5 pprof 实测，以下 3 处热点明确不优化，避免后续为跑分破坏安全或精简原则：
 
 1. **响应头 `Vary` / `Content-Type` 的 2 次分配（32 B）**：防外部改写共享切片的安全底线，不回退。
 2. **`FormCache.parseForm` 的 `string(b)` 拷贝（64 B / 1 alloc）与 `Ctx.release` 整块清零**：`c.body.buf` 跨请求复用，不用 `unsafe.String` 避免悬垂竞争；`Ctx.release` 保持 `*c = Ctx{...}` 整块清零（实测逐字段原地重置无显著收益且破坏新增字段自动清零安全网）。

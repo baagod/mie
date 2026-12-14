@@ -431,7 +431,7 @@ func (c *Ctx) handlePanic(p any) {
 	// 否则请求会从日志里消失；记完按原值抛回交给 net/http 兜底。
 	defer func() {
 		if err := recover(); err != nil {
-			c.logAccess(nil, true)
+			c.logAccess(fmt.Errorf("panic: %v", err), true, false)
 			panic(err)
 		}
 	}()
@@ -441,7 +441,9 @@ func (c *Ctx) handlePanic(p any) {
 		panic(p) // 调用方要求中止连接，不写响应。
 	}
 
-	committed := c.W.written || c.W.hijacked
+	// committed 必须在调 RecoverHandler 前取：它自己也可能写响应（如 c.Send）。
+	// 事后看 c.W.committed() 就分不清“panic 前已提交”和“RecoverHandler 刚写”，会误判成中止连接。
+	committed := c.W.committed()
 	err := c.app.config.RecoverHandler(c, NewPanic(c, p))
 	if committed {
 		// panic 前响应已发出，状态不可信：再写只会污染半截响应，按中止交给 net/http。

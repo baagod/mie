@@ -2,6 +2,7 @@ package mie
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -15,6 +16,12 @@ func negotiate(accept, ownMedia string, offers []string) string {
 
 	if accept == "" || accept == MIMEAny {
 		return fallback
+	}
+
+	// offers 只含已规范化的裸媒体名。
+	// 无天然媒体且 Accept 精确命中时，跳过 SplitSeq、baseMedia 与 covers 扫描。
+	if ownMedia == "" && slices.Contains(offers, accept) {
+		return accept
 	}
 
 	base, _, _ := strings.Cut(ownMedia, ";")

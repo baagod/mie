@@ -71,6 +71,17 @@ func TestAccessLogWritesRecord(t *testing.T) {
 			want: []string{"level=ERROR", "msg=access", "status=201", `error="late failure"`, "traceid=trace-1"},
 		},
 		{
+			name:    "error after committed 404",
+			pattern: "/late404",
+			path:    "/late404",
+			handler: func(c *Ctx, _ struct{}) error {
+				c.W.WriteHeader(http.StatusNotFound)
+				_, _ = c.W.WriteString("missing")
+				return errors.New("late failure")
+			},
+			want: []string{"level=ERROR", "msg=access", "status=404", `error="late failure"`, "traceid=trace-1"},
+		},
+		{
 			// 未命中路由时不经过中间件，traceid 只能由框架生成。
 			// 这一档记在 LevelTrace，Info 下静默，见 TestAccessLogSilentOnRouteMiss。
 			name: "unmatched",
