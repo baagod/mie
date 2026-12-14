@@ -150,7 +150,11 @@ func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 // bindForm 先按 query 优先于 form 绑定文本参数（非法早退不读大文件），再绑定上传文件。
 func (p *Plan) bindForm(r *http.Request, out reflect.Value, cache *FormCache) (err error) {
 	fields := p.fields[0]
-	if (len(fields) > 0 || len(p.files) > 0) && cache == nil {
+	if len(fields) == 0 && len(p.files) == 0 {
+		return
+	}
+
+	if cache == nil {
 		cache = &FormCache{}
 	}
 
