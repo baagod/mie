@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestCtxReuseResetsState(t *testing.T) {
@@ -85,6 +87,51 @@ func TestCtxReuseAfterPanic(t *testing.T) {
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/clean", nil))
 	if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
 		t.Fatalf("after panic: status = %d, body = %q", rec.Code, rec.Body.String())
+	}
+}
+
+// RecoverHandler 正常返回时 Ctx 只能归还一次；重复归还会让并发请求拿到同一个 *Ctx。
+func TestCtxPoolNoDuplicateAfterRecoveredPanic(t *testing.T) {
+	r := New(Config{RecoverHandler: func(*Ctx, *Panic) error { return Status500InternalServerError() }})
+	r.Get("/panic", func(_ *Ctx, _ struct{}) error { panic("boom") })
+
+	entered := make(chan *Ctx, 2)
+	release := make(chan struct{})
+	r.Get("/hold", func(c *Ctx, _ struct{}) error {
+		entered <- c
+		<-release
+		return nil
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("panic request status = %d, want 500", rec.Code)
+	}
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/hold", nil))
+		}()
+	}
+	first := <-entered
+	var second *Ctx
+	timedOut := false
+	select {
+	case second = <-entered:
+	case <-time.After(2 * time.Second):
+		timedOut = true
+	}
+	close(release)
+	wg.Wait()
+	if timedOut {
+		t.Fatal("second request did not reach handler")
+	}
+	if first == second {
+		t.Fatal("same *Ctx returned to two in-flight requests after a recovered panic")
 	}
 }
 

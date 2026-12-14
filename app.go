@@ -115,17 +115,18 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer func() {
-		// handlePanic 可能重抛（如 ErrAbortHandler），用内层 defer 保证一定归还。
-		defer func() { a.pool.Put(c.release()) }()
-
-		// multipart 文件可能落到磁盘，请求结束（含 panic）先删。
+		// multipart 文件可能落到磁盘，请求结束 (含 panic) 先删。
 		if f := c.R.MultipartForm; f != nil {
 			_ = f.RemoveAll()
 		}
-
 		if p := recover(); p != nil {
+			// 仅在 panic 路径挂内层 defer：兜住 handlePanic 重抛 (如 ErrAbortHandler) 时仍归还池，
+			// 同时让正常路径免去一层嵌套 defer 调度。
+			defer func() { a.pool.Put(c.release()) }()
 			c.handlePanic(p)
+			return
 		}
+		a.pool.Put(c.release())
 	}()
 
 	// ServeMux 自己写的 404/405 在 writer 层被截下，默认错误体丢弃，退出后再派发钩子。
