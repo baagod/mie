@@ -12,67 +12,69 @@ import (
 	"time"
 )
 
-func TestBindRejectsUnsupportedFieldType(t *testing.T) {
-	type in struct {
-		M map[string]int `form:"m"`
-	}
-
-	var v in
-	err := Decode[in](httptest.NewRequest(http.MethodGet, "/?m=1", nil), &v, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "unsupported binding type map[string]int") {
-		t.Fatalf("err = %v, want unsupported binding type", err)
-	}
-}
-
-// 剥一层后的元素是 []string 时不能按标量放行：[]string 走整片写入，不是叶子。
-func TestBindRejectsNestedStringSlice(t *testing.T) {
-	for _, typ := range []reflect.Type{reflect.TypeFor[[][]string](), reflect.TypeFor[[2][]string]()} {
-		withTag := reflect.StructOf([]reflect.StructField{{Name: "X", Type: typ, Tag: `form:"x"`}})
-		if _, err := PlanFor(withTag); err == nil || !strings.Contains(err.Error(), "unsupported binding type") {
-			t.Errorf("PlanFor(%v) = %v, want unsupported binding type", typ, err)
+func TestPlanForTypeValidation(t *testing.T) {
+	t.Run("rejects unsupported field type", func(t *testing.T) {
+		type in struct {
+			M map[string]int `form:"m"`
 		}
-	}
-}
 
-// 声明校验与解析器必须同口径：Parse 能写多级指针，Validate 就不能拒绝它。
-func TestValidateAcceptsMultiLevelPointer(t *testing.T) {
-	withFormTag := func(typ reflect.Type) reflect.Type {
-		return reflect.StructOf([]reflect.StructField{{Name: "F", Type: typ, Tag: `form:"f"`}})
-	}
-
-	for _, typ := range []reflect.Type{reflect.TypeFor[*int](), reflect.TypeFor[**int]()} {
-		if _, err := PlanFor(withFormTag(typ)); err != nil {
-			t.Errorf("Validate(%v) = %v, want nil", typ, err)
+		var v in
+		err := Decode[in](httptest.NewRequest(http.MethodGet, "/?m=1", nil), &v, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "unsupported binding type map[string]int") {
+			t.Fatalf("err = %v, want unsupported binding type", err)
 		}
-	}
+	})
 
-	if _, err := PlanFor(withFormTag(reflect.TypeFor[map[string]int]())); err == nil {
-		t.Error("Validate(map[string]int) = nil, want error")
-	}
-}
+	// 剥一层后的元素是 []string 时不能按标量放行：[]string 走整片写入，不是叶子。
+	t.Run("rejects nested string slice", func(t *testing.T) {
+		for _, typ := range []reflect.Type{reflect.TypeFor[[][]string](), reflect.TypeFor[[2][]string]()} {
+			withTag := reflect.StructOf([]reflect.StructField{{Name: "X", Type: typ, Tag: `form:"x"`}})
+			if _, err := PlanFor(withTag); err == nil || !strings.Contains(err.Error(), "unsupported binding type") {
+				t.Errorf("PlanFor(%v) = %v, want unsupported binding type", typ, err)
+			}
+		}
+	})
 
-func TestBindRejectsDoublePointerIN(t *testing.T) {
-	type in struct {
-		Name string `form:"name"`
-	}
+	// 声明校验与解析器必须同口径：Parse 能写多级指针，Validate 就不能拒绝它。
+	t.Run("accepts multi-level pointer", func(t *testing.T) {
+		withFormTag := func(typ reflect.Type) reflect.Type {
+			return reflect.StructOf([]reflect.StructField{{Name: "F", Type: typ, Tag: `form:"f"`}})
+		}
 
-	_, err := PlanFor(reflect.TypeFor[**in]())
-	if err == nil {
-		t.Fatal("Validate(**in) = nil, want error")
-	}
-	if !strings.Contains(err.Error(), "pointer to a pointer") {
-		t.Errorf("Validate(**in) = %v, want error about pointer to a pointer", err)
-	}
+		for _, typ := range []reflect.Type{reflect.TypeFor[*int](), reflect.TypeFor[**int]()} {
+			if _, err := PlanFor(withFormTag(typ)); err != nil {
+				t.Errorf("Validate(%v) = %v, want nil", typ, err)
+			}
+		}
 
-	var dst **in
-	req := httptest.NewRequest(http.MethodPost, "/?name=x", nil)
-	err = Decode(req, &dst, nil, nil)
-	if err == nil {
-		t.Fatal("Decode(**in) = nil, want error")
-	}
-	if !strings.Contains(err.Error(), "pointer to a pointer") {
-		t.Errorf("Decode(**in) = %v, want error about pointer to a pointer", err)
-	}
+		if _, err := PlanFor(withFormTag(reflect.TypeFor[map[string]int]())); err == nil {
+			t.Error("Validate(map[string]int) = nil, want error")
+		}
+	})
+
+	t.Run("rejects double pointer IN", func(t *testing.T) {
+		type in struct {
+			Name string `form:"name"`
+		}
+
+		_, err := PlanFor(reflect.TypeFor[**in]())
+		if err == nil {
+			t.Fatal("Validate(**in) = nil, want error")
+		}
+		if !strings.Contains(err.Error(), "pointer to a pointer") {
+			t.Errorf("Validate(**in) = %v, want error about pointer to a pointer", err)
+		}
+
+		var dst **in
+		req := httptest.NewRequest(http.MethodPost, "/?name=x", nil)
+		err = Decode(req, &dst, nil, nil)
+		if err == nil {
+			t.Fatal("Decode(**in) = nil, want error")
+		}
+		if !strings.Contains(err.Error(), "pointer to a pointer") {
+			t.Errorf("Decode(**in) = %v, want error about pointer to a pointer", err)
+		}
+	})
 }
 
 func TestBindRequiresNonNilPointer(t *testing.T) {
@@ -86,18 +88,49 @@ func TestBindRequiresNonNilPointer(t *testing.T) {
 	}
 }
 
-func TestBindPointerInputAllocates(t *testing.T) {
-	type in struct {
-		ID int `form:"id"`
-	}
+func TestDecodePointerInput(t *testing.T) {
+	t.Run("allocates nil pointer", func(t *testing.T) {
+		type in struct {
+			ID int `form:"id"`
+		}
 
-	var v *in
-	if err := Decode[*in](httptest.NewRequest(http.MethodGet, "/?id=7", nil), &v, nil, nil); err != nil {
-		t.Fatalf("Bind: %v", err)
-	}
-	if v == nil || v.ID != 7 {
-		t.Fatalf("v = %#v, want non-nil with ID 7", v)
-	}
+		var v *in
+		if err := Decode[*in](httptest.NewRequest(http.MethodGet, "/?id=7", nil), &v, nil, nil); err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+		if v == nil || v.ID != 7 {
+			t.Fatalf("v = %#v, want non-nil with ID 7", v)
+		}
+	})
+
+	t.Run("preserves existing pointer", func(t *testing.T) {
+		type in struct {
+			ID   int    `form:"id"`
+			Name string // 模拟 body 已先写入的非位置字段
+		}
+
+		v := &in{Name: "keep"}
+		orig := v
+		if err := Decode[*in](httptest.NewRequest(http.MethodGet, "/?id=7", nil), &v, nil, nil); err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+		if v != orig || v.Name != "keep" || v.ID != 7 {
+			t.Fatalf("v = %#v (same ptr=%v), want Name=keep ID=7 on original pointer", v, v == orig)
+		}
+	})
+
+	// 锁定：无位置来源时，指针 IN 也要在 Decode 内分配非 nil 内层对象。
+	t.Run("allocates without sources", func(t *testing.T) {
+		type in struct{ N int } // 无 tag，扫描后没有任何来源
+
+		var p *in
+		if err := Decode[*in](httptest.NewRequest(http.MethodGet, "/", nil), &p, nil, nil); err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		if p == nil {
+			t.Fatal("Decode left pointer IN nil without sources")
+		}
+	})
 }
 
 func TestBindSliceAndArray(t *testing.T) {
@@ -118,51 +151,110 @@ func TestBindSliceAndArray(t *testing.T) {
 	}
 }
 
-func TestBindCookie(t *testing.T) {
-	type in struct {
-		Session string   `cookie:"sid"`
-		Codes   []string `cookie:"code"`
-		Missing string   `cookie:"none"`
-		Cleared string   `cookie:"clear"`
-	}
+func TestDecodeCookie(t *testing.T) {
+	t.Run("basic multi-value and clear", func(t *testing.T) {
+		type in struct {
+			Session string   `cookie:"sid"`
+			Codes   []string `cookie:"code"`
+			Missing string   `cookie:"none"`
+			Cleared string   `cookie:"clear"`
+		}
 
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	r.AddCookie(&http.Cookie{Name: "sid", Value: "abc"})
-	r.AddCookie(&http.Cookie{Name: "code", Value: "a"})
-	r.AddCookie(&http.Cookie{Name: "code", Value: "b"})
-	r.AddCookie(&http.Cookie{Name: "clear", Value: ""})
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.AddCookie(&http.Cookie{Name: "sid", Value: "abc"})
+		r.AddCookie(&http.Cookie{Name: "code", Value: "a"})
+		r.AddCookie(&http.Cookie{Name: "code", Value: "b"})
+		r.AddCookie(&http.Cookie{Name: "clear", Value: ""})
 
-	v := in{Cleared: "old"}
-	if err := Decode(r, &v, nil, nil); err != nil {
-		t.Fatalf("Bind: %v", err)
-	}
-	if v.Session != "abc" {
-		t.Fatalf("Session = %q, want abc", v.Session)
-	}
-	if len(v.Codes) != 2 || v.Codes[0] != "a" || v.Codes[1] != "b" {
-		t.Fatalf("Codes = %q, want [a b]", v.Codes)
-	}
-	if v.Missing != "" {
-		t.Fatalf("Missing = %q, want empty", v.Missing)
-	}
-	if v.Cleared != "" {
-		t.Fatalf("Cleared = %q, want empty", v.Cleared)
-	}
-}
+		v := in{Cleared: "old"}
+		if err := Decode(r, &v, nil, nil); err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+		if v.Session != "abc" {
+			t.Fatalf("Session = %q, want abc", v.Session)
+		}
+		if len(v.Codes) != 2 || v.Codes[0] != "a" || v.Codes[1] != "b" {
+			t.Fatalf("Codes = %q, want [a b]", v.Codes)
+		}
+		if v.Missing != "" {
+			t.Fatalf("Missing = %q, want empty", v.Missing)
+		}
+		if v.Cleared != "" {
+			t.Fatalf("Cleared = %q, want empty", v.Cleared)
+		}
+	})
 
-func TestBindCookieInvalidValue(t *testing.T) {
-	type in struct {
-		N int `cookie:"n"`
-	}
+	t.Run("invalid value", func(t *testing.T) {
+		type in struct {
+			N int `cookie:"n"`
+		}
 
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	r.AddCookie(&http.Cookie{Name: "n", Value: "abc"})
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.AddCookie(&http.Cookie{Name: "n", Value: "abc"})
 
-	var v in
-	err := Decode(r, &v, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "bind: cookie.N") {
-		t.Fatalf("err = %v, want bind: cookie.N", err)
-	}
+		var v in
+		err := Decode(r, &v, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "bind: cookie.N") {
+			t.Fatalf("err = %v, want bind: cookie.N", err)
+		}
+	})
+
+	t.Run("RFC 6265 and limits", func(t *testing.T) {
+		type cookieIn struct {
+			SID  string   `cookie:"sid"`
+			Tags []string `cookie:"tag"`
+		}
+
+		// 引号剥离、前后空白、多行 Cookie 头、同名多值与非法控制字符忽略
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Add("Cookie", ` a=1 ; sid="abc" ; tag=x ; tag="y" ; bad=x`)
+		req.Header.Add("Cookie", "tag=z; sid=bad\x01val")
+		var got cookieIn
+		if err := Decode(req, &got, nil, nil); err != nil {
+			t.Fatalf("Decode err = %v", err)
+		}
+		if got.SID != "abc" {
+			t.Fatalf("SID = %q, want %q", got.SID, "abc")
+		}
+		if len(got.Tags) != 3 || got.Tags[0] != "x" || got.Tags[1] != "y" || got.Tags[2] != "z" {
+			t.Fatalf("Tags = %v, want [x y z]", got.Tags)
+		}
+
+		// 超过 3000 条 Cookie 上限时与 net/http 一致直接忽略
+		huge := httptest.NewRequest(http.MethodGet, "/", nil)
+		huge.Header.Set("Cookie", strings.Repeat("k=v;", 3001)+"sid=ok")
+		var gotHuge cookieIn
+		if err := Decode(huge, &gotHuge, nil, nil); err != nil {
+			t.Fatalf("Decode huge err = %v", err)
+		}
+		if gotHuge.SID != "" {
+			t.Fatalf("huge Cookie SID = %q, want empty", gotHuge.SID)
+		}
+
+		// 缺少 "="、反斜杠、孤立双引号与内嵌引号属于 RFC 6265 非法片段/字节，应被过滤且不覆盖原值
+		for _, hdr := range []string{"sid", "sid; other=1", `sid=bad\val`, `sid=bad"val`, `sid="`, "sid=bad\x7fval"} {
+			badReq := httptest.NewRequest(http.MethodGet, "/", nil)
+			badReq.Header.Set("Cookie", hdr)
+			gotBad := cookieIn{SID: "keep"}
+			if err := Decode(badReq, &gotBad, nil, nil); err != nil {
+				t.Fatalf("Decode(%q) err = %v", hdr, err)
+			}
+			if gotBad.SID != "keep" {
+				t.Fatalf("Decode(%q) SID = %q, want kept %q", hdr, gotBad.SID, "keep")
+			}
+		}
+
+		// 空双引号 "" 合法，剥离引号后作为空值覆盖原字段
+		emptyReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		emptyReq.Header.Set("Cookie", `sid=""`)
+		gotEmpty := cookieIn{SID: "old"}
+		if err := Decode(emptyReq, &gotEmpty, nil, nil); err != nil {
+			t.Fatalf("Decode(empty quoted) err = %v", err)
+		}
+		if gotEmpty.SID != "" {
+			t.Fatalf("Decode(empty quoted) SID = %q, want empty", gotEmpty.SID)
+		}
+	})
 }
 
 func TestBindCookieOverridesQuery(t *testing.T) {
@@ -481,92 +573,6 @@ func TestDecodePath(t *testing.T) {
 	}
 	if bad.ID != 0 {
 		t.Fatalf("bad ID = %d, want zero", bad.ID)
-	}
-}
-
-func TestDecodeCookieRFC6265AndLimits(t *testing.T) {
-	type cookieIn struct {
-		SID  string   `cookie:"sid"`
-		Tags []string `cookie:"tag"`
-	}
-
-	// 引号剥离、前后空白、多行 Cookie 头、同名多值与非法控制字符忽略
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Add("Cookie", ` a=1 ; sid="abc" ; tag=x ; tag="y" ; bad=x`)
-	req.Header.Add("Cookie", "tag=z; sid=bad\x01val")
-	var got cookieIn
-	if err := Decode(req, &got, nil, nil); err != nil {
-		t.Fatalf("Decode err = %v", err)
-	}
-	if got.SID != "abc" {
-		t.Fatalf("SID = %q, want %q", got.SID, "abc")
-	}
-	if len(got.Tags) != 3 || got.Tags[0] != "x" || got.Tags[1] != "y" || got.Tags[2] != "z" {
-		t.Fatalf("Tags = %v, want [x y z]", got.Tags)
-	}
-
-	// 超过 3000 条 Cookie 上限时与 net/http 一致直接忽略
-	huge := httptest.NewRequest(http.MethodGet, "/", nil)
-	huge.Header.Set("Cookie", strings.Repeat("k=v;", 3001)+"sid=ok")
-	var gotHuge cookieIn
-	if err := Decode(huge, &gotHuge, nil, nil); err != nil {
-		t.Fatalf("Decode huge err = %v", err)
-	}
-	if gotHuge.SID != "" {
-		t.Fatalf("huge Cookie SID = %q, want empty", gotHuge.SID)
-	}
-
-	// 缺少 "="、反斜杠、孤立双引号与内嵌引号属于 RFC 6265 非法片段/字节，应被过滤且不覆盖原值
-	for _, hdr := range []string{"sid", "sid; other=1", `sid=bad\val`, `sid=bad"val`, `sid="`, "sid=bad\x7fval"} {
-		badReq := httptest.NewRequest(http.MethodGet, "/", nil)
-		badReq.Header.Set("Cookie", hdr)
-		gotBad := cookieIn{SID: "keep"}
-		if err := Decode(badReq, &gotBad, nil, nil); err != nil {
-			t.Fatalf("Decode(%q) err = %v", hdr, err)
-		}
-		if gotBad.SID != "keep" {
-			t.Fatalf("Decode(%q) SID = %q, want kept %q", hdr, gotBad.SID, "keep")
-		}
-	}
-
-	// 空双引号 "" 合法，剥离引号后作为空值覆盖原字段
-	emptyReq := httptest.NewRequest(http.MethodGet, "/", nil)
-	emptyReq.Header.Set("Cookie", `sid=""`)
-	gotEmpty := cookieIn{SID: "old"}
-	if err := Decode(emptyReq, &gotEmpty, nil, nil); err != nil {
-		t.Fatalf("Decode(empty quoted) err = %v", err)
-	}
-	if gotEmpty.SID != "" {
-		t.Fatalf("Decode(empty quoted) SID = %q, want empty", gotEmpty.SID)
-	}
-}
-
-func TestBindPointerInputPreservesExisting(t *testing.T) {
-	type in struct {
-		ID   int    `form:"id"`
-		Name string // 模拟 body 已先写入的非位置字段
-	}
-
-	v := &in{Name: "keep"}
-	orig := v
-	if err := Decode[*in](httptest.NewRequest(http.MethodGet, "/?id=7", nil), &v, nil, nil); err != nil {
-		t.Fatalf("Bind: %v", err)
-	}
-	if v != orig || v.Name != "keep" || v.ID != 7 {
-		t.Fatalf("v = %#v (same ptr=%v), want Name=keep ID=7 on original pointer", v, v == orig)
-	}
-}
-
-// 锁定：无位置来源时，指针 IN 也要在 Decode 内分配非 nil 内层对象。
-func TestDecodePointerInputAllocatedWithoutSources(t *testing.T) {
-	type in struct{ N int } // 无 tag，扫描后没有任何来源
-
-	var p *in
-	if err := Decode[*in](httptest.NewRequest(http.MethodGet, "/", nil), &p, nil, nil); err != nil {
-		t.Fatalf("Decode: %v", err)
-	}
-	if p == nil {
-		t.Fatal("Decode left pointer IN nil without sources")
 	}
 }
 

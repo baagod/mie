@@ -66,7 +66,7 @@ func TestFormCacheMalformedMultipart(t *testing.T) {
 }
 
 func TestParseFile(t *testing.T) {
-	req := multipartWithFiles(t, "avatar", []string{"a.txt", "b.txt"})
+	req := multipartWithFiles(t, "/", "avatar", "a.txt", "b.txt")
 
 	var cache FormCache
 	cache.Type("multipart/form-data").parseForm(req)

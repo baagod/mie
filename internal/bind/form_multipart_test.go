@@ -30,21 +30,6 @@ func multipartRequest(t *testing.T, fields map[string]string) *http.Request {
 	return req
 }
 
-func TestDecodeMultipartValues(t *testing.T) {
-	type in struct {
-		Name string `form:"name"`
-	}
-
-	var got in
-	if err := Decode(multipartRequest(t, map[string]string{"name": "张三"}), &got, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	if got.Name != "张三" {
-		t.Fatalf("Name = %q, want 张三", got.Name)
-	}
-}
-
 func TestDecodeMultipartQueryOverridesForm(t *testing.T) {
 	type in struct {
 		Page int    `form:"page"`
@@ -52,15 +37,15 @@ func TestDecodeMultipartQueryOverridesForm(t *testing.T) {
 	}
 
 	var got in
-	if err := Decode(multipartRequest(t, map[string]string{"page": "1", "name": "x"}), &got, nil, nil); err != nil {
+	if err := Decode(multipartRequest(t, map[string]string{"page": "1", "name": "张三"}), &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
 	if got.Page != 2 {
 		t.Fatalf("Page = %d, want 2 (query 覆盖 form)", got.Page)
 	}
-	if got.Name != "x" {
-		t.Fatalf("Name = %q, want x (multipart 值应能读到)", got.Name)
+	if got.Name != "张三" {
+		t.Fatalf("Name = %q, want 张三 (multipart 值应能读到)", got.Name)
 	}
 }
 
@@ -79,7 +64,7 @@ func TestDecodeMultipartMalformed(t *testing.T) {
 }
 
 // multipartWithFiles 构造只含文件 part 的 multipart 请求，每个文件写入内容 hello。
-func multipartWithFiles(t *testing.T, field string, names []string) *http.Request {
+func multipartWithFiles(t *testing.T, target, field string, names ...string) *http.Request {
 	t.Helper()
 
 	var b bytes.Buffer
@@ -97,7 +82,7 @@ func multipartWithFiles(t *testing.T, field string, names []string) *http.Reques
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/", &b)
+	req := httptest.NewRequest(http.MethodPost, target, &b)
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	return req
 }
@@ -108,7 +93,7 @@ func TestDecodeMultipartFile(t *testing.T) {
 	}
 
 	var got in
-	if err := Decode(multipartWithFiles(t, "avatar", []string{"a.txt"}), &got, nil, nil); err != nil {
+	if err := Decode(multipartWithFiles(t, "/", "avatar", "a.txt"), &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got.Avatar == nil {
@@ -139,7 +124,7 @@ func TestDecodeMultipartFiles(t *testing.T) {
 	}
 
 	var got in
-	if err := Decode(multipartWithFiles(t, "files", []string{"a.txt", "b.txt"}), &got, nil, nil); err != nil {
+	if err := Decode(multipartWithFiles(t, "/", "files", "a.txt", "b.txt"), &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -160,7 +145,7 @@ func TestDecodeMultipartFilesCopy(t *testing.T) {
 		Files []*multipart.FileHeader `form:"files"`
 	}
 
-	req := multipartWithFiles(t, "files", []string{"a.txt"})
+	req := multipartWithFiles(t, "/", "files", "a.txt")
 	var got in
 	if err := Decode(req, &got, nil, nil); err != nil {
 		t.Fatal(err)
@@ -232,7 +217,7 @@ func TestDecodeMultipartSingleFileFieldRejectsMultiple(t *testing.T) {
 		Avatar *multipart.FileHeader `form:"avatar"`
 	}
 
-	req := multipartWithFiles(t, "avatar", []string{"a.txt", "b.txt"})
+	req := multipartWithFiles(t, "/", "avatar", "a.txt", "b.txt")
 	var got in
 	err := Decode(req, &got, nil, nil)
 	if err == nil {
@@ -248,20 +233,11 @@ func TestDecodeMultipartFileDeclaredAsString(t *testing.T) {
 		Avatar string `form:"avatar"`
 	}
 
-	req := multipartWithFiles(t, "avatar", []string{"a.txt"})
+	req := multipartWithFiles(t, "/", "avatar", "a.txt")
 	var got in
 	if err := Decode(req, &got, nil, nil); err == nil {
 		t.Fatal("want error for file part bound to string, got nil")
 	}
-}
-
-// multipartWithFileAndQuery 复用 multipartWithFiles，再给 URL 补一个参数。
-func multipartWithFileAndQuery(t *testing.T, query, field, name string) *http.Request {
-	t.Helper()
-
-	req := multipartWithFiles(t, field, []string{name})
-	req.URL.RawQuery = query
-	return req
 }
 
 // 锁定：URL 命中同名参数时不读 body，同名文件 part 被忽略而不是 400。
@@ -271,7 +247,7 @@ func TestDecodeMultipartURLHitSkipsFilePart(t *testing.T) {
 	}
 
 	var got in
-	if err := Decode(multipartWithFileAndQuery(t, "name=query", "name", "a.txt"), &got, nil, nil); err != nil {
+	if err := Decode(multipartWithFiles(t, "/?name=query", "name", "a.txt"), &got, nil, nil); err != nil {
 		t.Fatalf("Decode = %v, want nil（URL 命中不读 body）", err)
 	}
 	if got.Name != "query" {
@@ -286,7 +262,7 @@ func TestDecodeMultipartFileIgnoresQuery(t *testing.T) {
 	}
 
 	var got in
-	if err := Decode(multipartWithFileAndQuery(t, "avatar=x", "avatar", "a.txt"), &got, nil, nil); err != nil {
+	if err := Decode(multipartWithFiles(t, "/?avatar=x", "avatar", "a.txt"), &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got.Avatar == nil {

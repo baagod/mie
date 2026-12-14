@@ -2,9 +2,14 @@ package bind
 
 import (
 	"fmt"
+	"io"
 	"math/rand/v2"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -225,6 +230,217 @@ func TestScanMatchesNaiveOracle(t *testing.T) {
 	if ambCount == 0 || okCount == 0 {
 		t.Fatalf("generator coverage too narrow: ok=%d ambiguous=%d", okCount, ambCount)
 	}
+}
+
+func TestPlanNilHasSources(t *testing.T) {
+	var p *Plan
+	if p.HasSources() {
+		t.Fatal("expected (*Plan)(nil).HasSources() == false")
+	}
+}
+
+func TestPlanNonStructAndNonStructEmbedded(t *testing.T) {
+	p, err := PlanFor(reflect.TypeFor[[]string]())
+	if err != nil {
+		t.Fatalf("PlanFor([]string) err = %v, want nil", err)
+	}
+	if p.HasSources() {
+		t.Fatal("expected HasSources() == false for non-struct IN")
+	}
+
+	type in struct {
+		io.Reader
+		ID int `form:"id"`
+	}
+	req := httptest.NewRequest(http.MethodGet, "/?id=42", nil)
+	var got in
+	if err := Decode(req, &got, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != 42 {
+		t.Fatalf("ID = %d, want 42", got.ID)
+	}
+}
+
+func TestPlanDeepSiblingEmbeddedIndexIsolation(t *testing.T) {
+	type leafA struct {
+		A string `form:"a"`
+	}
+	type leafB struct {
+		B string `form:"b"`
+	}
+	type lvl3 struct {
+		leafA
+		leafB
+	}
+	type lvl2 struct{ lvl3 }
+	type lvl1 struct{ lvl2 }
+	type in struct{ lvl1 }
+
+	req := httptest.NewRequest(http.MethodGet, "/?a=alpha&b=beta", nil)
+	var got in
+	if err := Decode(req, &got, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got.A != "alpha" || got.B != "beta" {
+		t.Fatalf("got = (A=%q, B=%q), want (alpha, beta)", got.A, got.B)
+	}
+
+	p, err := PlanFor(reflect.TypeFor[in]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range p.fields[0] {
+		if cap(f.index) != len(f.index) {
+			t.Fatalf("field %s index cap = %d, want len %d (clipped)", f.name, cap(f.index), len(f.index))
+		}
+	}
+}
+
+func TestPlanFileFieldIgnoresNonFormTags(t *testing.T) {
+	t.Run("single file with header tag only", func(t *testing.T) {
+		type in struct {
+			Avatar *multipart.FileHeader `header:"X-Avatar"`
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("PlanFor err = %v, want nil", err)
+		}
+		if p.HasSources() {
+			t.Fatal("expected HasSources() == false when file field has no form tag")
+		}
+	})
+
+	t.Run("single file with form and cookie tags binds form only", func(t *testing.T) {
+		type in struct {
+			Avatar *multipart.FileHeader `form:"avatar" cookie:"c"`
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("PlanFor err = %v, want nil", err)
+		}
+		if len(p.files) != 1 || len(p.fields[1]) != 0 {
+			t.Fatalf("files=%d cookie=%d, want 1 and 0", len(p.files), len(p.fields[1]))
+		}
+	})
+
+	t.Run("file slice with path tag only", func(t *testing.T) {
+		type in struct {
+			Files []*multipart.FileHeader `path:"files"`
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("PlanFor err = %v, want nil", err)
+		}
+		if p.HasSources() {
+			t.Fatal("expected HasSources() == false when file slice has no form tag")
+		}
+	})
+}
+
+// TestScanDiamondPruningBounded 锁定 scan 的同层 2-copy 剪枝上限：无位置 tag 的连续菱形
+// 若退化为逐层全量入队，节点数按 2^depth 膨胀，单次扫描分配数会从两位数跳到数千。
+// 用 reflect.StructOf 现场搭出 conflict-free 菱形，免去手写 2^depth 个嵌入类型。
+// 直接调 scan（而非 PlanFor）以绕开进程级缓存，才能用 AllocsPerRun 观察单次扫描成本。
+// buildDiamond 构造 depth 层交错菱形匿名嵌入结构体，用于验证剪枝界限与深层菱形冲突检测。
+func buildDiamond(depth int, leafA, leafB reflect.Type) reflect.Type {
+	mk := func(t1, t2 reflect.Type) reflect.Type {
+		return reflect.StructOf([]reflect.StructField{
+			{Name: "A", Type: t1, Anonymous: true},
+			{Name: "B", Type: t2, Anonymous: true},
+		})
+	}
+	prevA, prevB := leafA, leafB
+	for range depth {
+		prevA, prevB = mk(prevA, prevB), mk(prevB, prevA)
+	}
+	return mk(prevA, prevB)
+}
+
+func TestScanDiamondPruningBounded(t *testing.T) {
+	const depth = 12
+	leafA := reflect.StructOf([]reflect.StructField{{Name: "X", Type: reflect.TypeFor[int]()}})
+	leafB := reflect.StructOf([]reflect.StructField{{Name: "Y", Type: reflect.TypeFor[int]()}})
+	top := buildDiamond(depth, leafA, leafB)
+
+	if p := scan(top); p.err != nil || p.HasSources() {
+		t.Fatalf("scan err = %v, sources = %v; want a conflict-free plan without sources", p.err, p.HasSources())
+	}
+	// 剪枝生效时每个类型每层最多入队 2 次，分配数为两位数；剪枝缺失时按 2^depth 膨胀。
+	// 阈值只拦指数膨胀，不约束固定的常数分配。
+	if allocs := testing.AllocsPerRun(3, func() { _ = scan(top) }); allocs > 200 {
+		t.Fatalf("scan allocated %.0f times for a %d-level conflict-free diamond, want <= 200 (2-copy pruning may be missing)", allocs, depth)
+	}
+}
+
+// TestPlanScanLayerSeenBounds 锁定 scan 在原地分区查重（seen[base:tagAt] / seen[tagAt:limit]）上的 3 个边界：
+// 1. seen[tagAt:limit]：base > 0 时非末节点无 tag 字段撞上同层带 tag 兄弟仍报歧义；
+// 2. seen[:base]：末节点无 tag 字段被浅层同名字段遮蔽时不误报；
+// 3. seen[base:tagAt]：末节点无 tag 字段撞上同层无 tag 兄弟时不误报。
+func TestPlanScanLayerSeenBounds(t *testing.T) {
+	t.Run("non-last untagged sibling conflicts with tagged sibling when base > 0", func(t *testing.T) {
+		type a struct {
+			Page int `form:"page"`
+		}
+		type b struct {
+			Page int
+		}
+		type c struct {
+			Other int
+		}
+		type in struct {
+			Outer int
+			a
+			b
+			c
+		}
+		_, err := PlanFor(reflect.TypeFor[in]())
+		if err == nil || !strings.Contains(err.Error(), "ambiguous embedded field") {
+			t.Fatalf("PlanFor err = %v, want ambiguous embedded field", err)
+		}
+	})
+
+	t.Run("last untagged sibling shadowed by outer field does not conflict when layer is tagged", func(t *testing.T) {
+		type a struct {
+			Y int `form:"y"`
+		}
+		type b struct {
+			X int
+		}
+		type in struct {
+			X int `form:"x"`
+			a
+			b
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("PlanFor err = %v, want nil", err)
+		}
+		if len(p.fields[0]) != 2 {
+			t.Fatalf("len(fields[0]) = %d, want 2 (outer X and a.Y)", len(p.fields[0]))
+		}
+	})
+
+	t.Run("last untagged sibling sharing untagged name with tagged sibling does not conflict", func(t *testing.T) {
+		type a struct {
+			Plain int
+			Y     int `form:"y"`
+		}
+		type b struct {
+			Plain int
+		}
+		type in struct {
+			a
+			b
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("PlanFor err = %v, want nil", err)
+		}
+		if len(p.fields[0]) != 1 {
+			t.Fatalf("len(fields[0]) = %d, want 1 (a.Y only)", len(p.fields[0]))
+		}
+	})
 }
 
 var benchPlanSink *Plan
