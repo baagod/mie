@@ -334,6 +334,36 @@ func TestCanceledRequestWritesNoBody(t *testing.T) {
 	}
 }
 
+// 锁定：已提交的 200 流式响应遇到客户端取消时，访问日志沿用 200 的原分级，不升成 Error。
+func TestCanceledAfterCommittedResponseKeepsLevel(t *testing.T) {
+	l, buf := testLogger()
+	r := New(Config{Logger: l})
+	r.Get("/stream", func(c *Ctx, _ struct{}) error {
+		c.W.WriteHeader(http.StatusOK)
+		_, _ = c.W.WriteString("chunk")
+		return context.Canceled
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/stream", nil)
+	ctx, cancel := context.WithCancel(req.Context())
+	cancel()
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req.WithContext(ctx))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if got := rec.Body.String(); got != "chunk" {
+		t.Fatalf("body = %q, want %q", got, "chunk")
+	}
+	out := buf.String()
+	for _, want := range []string{"level=DEBUG-4", "msg=access", "status=200", `error="context canceled"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("日志 = %q，缺少 %q", out, want)
+		}
+	}
+}
+
 // 锁定：取消时 handler 报的真实错误照常写，状态码保留给日志与指标。
 func TestCanceledRealErrorKeepsStatus(t *testing.T) {
 	l, buf := testLogger()

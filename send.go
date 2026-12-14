@@ -65,8 +65,8 @@ func (c *Ctx) sendAny[T any](v T, media string, isRaw bool) (err error) {
 				out = v
 			}
 
-			b, err := codec.Encode(out)
-			if err != nil {
+			var b []byte
+			if b, err = codec.Encode(out); err != nil {
 				return err
 			}
 
@@ -147,21 +147,19 @@ func (c *Ctx) sendFormat[T any, M Media](r *Format[T, M]) (err error) {
 func (c *Ctx) finish(err error) {
 	c.index = c.route.len() // 请求终态：链不再推进
 
-	// 在 writeError/commit 前快照 handler 返回时的提交状态：
-	// 后面 c.W.committed() 必为 true，不能用它判断 error 是否发生在响应已提交之后。
-	committed := c.W.committed()
-	canceled := c.IsCanceled() && (err == nil || errors.Is(err, context.Canceled))
-
+	late := false
 	// 客户端已取消，而且服务器没出错，才记 499。
-	if canceled {
+	if c.IsCanceled() && (err == nil || errors.Is(err, context.Canceled)) {
 		c.Status(Status499ClientClosedRequest)
 	} else if err != nil {
+		// writeError/commit 后 c.W.committed() 必为 true，要在写错误前记下提交状态。
+		late = c.W.committed()
 		c.writeError(err) // 记录真实错误，不掩盖线上故障。
 	}
 
 	c.W.commit()
-	// 响应已提交后返回的非取消失败都记 Error；客户端取消沿用原分级，不误报。
-	c.logAccess(err, false, committed && err != nil && !canceled)
+	// 已提交/已 Hijack 后的非取消失败记 Error；其余按最终状态码分级（含客户端取消）。
+	c.logAccess(err, late)
 }
 
 // writeError 写错误响应：未提交时固定 text/plain + nosniff；已提交或已 Hijack 时只记日志不再写，

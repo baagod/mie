@@ -431,7 +431,7 @@ func (c *Ctx) handlePanic(p any) {
 	// 否则请求会从日志里消失；记完按原值抛回交给 net/http 兜底。
 	defer func() {
 		if err := recover(); err != nil {
-			c.logAccess(fmt.Errorf("panic: %v", err), true, false)
+			c.logAccess(fmt.Errorf("panic: %v", err), true)
 			panic(err)
 		}
 	}()

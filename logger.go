@@ -11,24 +11,23 @@ import (
 // LevelTrace 是访问日志的级别，比 Debug 低一档。
 const LevelTrace = slog.LevelDebug - 4
 
-// logAccess 每个请求调用一次，按状态码、错误与响应是否已提交分级写访问日志。
-// Hijack 后 StatusCode 为 0；panicked 表示 panic 逃出了请求边界，响应可能已发出，未提交时状态记 0。
-// lateError 表示响应已提交或已 Hijack 后才返回的非取消失败，此时访问日志按 Error 记。
-func (c *Ctx) logAccess(err error, panicked, lateError bool) {
+// logAccess 每个请求调用一次，按最终状态码与 asError 分级写访问日志。
+// 未提交（仅 panic 逃出）或 Hijack 后未写头时状态记 0；
+// asError 用于 panic 逃出，以及响应已提交/已 Hijack 后的非取消失败，直接按 Error 记。
+func (c *Ctx) logAccess(err error, asError bool) {
 	if c.start.IsZero() {
 		return
 	}
 
-	level, status := LevelTrace, c.StatusCode()
-	// 未提交的 panic 兜底日志没有最终状态；StatusCode() 默认给 200，这里显式记 0。
-	if panicked && !c.W.committed() {
-		status = 0
+	level, status := LevelTrace, 0
+	if c.W.committed() {
+		status = c.StatusCode()
 	}
 
 	switch {
-	case panicked || status >= 500 || lateError:
-		// 5xx、panic，以及响应已提交/已 Hijack 后才报错属于服务端侧问题；
-		// 后者的 status 可能是 404、其他 4xx 或 Hijack 后的 0，不能被降级成 Info/Warn。
+	case asError || status >= 500:
+		// panic 逃出、5xx，以及响应已提交/已 Hijack 后报错都属于服务端侧问题；
+		// 后者 status 可能是 404、其他 4xx 或 Hijack 后的 0，不能被降级成 Info/Warn。
 		level = slog.LevelError
 	case status == 0, status == Status499ClientClosedRequest:
 		level = slog.LevelInfo
@@ -39,9 +38,6 @@ func (c *Ctx) logAccess(err error, panicked, lateError bool) {
 		}
 	case status >= 400:
 		level = slog.LevelWarn
-	case err != nil:
-		// 状态已是 2xx/3xx 却带 error：handler 自己写成功又报错，属服务端缺陷。
-		level = slog.LevelError
 	}
 
 	if !c.app.config.Logger.Enabled(c, level) {

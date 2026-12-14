@@ -82,6 +82,15 @@ func TestAccessLogWritesRecord(t *testing.T) {
 			want: []string{"level=ERROR", "msg=access", "status=404", `error="late failure"`, "traceid=trace-1"},
 		},
 		{
+			name:    "uncommitted 2xx error",
+			pattern: "/no-content-error",
+			path:    "/no-content-error",
+			handler: func(*Ctx, struct{}) error {
+				return NewError(http.StatusNoContent, "no body")
+			},
+			want: []string{"level=DEBUG-4", "msg=access", "status=204", `error="no body"`},
+		},
+		{
 			// 未命中路由时不经过中间件，traceid 只能由框架生成。
 			// 这一档记在 LevelTrace，Info 下静默，见 TestAccessLogSilentOnRouteMiss。
 			name: "unmatched",
