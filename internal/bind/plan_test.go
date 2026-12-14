@@ -373,24 +373,42 @@ func TestScanDiamondPruningBounded(t *testing.T) {
 	}
 }
 
+// 同形无环对照：字段、深度与标签分别对齐 SelfCycleNode 与 MutualCycleA，只去掉回边；
+// 两者需随上两个 fixture 同步，否则动态基线会漂移。
+type (
+	SelfCycleControl struct {
+		Name string `form:"name"`
+	}
+	MutualCycleControlA struct {
+		*MutualCycleControlB
+		A string `form:"a"`
+	}
+	MutualCycleControlB struct {
+		B string `form:"b"`
+	}
+)
+
 // TestScanCycleQueueBounded 锁定 j < end 剪枝：自环/互环结构命中 q[:end] 已扫类型时必须直接跳过入队，
-// 不得再入队第二份重扫下一层。去掉 j < end 后 self/mutual 扫描分配数由 2/7 升到 5/12，本测试即失败。
+// 不得再入队第二份重扫下一层。上限取同形无环对照的分配数 + 2，让无关的常数级分配变化两边同步抵消；
+// 去掉 j < end 后 self 由 2 升到 5（+3）、mutual 由 7 升到 12（+5），本测试即失败。
 func TestScanCycleQueueBounded(t *testing.T) {
 	cases := []struct {
-		name  string
-		typ   reflect.Type
-		limit float64
+		name     string
+		typ      reflect.Type
+		baseline reflect.Type
 	}{
-		{"self cycle", reflect.TypeFor[SelfCycleNode](), 4},
-		{"mutual cycle", reflect.TypeFor[MutualCycleA](), 10},
+		{"self cycle", reflect.TypeFor[SelfCycleNode](), reflect.TypeFor[SelfCycleControl]()},
+		{"mutual cycle", reflect.TypeFor[MutualCycleA](), reflect.TypeFor[MutualCycleControlA]()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if p := scan(tc.typ); p.err != nil {
 				t.Fatalf("scan err = %v, want nil", p.err)
 			}
-			if allocs := testing.AllocsPerRun(5, func() { _ = scan(tc.typ) }); allocs > tc.limit {
-				t.Fatalf("scan allocated %.0f times, want <= %.0f (j < end pruning may be missing)", allocs, tc.limit)
+			got := testing.AllocsPerRun(5, func() { _ = scan(tc.typ) })
+			base := testing.AllocsPerRun(5, func() { _ = scan(tc.baseline) })
+			if got > base+2 {
+				t.Fatalf("scan allocated %.0f times, want <= %.0f (same-shape acyclic twin allocates %.0f; j < end pruning may be missing)", got, base+2, base)
 			}
 		})
 	}
