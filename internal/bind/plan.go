@@ -79,15 +79,9 @@ func scan(t reflect.Type) (p *Plan) {
 		unexpPtr bool         // 来路上是否经过未导出指针匿名嵌入（如 *pageQuery）
 	}
 
-	// Seen 记录已见过的导出字段名与是否带位置 tag（层级边界由循环水位 base 切分）。
-	type Seen struct {
-		name string // 导出字段名
-		tag  bool   // 是否带任意位置 tag
-	}
-
-	// 导出字段名总表（零 map，栈上不逃逸）：
-	// seen[:base] 为更浅层（用于遮蔽更深层同名字段）；seen[base:] 为本层（用于抓同层撞名冲突）。
-	var seen []Seen
+	// 导出字段名总表（零 map，纯 []string 16B/槽，栈上不逃逸）：
+	// seen[:base] 为更浅层（遮蔽）；seen[base:tagAt] 为本层无 tag 兄弟；seen[tagAt:limit] 为本层带 tag 兄弟。
+	var seen []string
 
 	// 单队列三合一按层 BFS：q[start:end] 是当前层待扫结构体；q[:end] 是更浅层与本层已展开节点（防环与深层剪枝表）；
 	// 本层发现的匿名嵌入结构体追加到 q[end:]，本层扫完后自动成为下一层。
@@ -96,14 +90,14 @@ func scan(t reflect.Type) (p *Plan) {
 	// 逐层推进：每层结束后把上一层的 [end:len(q)] 接棒为下一层的 [start:end]，并用 base 记录本层在 seen 中的起始水位。
 	for start, end, base := 0, 1, 0; start < end; start, end, base = end, len(q), len(seen) {
 		// 切出本层只读窗口，固定切片头，循环内 append(q, ...) 不会影响本层遍历；
-		// tagged 标记本层前序兄弟是否写入过带位置 tag 的导出字段（每翻一层清零）。
-		layer, tagged := q[start:end], false
+		// tagAt 将本层区间原地切分为 seen[base:tagAt]（无 tag 兄弟）与 seen[tagAt:limit]（带 tag 兄弟）。
+		layer, tagAt := q[start:end], base
 
 		// 依次扫描本层所有结构体节点。
 		for n, node := range layer {
-			// limit 锁定入节点前的已见边界以跳过同结构体自查；nf 缓存当前结构体字段总数，避免循环与扩容重复调用接口；
-			// last 标记是否为本层末尾节点，用于统一决定是否延迟写入 seen。
-			limit, nf, last := len(seen), node.typ.NumField(), n+1 == len(layer)
+			// limit 锁定入节点前的已见边界以跳过同结构体自查；untagEnd 标记本节点无 tag 字段的临时分区边界；
+			// nf 缓存当前结构体字段总数；last 标记是否为本层末尾节点，用于统一决定是否延迟写入 seen。
+			limit, untagEnd, nf, last := len(seen), len(seen), node.typ.NumField(), n+1 == len(layer)
 
 			// 用下标循环替代 range node.typ.Fields() 迭代器，避免循环体编译成逃逸闭包拖累 seen/q/end 上堆。
 			for i := range nf {
@@ -134,35 +128,27 @@ func scan(t reflect.Type) (p *Plan) {
 
 				// 导出字段（无论普通字段还是匿名嵌入）都占一个 Go 字段名，统一走遮蔽与同层撞名检查。
 				if sf.IsExported() {
-					// keep 标记是否需要落账（同层后面还有兄弟或已发现下一层）；需要绑定或落账时走主查表路径。
-					if keep := !last || len(q) > end; hasTag || keep {
-						// 无位置 tag 的导出字段不会绑定，跳过浅层 seen[:base]，仅查本层兄弟 seen[base:limit]；
-						// 带位置 tag 的字段从 0 查全表 seen[:limit]，同时判定浅层遮蔽与同层撞名。
-						from := base
-						if hasTag {
-							from = 0
-						}
-						// 只在 seen[from:limit] 中查重（同结构体字段名由编译器保证唯一，跳过自查）。
-						eq := func(s Seen) bool { return s.name == sf.Name }
-						if j := slices.IndexFunc(seen[from:limit], eq); j < 0 {
-							// 首次见到该导出字段名：带位置 tag 则标记参与绑定；
-							// 需要落账时写入 seen，并在带 tag 时点亮本层 tagged。
-							if bind = hasTag; keep {
-								seen = append(seen, Seen{name: sf.Name, tag: hasTag})
-								tagged = tagged || hasTag
+					// keep 标记是否需要落账（同层后面还有兄弟或已发现下一层）。
+					if keep := !last || len(q) > end; hasTag {
+						// 带位置 tag 字段查全表 seen[:limit]（上限止于 limit 跳过同结构体自查）。
+						if j := slices.Index(seen[:limit], sf.Name); j < 0 {
+							// 首次见到该导出名：拉起绑定标记，需落账时直接追加到本节点右端（带 tag 区）。
+							if bind = true; keep {
+								seen = append(seen, sf.Name)
 							}
-						} else if j += from; j >= base && (seen[j].tag || hasTag) {
-							// j >= base 说明落在本层区间内（同层撞名）：任一方带位置 tag 即有歧义，直接报错；
-							// 若两方都无 tag（如菱形嵌入里左右都嵌了 Common），留给下一层展开后抓内部冲突；
-							// 若 j < base 则被更浅层同名字段遮蔽，静默跳过（bind 保持 false）。
+						} else if j >= base {
+							// 命中本层前序兄弟（无论其是否带 tag）即同层歧义；j < base 则被更浅层遮蔽，静默跳过。
 							return p.fail(t, sf.Name, "ambiguous embedded field")
 						}
-					} else if tagged {
-						// 不绑定也不落账（!hasTag && !keep）：仅当本层前序兄弟出现过带 tag 字段时才扫 seen[base:limit]，
-						// 先用 1 字节 s.tag 短路跳过无 tag 兄弟，命中同名带 tag 兄弟即报同层歧义。
-						conflict := func(s Seen) bool { return s.tag && s.name == sf.Name }
-						if slices.ContainsFunc(seen[base:limit], conflict) {
-							return p.fail(t, sf.Name, "ambiguous embedded field")
+					} else if slices.Contains(seen[tagAt:limit], sf.Name) {
+						// 无位置 tag 字段先查本层带 tag 兄弟 seen[tagAt:limit]，命中即同层歧义。
+						return p.fail(t, sf.Name, "ambiguous embedded field")
+					} else if keep && !slices.Contains(seen[base:tagAt], sf.Name) {
+						// 需落账且未在本层无 tag 兄弟 seen[base:tagAt] 中出现过（跳过浅层扫描）：写入末尾。
+						if seen = append(seen, sf.Name); !last {
+							// 后面还有同层兄弟时，换入本节点无 tag 暂存区 [limit:untagEnd)，保持 seen[:limit] 冻结不动。
+							seen[untagEnd], seen[len(seen)-1] = seen[len(seen)-1], seen[untagEnd]
+							untagEnd++
 						}
 					}
 				}
@@ -243,21 +229,30 @@ func scan(t reflect.Type) (p *Plan) {
 					if nf > 1 || sf.IsExported() {
 						seen = slices.Grow(seen, nf)
 					}
-					// 仅回头补录触发点之前漏记的 [0:i) 导出字段名（匿名嵌入在第 0 位时执行 0 次）。
+					// 仅回头补录触发点之前漏记的 [0:i) 导出字段名（匿名嵌入在第 0 位时执行 0 次，翻层后仅作遮蔽无需查重）。
 					//goland:noinspection GoFixStdIterators
 					for k := range i {
 						if prev := node.typ.Field(k); prev.IsExported() {
-							seen = append(seen, Seen{name: prev.Name})
+							seen = append(seen, prev.Name)
 						}
 					}
-					// 若当前入队的匿名嵌入字段本身为导出字段，顺手补录（翻层后只用于遮蔽，无需 tag）。
+					// 若当前入队的匿名嵌入字段本身为导出字段，顺手补录（翻层后只用于遮蔽）。
 					if sf.IsExported() {
-						seen = append(seen, Seen{name: sf.Name})
+						seen = append(seen, sf.Name)
 					}
 				}
 
 				// 仅在真正入队时才拼接并 Clip 索引路径，防止兄弟节点共享底层数组互相踩踏。
 				q = append(q, Node{typ: ft, index: slices.Clip(append(node.index, i)), unexpPtr: unexpPtr})
+			}
+
+			// 本节点扫完且后面还有同层兄弟：把本节点无 tag 暂存区 [limit:untagEnd) 原地换到 tagAt 左侧，
+			// 维护 seen[base:tagAt]（无 tag）与 seen[tagAt:]（带 tag）分区不变式（末节点翻层后全归浅层，无需交换）。
+			if !last {
+				for k := limit; k < untagEnd; k++ {
+					seen[tagAt], seen[k] = seen[k], seen[tagAt]
+					tagAt++
+				}
 			}
 		}
 	}

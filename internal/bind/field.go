@@ -77,16 +77,10 @@ func (f *field) set(out reflect.Value, tag string, ss []string) (err error) {
 func (f *field) setFile(out reflect.Value, files []*multipart.FileHeader) (err error) {
 	v := out.Field(int(f.index0))
 	for _, i := range f.index {
-		if v.Kind() == reflect.Pointer {
-			if v.IsNil() {
-				if len(files) == 0 {
-					return
-				}
-				v.Set(reflect.New(v.Type().Elem()))
-			}
-			v = v.Elem()
+		if len(files) == 0 && v.Kind() == reflect.Pointer && v.IsNil() {
+			return
 		}
-		v = v.Field(i)
+		v = deref(v).Field(i)
 	}
 
 	if err = setFiles(v, files); err != nil {
