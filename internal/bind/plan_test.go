@@ -373,10 +373,34 @@ func TestScanDiamondPruningBounded(t *testing.T) {
 	}
 }
 
-// TestPlanScanLayerSeenBounds 锁定 scan 在原地分区查重（seen[base:tagAt] / seen[tagAt:limit]）上的 3 个边界：
+// TestScanCycleQueueBounded 锁定 j < end 剪枝：自环/互环结构命中 q[:end] 已扫类型时必须直接跳过入队，
+// 不得再入队第二份重扫下一层。去掉 j < end 后 self/mutual 扫描分配数由 2/7 升到 5/12，本测试即失败。
+func TestScanCycleQueueBounded(t *testing.T) {
+	cases := []struct {
+		name  string
+		typ   reflect.Type
+		limit float64
+	}{
+		{"self cycle", reflect.TypeFor[SelfCycleNode](), 4},
+		{"mutual cycle", reflect.TypeFor[MutualCycleA](), 10},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if p := scan(tc.typ); p.err != nil {
+				t.Fatalf("scan err = %v, want nil", p.err)
+			}
+			if allocs := testing.AllocsPerRun(5, func() { _ = scan(tc.typ) }); allocs > tc.limit {
+				t.Fatalf("scan allocated %.0f times, want <= %.0f (j < end pruning may be missing)", allocs, tc.limit)
+			}
+		})
+	}
+}
+
+// TestPlanScanLayerSeenBounds 锁定 scan 原地分区查重的 4 个边界：
 // 1. seen[tagAt:limit]：base > 0 时非末节点无 tag 字段撞上同层带 tag 兄弟仍报歧义；
-// 2. seen[:base]：末节点无 tag 字段被浅层同名字段遮蔽时不误报；
-// 3. seen[base:tagAt]：末节点无 tag 字段撞上同层无 tag 兄弟时不误报。
+// 2. seen[:base]：末节点无 tag 字段与浅层同名字段同名时不误报（无 tag 分支只查本层）；
+// 3. keep=false：末节点无 tag 字段与同层无 tag 兄弟同名时不误报（不查也不落账）；
+// 4. seen[base:tagAt]：非末节点无 tag 字段与同层无 tag 兄弟同名时跳过重复落账、不误报。
 func TestPlanScanLayerSeenBounds(t *testing.T) {
 	t.Run("non-last untagged sibling conflicts with tagged sibling when base > 0", func(t *testing.T) {
 		type a struct {
@@ -421,7 +445,7 @@ func TestPlanScanLayerSeenBounds(t *testing.T) {
 		}
 	})
 
-	t.Run("last untagged sibling sharing untagged name with tagged sibling does not conflict", func(t *testing.T) {
+	t.Run("last untagged sibling sharing untagged name does not conflict", func(t *testing.T) {
 		type a struct {
 			Plain int
 			Y     int `form:"y"`
@@ -439,6 +463,24 @@ func TestPlanScanLayerSeenBounds(t *testing.T) {
 		}
 		if len(p.fields[0]) != 1 {
 			t.Fatalf("len(fields[0]) = %d, want 1 (a.Y only)", len(p.fields[0]))
+		}
+	})
+
+	t.Run("non-last untagged sibling sharing untagged name skips duplicate lookup", func(t *testing.T) {
+		type a struct{ Plain int }
+		type b struct{ Plain int }
+		type c struct{ Other int }
+		type in struct {
+			a
+			b
+			c
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("PlanFor err = %v, want nil", err)
+		}
+		if p.HasSources() {
+			t.Fatal("expected HasSources() == false for untagged-only fields")
 		}
 	})
 }
