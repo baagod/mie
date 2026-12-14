@@ -18,7 +18,7 @@
 
 ## 为什么是 mie
 
-- **签名即契约**：处理器统一为 `func(c *mie.Ctx, in IN) OUT` —— 输入按结构体 tag 自动绑定，返回值直接编码，告别满屏 `ShouldBind` + `c.JSON`。   
+- **签名即契约**：处理器统一为 `func(c *mie.Ctx, in IN) OUT` —— 输入按结构体 tag 自动绑定，返回值直接编码，告别满屏 `ShouldBind` + `c.JSON`。
 - **内置内容协商**：同一个处理器按 `Accept` 自动返回 JSON、XML 或通过 `Codecs` 注册的任意格式，无需手动判断 `NegotiateFormat`。
 - **零第三方依赖**：`go.mod` 只有 `module` 与 `go` 两行；`*App` 实现 `http.Handler`，可直接挂进已有 `http.Server` 或用 `httptest` 测试。
 - **边界克制**：不做 ORM、模板、任务队列与 OpenAPI 生成 —— 需要时按需组合专门的库。

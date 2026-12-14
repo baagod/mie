@@ -412,11 +412,11 @@ func TestScanCycleQueueBounded(t *testing.T) {
 	}
 }
 
-// TestPlanScanLayerSeenBounds 锁定 scan 原地分区查重的 4 个边界：
+// TestPlanScanLayerSeenBounds 覆盖 scan 原地分区查重的 3 个可观测边界，外加 1 个只省 seen 容量的去重 guard：
 // 1. seen[tagAt:limit]：base > 0 时非末节点无 tag 字段撞上同层带 tag 兄弟仍报歧义；
 // 2. seen[:base]：末节点无 tag 字段与浅层同名字段同名时不误报（无 tag 分支只查本层）；
 // 3. keep=false：末节点无 tag 字段与同层无 tag 兄弟同名时不误报（不查也不落账）；
-// 4. seen[base:tagAt]：非末节点无 tag 字段与同层无 tag 兄弟同名时不误报（去重只省 seen 容量，对外无可观测差异）。
+// 4. seen[base:tagAt]：非末节点无 tag 字段与同层无 tag 兄弟同名时不误报；该去重删掉也不改变 Plan 输出。
 func TestPlanScanLayerSeenBounds(t *testing.T) {
 	t.Run("non-last untagged sibling conflicts with tagged sibling when base > 0", func(t *testing.T) {
 		type a struct {
