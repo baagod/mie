@@ -747,12 +747,12 @@ func TestScanDiamondPruningBounded(t *testing.T) {
 	}
 }
 
-// TestPlanScanLayerSeenBounds 锁定 scan 在分段查重与 tagged 末节点路径上的 3 个边界：
-// 1. j += from：base > 0 时非末节点无 tag 字段撞上同层带 tag 兄弟仍报歧义；
-// 2. seen[base:limit]：tagged 末节点无 tag 字段被浅层同名字段遮蔽时不误报；
-// 3. s.tag &&：tagged 末节点无 tag 字段撞上同层无 tag 兄弟时不误报。
+// TestPlanScanLayerSeenBounds 锁定 scan 在原地分区查重（seen[base:tagAt] / seen[tagAt:limit]）上的 3 个边界：
+// 1. seen[tagAt:limit]：base > 0 时非末节点无 tag 字段撞上同层带 tag 兄弟仍报歧义；
+// 2. seen[:base]：末节点无 tag 字段被浅层同名字段遮蔽时不误报；
+// 3. seen[base:tagAt]：末节点无 tag 字段撞上同层无 tag 兄弟时不误报。
 func TestPlanScanLayerSeenBounds(t *testing.T) {
-	t.Run("non-last untagged sibling restores relative index with base > 0", func(t *testing.T) {
+	t.Run("non-last untagged sibling conflicts with tagged sibling when base > 0", func(t *testing.T) {
 		type a struct {
 			Page int `form:"page"`
 		}
