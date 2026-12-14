@@ -95,8 +95,9 @@ func scan(t reflect.Type) (p *Plan) {
 
 	// 逐层推进：每层结束后把上一层的 [end:len(q)] 接棒为下一层的 [start:end]，并用 base 记录本层在 seen 中的起始水位。
 	for start, end, base := 0, 1, 0; start < end; start, end, base = end, len(q), len(seen) {
-		// 切出本层只读窗口，固定切片头，循环内 append(q, ...) 不会影响本层遍历。
-		layer := q[start:end]
+		// 切出本层只读窗口，固定切片头，循环内 append(q, ...) 不会影响本层遍历；
+		// tagged 标记本层前序兄弟是否写入过带位置 tag 的导出字段（每翻一层清零）。
+		layer, tagged := q[start:end], false
 
 		// 依次扫描本层所有结构体节点。
 		for n, node := range layer {
@@ -127,23 +128,42 @@ func scan(t reflect.Type) (p *Plan) {
 					}
 				}
 
-				// hasTag 标记是否声明了任意位置 tag；bind 默认为 false，仅首次见到且带位置 tag 的导出字段才拉成 true。
+				// hasTag 标记是否声明了任意位置 tag；
+				// bind 默认为 false，仅首次见到且带位置 tag 的导出字段才拉成 true。
 				hasTag, bind := keys != [4]string{}, false
 
 				// 导出字段（无论普通字段还是匿名嵌入）都占一个 Go 字段名，统一走遮蔽与同层撞名检查。
 				if sf.IsExported() {
-					// 只在 seen[:limit] 中查重（同结构体字段名由编译器保证唯一，跳过自查）。
-					if j := slices.IndexFunc(seen[:limit], func(s Seen) bool { return s.name == sf.Name }); j < 0 {
-						// 首次见到该导出字段名：带 tag 则标记参与绑定；
-						// 仅当同层后面还有兄弟或已发现下一层时当场写入 seen，本层末尾节点在首次入队前暂不写入。
-						if bind = hasTag; !last || len(q) > end {
-							seen = append(seen, Seen{sf.Name, hasTag})
+					// keep 标记是否需要落账（同层后面还有兄弟或已发现下一层）；需要绑定或落账时走主查表路径。
+					if keep := !last || len(q) > end; hasTag || keep {
+						// 无位置 tag 的导出字段不会绑定，跳过浅层 seen[:base]，仅查本层兄弟 seen[base:limit]；
+						// 带位置 tag 的字段从 0 查全表 seen[:limit]，同时判定浅层遮蔽与同层撞名。
+						from := base
+						if hasTag {
+							from = 0
 						}
-					} else if j >= base && (seen[j].tag || hasTag) {
-						// j >= base 说明落在本层区间内（同层撞名）：任一方带位置 tag 即有歧义，直接报错；
-						// 若两方都无 tag（如菱形嵌入里左右都嵌了 Common），留给下一层展开后抓内部冲突；
-						// 若 j < base 则被更浅层同名字段遮蔽，静默跳过（bind 保持 false）。
-						return p.fail(t, sf.Name, "ambiguous embedded field")
+						// 只在 seen[from:limit] 中查重（同结构体字段名由编译器保证唯一，跳过自查）。
+						eq := func(s Seen) bool { return s.name == sf.Name }
+						if j := slices.IndexFunc(seen[from:limit], eq); j < 0 {
+							// 首次见到该导出字段名：带位置 tag 则标记参与绑定；
+							// 需要落账时写入 seen，并在带 tag 时点亮本层 tagged。
+							if bind = hasTag; keep {
+								seen = append(seen, Seen{name: sf.Name, tag: hasTag})
+								tagged = tagged || hasTag
+							}
+						} else if j += from; j >= base && (seen[j].tag || hasTag) {
+							// j >= base 说明落在本层区间内（同层撞名）：任一方带位置 tag 即有歧义，直接报错；
+							// 若两方都无 tag（如菱形嵌入里左右都嵌了 Common），留给下一层展开后抓内部冲突；
+							// 若 j < base 则被更浅层同名字段遮蔽，静默跳过（bind 保持 false）。
+							return p.fail(t, sf.Name, "ambiguous embedded field")
+						}
+					} else if tagged {
+						// 不绑定也不落账（!hasTag && !keep）：仅当本层前序兄弟出现过带 tag 字段时才扫 seen[base:limit]，
+						// 先用 1 字节 s.tag 短路跳过无 tag 兄弟，命中同名带 tag 兄弟即报同层歧义。
+						conflict := func(s Seen) bool { return s.tag && s.name == sf.Name }
+						if slices.ContainsFunc(seen[base:limit], conflict) {
+							return p.fail(t, sf.Name, "ambiguous embedded field")
+						}
 					}
 				}
 
@@ -173,7 +193,7 @@ func scan(t reflect.Type) (p *Plan) {
 						return p.fail(t, sf.Name, "unsupported binding type "+sf.Type.String())
 					}
 
-					// 注册期一次性规范化 header 键（仅声明了 header tag 时才调用，省掉非 header 字段的跨包调用），省掉请求期重复转大小写。
+					// 注册期一次性规范化 header 键（省掉非 header 字段的跨包调用），省掉请求期重复转大小写。
 					if keys[2] != "" {
 						keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
 					}
@@ -185,11 +205,12 @@ func scan(t reflect.Type) (p *Plan) {
 							p.fields[j] = append(p.fields[j], f)
 						}
 					}
+
 					// 当前字段绑定收工，跳过后续匿名嵌入结构体展开逻辑。
 					continue
 				}
 
-				// 不参与直接绑定的字段统一收口：只有“无位置 tag 的匿名嵌入结构体”需要入队继续往里剥，其余直接跳过。
+				// 不参与直接绑定的字段统一收口：只有 “无位置 tag 的匿名嵌入结构体” 需要入队继续往里剥，其余直接跳过。
 				// 非匿名字段或带位置 tag 的匿名字段（被外层遮蔽或未导出）均不展开。
 				if !sf.Anonymous || hasTag {
 					continue
@@ -197,7 +218,7 @@ func scan(t reflect.Type) (p *Plan) {
 
 				// 取出匿名字段类型并继承上游的未导出指针标记。
 				ft, unexpPtr := sf.Type, node.unexpPtr
-				// 若为指针匿名嵌入（如 *PageQuery / *pageQuery），拆掉一层指针并记录是否经过未导出指针。
+				// 若为指针匿名嵌入 (如 *PageQuery、*pageQuery)，拆掉一层指针并记录是否经过未导出指针。
 				if ft.Kind() == reflect.Pointer {
 					ft, unexpPtr = ft.Elem(), unexpPtr || !sf.IsExported()
 				}
@@ -218,7 +239,7 @@ func scan(t reflect.Type) (p *Plan) {
 				// 本层末尾节点首次触发下一层入队：此时才确认后续存在更深层，
 				// 补齐 [0:i) 漏记前缀与当前 sf，紧接着 q 入队后 len(q) > end 成立，后续 i+1.. 全由上方直写。
 				if last && len(q) == end {
-					// 排除“仅含单个未导出嵌入”的零导出场景后，按字段总数上界一次扩容（余量供深层复用）。
+					// 排除 “仅含单个未导出嵌入” 的零导出场景后，按字段总数上界一次扩容（余量供深层复用）。
 					if nf > 1 || sf.IsExported() {
 						seen = slices.Grow(seen, nf)
 					}
