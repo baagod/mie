@@ -313,6 +313,22 @@ func TestEmbeddedConflictsAndValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("unexported pointer inherits through value embed", func(t *testing.T) {
+		type deep struct {
+			Secret string `header:"X-Secret"`
+		}
+		type mid struct {
+			deep
+		}
+		type in struct {
+			*mid
+		}
+		_, err := PlanFor(reflect.TypeFor[in]())
+		if err == nil || !strings.Contains(err.Error(), "unexported embedded pointer struct cannot bind") {
+			t.Fatalf("err = %v, want unexported embedded pointer struct cannot bind", err)
+		}
+	})
+
 	t.Run("unexported pointer without positional tag allowed", func(t *testing.T) {
 		type in struct {
 			*embUnexportedPtrBodyOnly

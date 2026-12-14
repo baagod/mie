@@ -96,7 +96,7 @@ func scan(t reflect.Type) (p *Plan) {
 		// 依次扫描本层所有结构体节点。
 		for n, node := range layer {
 			// limit 锁定入节点前的已见边界以跳过同结构体自查；untagEnd 标记本节点无 tag 字段的临时分区边界；
-			// nf 缓存当前结构体字段总数；last 标记是否为本层末尾节点，用于统一决定是否延迟写入 seen。
+			// nf 缓存当前结构体字段总数；last 标记是否为本层末尾节点，用于计算 keep 与触发下一层补录。
 			limit, untagEnd, nf, last := len(seen), len(seen), node.typ.NumField(), n+1 == len(layer)
 
 			// 用下标循环替代 range node.typ.Fields() 迭代器，避免循环体编译成逃逸闭包拖累 seen/q/end 上堆。
@@ -145,11 +145,10 @@ func scan(t reflect.Type) (p *Plan) {
 						return p.fail(t, sf.Name, "ambiguous embedded field")
 					} else if keep && !slices.Contains(seen[base:tagAt], sf.Name) {
 						// 需落账且未在本层无 tag 兄弟 seen[base:tagAt] 中出现过（跳过浅层扫描）：写入末尾。
-						if seen = append(seen, sf.Name); !last {
-							// 后面还有同层兄弟时，换入本节点无 tag 暂存区 [limit:untagEnd)，保持 seen[:limit] 冻结不动。
-							seen[untagEnd], seen[len(seen)-1] = seen[len(seen)-1], seen[untagEnd]
-							untagEnd++
-						}
+						seen = append(seen, sf.Name)
+						// 换入本节点无 tag 暂存区 [limit:untagEnd)，保持 seen[:limit] 冻结不动。
+						seen[untagEnd], seen[len(seen)-1] = seen[len(seen)-1], seen[untagEnd]
+						untagEnd++
 					}
 				}
 
@@ -179,10 +178,8 @@ func scan(t reflect.Type) (p *Plan) {
 						return p.fail(t, sf.Name, "unsupported binding type "+sf.Type.String())
 					}
 
-					// 注册期一次性规范化 header 键（省掉非 header 字段的跨包调用），省掉请求期重复转大小写。
-					if keys[2] != "" {
-						keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
-					}
+					// 注册期一次性规范化 header 键，省掉请求期重复转大小写。
+					keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
 
 					// 按 0=form < 1=cookie < 2=header < 3=path 写入对应来源桶（同一字段可声明多个来源 tag）。
 					for j, k := range keys {
@@ -246,13 +243,11 @@ func scan(t reflect.Type) (p *Plan) {
 				q = append(q, Node{typ: ft, index: slices.Clip(append(node.index, i)), unexpPtr: unexpPtr})
 			}
 
-			// 本节点扫完且后面还有同层兄弟：把本节点无 tag 暂存区 [limit:untagEnd) 原地换到 tagAt 左侧，
-			// 维护 seen[base:tagAt]（无 tag）与 seen[tagAt:]（带 tag）分区不变式（末节点翻层后全归浅层，无需交换）。
-			if !last {
-				for k := limit; k < untagEnd; k++ {
-					seen[tagAt], seen[k] = seen[k], seen[tagAt]
-					tagAt++
-				}
+			// 把本节点无 tag 暂存区 [limit:untagEnd) 原地换到 tagAt 左侧，
+			// 维护 seen[base:tagAt]（无 tag）与 seen[tagAt:]（带 tag）分区不变式；所有节点统一执行。
+			for k := limit; k < untagEnd; k++ {
+				seen[tagAt], seen[k] = seen[k], seen[tagAt]
+				tagAt++
 			}
 		}
 	}

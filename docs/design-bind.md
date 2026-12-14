@@ -35,10 +35,10 @@
 1. 单队列 `q []Node` 配合层边界 `start, end` 合并当前层、下一层与已访问集合。`q[start:end]` 存放当前层待扫结构体，`q[:end]` 拦截环与深层重复嵌入，`q[end:]` 承接下一层。当 `slices.IndexFunc(q, eq)` 命中 `q[:end]`（`j < end`）或下一层已存在第二份（`slices.ContainsFunc(q[j+1:], eq)`）时跳过入队，将同层重复类型入队上限封顶为 2 次，既保留双份入队触发同层菱形冲突检测，又把连续空菱形的队列规模锁死在 $\le 2V$。
 2. 单切片 `seen []string`（16 B/槽，省去 `bool` 结构体填充）配合层水位 `base`、本层原地分区边界 `tagAt`、节点快照 `limit` 与临时写入边界 `untagEnd` 记录已见导出字段名，查重上限止于 `limit` 以跳过同结构体自查。切片分为三段：`seen[:base]` 为更浅层遮蔽区，`seen[base:tagAt]` 为本层无 tag 兄弟，`seen[tagAt:limit]` 为本层带 tag 兄弟。`keep := !last || len(q) > end` 标记是否需要落账（`last := n+1 == len(layer)`）：
    - 带位置 tag 字段经 `slices.Index(seen[:limit], sf.Name)` 查全表：`j < 0` 时标记绑定并在 `keep` 为真时追加至右端带 tag 区，`j >= base` 报 `ambiguous embedded field`，`j < base` 被浅层遮蔽跳过。
-   - 无位置 tag 字段先查 `seen[tagAt:limit]` 抓本层带 tag 兄弟冲突；若 `keep` 为真，仅查本层无 tag 兄弟 `seen[base:tagAt]`（跳过浅层扫描）后写入并用 `untagEnd` 暂存，节点结束且 `!last` 时原地交换并入 `seen[base:tagAt]`（单节点层零交换）。
+   - 无位置 tag 字段先查 `seen[tagAt:limit]` 抓本层带 tag 兄弟冲突；若 `keep` 为真，仅查本层无 tag 兄弟 `seen[base:tagAt]`（跳过浅层扫描）后写入并用 `untagEnd` 暂存，节点结束统一原地交换并入 `seen[base:tagAt]`。
    - 末尾节点首次触发下一层入队（`last && len(q) == end`）时，按 `node.typ.NumField()` 扩一次容量并直接补录 `[0:i)` 与 `sf`（翻层后仅作遮蔽无需查重，单未导出嵌入跳过扩容，嵌入在第 0 位时零次重扫）；平铺与终点结构体全程零写入、零分配。
 3. 普通未导出字段在读取 tag 前直接跳过。路径经过未导出指针匿名嵌入时标记 `unexpPtr = true`；Go 反射无法对未导出指针字段调用 `Set`，内部出现任意位置 tag 时在注册期直接报错，纯 body 字段放行。
-4. 合法导出字段在栈上构造公共 `field` 模板，一次性完成三项预计算。首层下标写入 `index0 int32`（顶层字段 `index == nil` 免分配 `[]int`，匿名嵌入字段用 `slices.Clip(append(node.index[1:], i))` 保存剩余路径）；声明 `header` tag 时经 `textproto.CanonicalMIMEHeaderKey` 规范化（空串直接跳过跨包调用）；非文件字段经 `classifyField` 预填 `kind` 与 `bits`。
+4. 合法导出字段在栈上构造公共 `field` 模板，一次性完成三项预计算。首层下标写入 `index0 int32`（顶层字段 `index == nil` 免分配 `[]int`，匿名嵌入字段用 `slices.Clip(append(node.index[1:], i))` 保存剩余路径）；声明 `header` tag 时经 `textproto.CanonicalMIMEHeaderKey` 规范化；非文件字段经 `classifyField` 预填 `kind` 与 `bits`。
 
 循环体使用 `NumField()` 与 `Field(i)` 索引迭代，避免 `range Fields()` 迭代器生成逃逸闭包将 `seen`、`q`、`end` 拖上堆；声明错误由 `(*Plan).fail` 统一记录并早退。这一实现的代价是注册期线性扫描 `seen` 和 `q`，数百字段的超大结构体启动耗时高于哈希表方案，但每个类型只扫描一次，开销不进入请求热路径。
 
