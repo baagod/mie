@@ -746,3 +746,73 @@ func TestScanDiamondPruningBounded(t *testing.T) {
 		t.Fatalf("scan allocated %.0f times for a %d-level conflict-free diamond, want <= 200 (2-copy pruning may be missing)", allocs, depth)
 	}
 }
+
+// TestPlanScanLayerSeenBounds 锁定 scan 在分段查重与 tagged 末节点路径上的 3 个边界：
+// 1. j += from：base > 0 时非末节点无 tag 字段撞上同层带 tag 兄弟仍报歧义；
+// 2. seen[base:limit]：tagged 末节点无 tag 字段被浅层同名字段遮蔽时不误报；
+// 3. s.tag &&：tagged 末节点无 tag 字段撞上同层无 tag 兄弟时不误报。
+func TestPlanScanLayerSeenBounds(t *testing.T) {
+	t.Run("non-last untagged sibling restores relative index with base > 0", func(t *testing.T) {
+		type a struct {
+			Page int `form:"page"`
+		}
+		type b struct {
+			Page int
+		}
+		type c struct {
+			Other int
+		}
+		type in struct {
+			Outer int
+			a
+			b
+			c
+		}
+		_, err := PlanFor(reflect.TypeFor[in]())
+		if err == nil || !strings.Contains(err.Error(), "ambiguous embedded field") {
+			t.Fatalf("PlanFor err = %v, want ambiguous embedded field", err)
+		}
+	})
+
+	t.Run("last untagged sibling shadowed by outer field does not conflict when layer is tagged", func(t *testing.T) {
+		type a struct {
+			Y int `form:"y"`
+		}
+		type b struct {
+			X int
+		}
+		type in struct {
+			X int `form:"x"`
+			a
+			b
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("PlanFor err = %v, want nil", err)
+		}
+		if len(p.fields[0]) != 2 {
+			t.Fatalf("len(fields[0]) = %d, want 2 (outer X and a.Y)", len(p.fields[0]))
+		}
+	})
+
+	t.Run("last untagged sibling sharing untagged name with tagged sibling does not conflict", func(t *testing.T) {
+		type a struct {
+			Plain int
+			Y     int `form:"y"`
+		}
+		type b struct {
+			Plain int
+		}
+		type in struct {
+			a
+			b
+		}
+		p, err := PlanFor(reflect.TypeFor[in]())
+		if err != nil {
+			t.Fatalf("PlanFor err = %v, want nil", err)
+		}
+		if len(p.fields[0]) != 1 {
+			t.Fatalf("len(fields[0]) = %d, want 1 (a.Y only)", len(p.fields[0]))
+		}
+	})
+}
