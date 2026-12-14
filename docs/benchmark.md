@@ -1,63 +1,79 @@
-# mie 基准记录（2026-12-08，Linux）
+# mie 基准记录（2026-12-14，Linux）
 
 本文件是一次性测量记录，不是性能保证。改动热路径后应在同一工具链与硬件下重跑，并更新数字与日期。
 
-本轮基于 `0cc0afb`（含 `b6b0cdd` 响应头改动与热路径池化优化：请求体缓冲复用、`*route` 预规划 `*bind.Plan`、零分配 Cookie 扫描、值结构体 `IN` 池化）。2026-12-06 的 Windows/i7 旧记录已被本轮取代（见 git 历史），不与本轮跨机比较。
+![mie-benchmarks](benchmark.png)
 
 ## 结论
 
-本轮基于 mie `0cc0afb`、Go 1.27.4，在 Linux 容器（2 vCPU，Intel Xeon 6985P-C）/ `GOMAXPROCS=2` 下，与 stdlib、chi v5.5.0、gin v1.12.0、huma v2.41.0、fuego v0.21.0 同轮交错对比。每格 10 个样本，取中位数与 95% 置信区间；不再手算极差。
+在 Linux（2 vCPU，Intel Xeon 6985P-C）、Go 1.27.5、`GOMAXPROCS=2` 下，使用独立多模块套件 `mie-benchmarks` 对 8 个目标（`mie`、`stdlib`、`chi`、`gin`、`hertz`、`fiber`、`huma`、`fuego`）× 5 个统一场景执行 10 轮旋转交错采样（预编译二进制，单轮 `-benchtime=1s`，每格 `n=10`）：
 
-- **POST JSON 做到与空 GET 同分配（比 stdlib 少 62% 字节）**：**JSONBody（8 字段 JSON 绑定）仅分配 49B / 4 allocs，与空 GET（JSONHello，49B / 4 allocs）完全一致，比裸 stdlib（129B / 3 allocs）少 62% 字节**；BindSources（481B / 8 allocs）字节与分配次数双双反超裸 stdlib（761B / 9 allocs），且耗时统计打平（`~`）。
-- **同引擎同 recovery 下全场景压过 chi**：与同用 `encoding/json/v2` 且挂 `middleware.Recoverer` 的 chi 相比，四个场景耗时全胜（Text 快 46.1%、JSONHello 快 20.0%、JSONBody 快 8.4%、BindSources 快 14.0%），且内存字节省 57%–91%。
-- **真实载荷大幅领先**：JSONBody 比 gin 快 43.4%，是 fuego 的 3.44 倍、huma 的 5.14 倍；BindSources 比 gin 快 37.3%，是 fuego 的 2.82 倍、huma 的 4.15 倍；相对裸 stdlib 下限，JSONBody 只多 14.2% 耗时，BindSources 统计无显著差异。
-- **相对 v0.14.0 的优化收益**：JSONBody 耗时 -9.86%、字节 -83.04%（289B → 49B）、分配 -33.33%（6 → 4）；BindSources 耗时 -14.95%、字节 -50.41%（970B → 481B）、分配 -33.33%（12 → 8）；Text 与 JSONHello 无回归（`~`）。
-- **纯文本不占优**：Text 下 stdlib 90.5ns、gin 110.1ns、mie 227.2ns；差距在标准库 `http.ServeMux` 路由、内置 recover 与默认 Accept 协商，不在分配数。
-- 绝对耗时只对本环境本轮成立，见「方法和复现」。
+* **五场景综合耗时（几何均值）第一**：`mie` 综合耗时 **684.1 ns（1.00x）**，快于手写 `stdlib` 下限（797.3 ns，1.17x）、`hertz`（1.029 µs，1.50x）、`chi`（1.158 µs，1.69x）、`fiber`（1.179 µs，1.72x）、`gin`（2.202 µs，3.22x）、`huma`（2.220 µs，3.24x）与 `fuego`（4.939 µs，7.22x）。
+
+* **多源绑定全面领先**：`BindQuery`（517.2 ns / 48 B / 2 allocs）、`BindForm`（618.4 ns / 96 B / 3 allocs）与 `BindFull`（1.693 µs / 113 B / 7 allocs）三项耗时全部第一，分别领先裸 `stdlib` 34.9%、60.6% 与 12.4%，同时内存字节数低至裸 `stdlib` 的 5.3%-13.4%。
+
+* **JSON 请求体快于同引擎 `chi` 且分配字节最低**：`JSONBody` 中 `mie`（1.337 µs / 97 B / 6 allocs）仅比裸 `stdlib`（1.286 µs / 177 B / 5 allocs）多 4.0% 耗时，快于同引擎 `chi`（1.459 µs），也快于 `fiber`（1.472 µs），比 `hertz` 快 36.3%、比 `gin` 快 46.8%，内存字节数为全部 8 个目标最低。
+
+* **纯文本路由不占优**：`PlainText` 下 `gin` 为 97.3 ns、`stdlib` 103.9 ns、`hertz` 188.3 ns、`fiber` 196.7 ns，`mie` 为 206.8 ns（32 B / 2 allocs），快于 `chi`（301.9 ns）、`huma`（302.7 ns）与 `fuego`（1429.0 ns）。与 `stdlib` 的差距来自标准库 `http.ServeMux` 路由、内置不可关 recover 与默认 `Accept` 协商（含 `Vary: Accept` 头）；`gin`/`hertz`/`fiber` 的路由与中间件栈不同，上述原因不适用。
+
+* **统计显著性**：相对 `mie` 的全部 35 格延迟对比均满足 `p <= 0.001 (n=10)`（其中 34 格 `p = 0.000`，`JSONBody` 下 `chi` 为 `p = 0.001`）。
 
 ## 结果
 
-单位 ns/op；括号内为 `B/op` 与 `allocs/op`，加粗标出每行不含 stdlib 下限的最优值。全部为访问日志关闭口径，chi 挂 `middleware.Recoverer`，gin 用 `ReleaseMode + Recovery()`。
+单位为 `ns/op`（或 `µs/op`），括号内为 `B/op / allocs/op`。加粗标出每行不含 `stdlib` 下限的框架最优值。全部目标关闭访问日志。`mie` 内置不可关闭的 recover；`chi`/`gin`/`hertz`/`fiber` 挂载各自官方 recovery 中间件；`stdlib` 保持裸标准库下限，`huma` 无 recovery 中间件。
 
-| 场景（路由） | stdlib（下限） | chi | mie | gin | huma | fuego |
-|---|---|---|---|---|---|---|
-| Text（GET /text） | 90.5 (0 / 0) | 421.5 (368 / 2) | 227.2 (32 / 2) | **110.1 (48 / 1)** | 不适用 | 1294.0 (680 / 19) |
-| JSONHello（GET /hello） | 277.2 (17 / 2) | 552.4 (385 / 4) | 441.9 (49 / 4) | **291.3 (33 / 3)** | 964.8 (280 / 9) | 1516.0 (641 / 18) |
-| JSONBody（POST /json） | 1073 (129 / 3) | 1337 (497 / 5) | **1225 (49 / 4)** | 2163 (817 / 17) | 6297 (1073 / 36) | 4209 (2074 / 33) |
-| BindSources（POST /full） | 1684 (761 / 9) | 2150 (1130 / 11) | **1850 (481 / 8)** | 2950 (1449 / 23) | 7670 (1682 / 46) | 5209 (2770 / 44) |
+| 场景 | `stdlib`（下限） | `mie` | `hertz` | `chi` | `fiber` | `gin` | `huma` | `fuego` |
+| ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- |
+| **PlainText**（`GET /text`） | 103.9n (16 / 1) | 206.8n (32 / 2) | 188.3n (53 / 2) | 301.9n (384 / 3) | 196.7n (0 / 0) | **97.3n (48 / 1)** | 302.7n (144 / 5) | 1429.0n (760 / 24) |
+| **JSONBody**（`POST /json`） | 1.286µ (177 / 5) | **1.337µ (97 / 6)** | 2.100µ (1072 / 14) | 1.459µ (545 / 7) | 1.472µ (177 / 5) | 2.515µ (1137 / 20) | 6.596µ (1249 / 44) | 4.793µ (2442 / 40) |
+| **BindQuery**（`GET /items/{id}`） | 794.1n (712 / 10) | **517.2n (48 / 2)** | 1047.5n (280 / 13) | 1122.0n (1400 / 13) | 1519.0n (160 / 3) | 4254.5n (1816 / 39) | 2182.5n (1336 / 26) | 5763.0n (1376 / 32) |
+| **BindForm**（`POST /items/{id}`） | 1570.5n (1824 / 20) | **618.4n (96 / 3)** | 998.6n (296 / 14) | 1863.5n (2512 / 23) | 1819.5n (160 / 3) | 5313.5n (2928 / 49) | 1565.5n (936 / 22) | 7581.0n (4935 / 99) |
+| **BindFull**（`POST /full/{id}`） | 1.933µ (841 / 13) | **1.693µ (113 / 7)** | 2.786µ (1192 / 18) | 2.265µ (1530 / 16) | 2.847µ (274 / 6) | 9.350µ (3587 / 78) | 7.900µ (1921 / 56) | 9.821µ (3300 / 62) |
+| **综合均值（Overall）** | 797.3n (1.17x) | **684.1n (1.00x)** | 1.029µ (1.50x) | 1.158µ (1.69x) | 1.179µ (1.72x) | 2.202µ (3.22x) | 2.220µ (3.24x) | 4.939µ (7.22x) |
 
-Text 有五家有对等出口：huma 只能返回 `struct{ContentType string; Body []byte}`，没有裸 string 输出；fuego 走原生 `(string, error)` 出口。给 huma 补 route 测到的是 harness 包装，不是框架。
+内存与分配几何均值（`B/op` / `allocs/op`）：`mie` **69.45 B / 3.47**、`stdlib` 314.8 B / 6.65、`hertz` 354.7 B / 9.83、`huma` 845.5 B / 23.42、`gin` 1008.1 B / 19.72、`chi` 1024 B / 10.01、`fuego` 2107 B / 45.19（`fiber` 在 `PlainText` 为 0 B / 0 allocs，几何均值不适用）。
 
-23 格全部 `n=10`；相对 mie 的对比除 BindSources 下 stdlib 为统计无显著差异（`~`，`p=0.165`）外，其余均 `p=0.000`。95% CI：mie 四格全部在 ±1%–±3%，`stdlib` / `huma` 在 ±1%–±13%，`gin` 在 ±2%–±13%，`chi` / `fuego` 在 ±6%–±23%，量级差距不受影响。原始输出由同一预编译二进制分两批各 5 轮（共 10 轮旋转交错）连续跑齐，未挑样本。
+95% 置信区间：`mie` 五格全部在 ±2%-±4%；`stdlib` 在 ±1%-±7%；`hertz` 在 ±2%-±5%；`fiber` 在 ±1%-±3%；`gin` 在 ±4%-±6%；`huma` 在 ±1%-±10%；`chi` 与 `fuego` 在 ±2%-±16%，不影响跨框架量级差距。
 
 ## 怎么读
 
-- **为什么 POST 分配能低于裸 stdlib**：mie 池化复用了 `<= 4 KiB` 定长请求体缓冲（`Ctx.Body()` 仅在本次请求生命周期内有效，跨请求留存传 `c.Body(true)`）与值结构体 `*IN`，并零分配扫描 `Cookie` 头；而手写 stdlib 的 `json.UnmarshalRead` 与 `r.Cookie` 每次请求都走独立分配。
-- **环境不同**：本轮是 Linux 2 vCPU 容器上的 Xeon 6985P-C，和 2026-12-06 的 Windows/i7 旧记录不是同一台机器；绝对值和跨库倍率都不能与旧表直接比，旧表只作历史存档。
-- **工作量不同**：huma 的 JSONBody 与 BindSources 含每请求 schema 校验；chi、gin 与 fuego 的 BindSources 解码 `bodyIn` 后手动读 query、header、cookie（与 mie/huma 的声明式四来源绑定等价）；stdlib 是手写下限，无 recover、无内容协商、无中间件。
-- **JSON 引擎不同**：mie、stdlib 与 chi 用 `encoding/json/v2`，gin v1.12.0、huma v2.41.0、fuego v0.21.0 默认用 `encoding/json` v1；与 gin / huma / fuego 的耗时与分配差里含引擎代差，不全是框架开销。剥离引擎代差后的纯框架税直接看 chi vs mie。
-- **协议写法不同**：mie、huma、fuego 默认 Accept 协商，但只有 mie 写 `Vary: Accept`（huma/fuego 不写，这也是 mie 每次协商多一条分配的原因）；stdlib、chi 与 gin 用固定写法（固定 `Content-Type` / `c.JSON` / `c.String`）。
-- **panic 口径**：mie 内置不可关闭的 recover，因此给 chi 挂了 `middleware.Recoverer`、给 gin 挂了 `gin.Recovery()`；stdlib 保持裸标准库。
-- **内存字节差距**：chi 每请求需 `r.WithContext(...)` 浅拷贝 `*http.Request` 挂载路由上下文（约 320B+），而 mie 不复制请求对象、只池化 `Ctx`，因此四场景字节数 mie 全部低于 chi。
-- 开日志的 mie 变体已移出 harness，不再跟踪。
+* **为什么多源绑定能反超手写 `stdlib`**：`mie` 在注册期按层 BFS 预编译只读 `*bind.Plan`（顶层字段通过 `index0 int32` 免切片分配），请求期用池化扁平 `[]kv` 参数表替代 `url.Values` map、零分配扫描 `Cookie` 头并复用 `<= 4 KiB` 请求体缓冲与值结构体 `*IN`。手写 `stdlib` 的 `r.URL.Query()`、`r.ParseForm()` 与 `r.Cookie()` 每次请求都会构造新 map 与切片。
+
+* **JSON 引擎差异**：`mie`、`stdlib` 与 `chi` 使用 Go 1.27 原生 `encoding/json/v2`；`gin`、`hertz`（Go 1.27 下 sonic 自动回退标准库）、`fiber`、`huma` 与 `fuego` 使用各自默认的 `encoding/json` v1。剥离 JSON 引擎代差后的纯框架税直接对比 `mie` 与 `chi`（`JSONBody` 1.337 µs vs 1.459 µs，`BindFull` 1.693 µs vs 2.265 µs）。
+
+* **OpenAPI 校验开销**：`huma` 与 `fuego` 在 `JSONBody` 与 `BindFull` 中包含框架默认的 schema/结构体校验；其中 `huma` 会先解到 `map[string]any` 做 OpenAPI 校验再反序列化目标结构体，因此 `JSONBody` 高于 `fuego`。
+
+* **协议与 recovery 口径**：`mie` 内置不可关闭的 panic recover，因此为 `chi`（`middleware.Recoverer`）、`gin`（`gin.Recovery()`）、`hertz`（`recovery.Recovery()`）、`fiber`（`recover.New()`）统一挂载官方 recovery 中间件；`fuego` 额外通过 `WithLoggingMiddleware(DisableRequest: true, DisableResponse: true)` 彻底关闭访问日志。内容协商方面，只有 `mie` 默认写入 `Vary: Accept` 头（占 1 次 16 B 分配）。
+
+* **纯文本路由的内存差距**：`chi` 每请求调用 `r.WithContext` 浅拷贝 `*http.Request`（约 320 B+）；`mie` 不复制请求对象，只池化 `Ctx`，因此全场景内存分配低于 `chi`。
 
 ## 方法和复现
 
-- **环境**：Linux（2 vCPU 容器）、Intel Xeon 6985P-C、Go 1.27.4、`GOMAXPROCS=2`；云端容器 `/tmp` 不可执行，跑 harness 时把 `TMPDIR` 指到工作区。
-- **采样**：benchcmp 的 `scripts/bench-run.mjs` 预编译测试二进制，10 轮 × 3s 交错、每轮旋转库序，每库独立 `-test.count=1`；每格 `n=10`。用 `benchstat` 的 95% CI 与 p 值判定，不再手算极差。本轮因单条命令 590s 超时限制，使用同一预编译二进制分两批各 5 轮按原旋转顺序连续跑齐。
-- **场景与输入**：
-  - Text：`GET /text`，返回纯文本 `"hello"`。
-  - JSONHello：`GET /hello`，返回 `{"ok":true}`；`Plaintext` 是旧名。
-  - JSONBody：`POST /json`，8 字段约 120B JSON，校验 `Name != ""`，返回 `{"ok":true}`。
-  - BindSources：`POST /full?page=3&sort=name` + `X-Tag: t` + `Cookie: sid=abc` + 8 字段 JSON，校验五项输入，返回 `{"ok":true}`。
-- **复现命令**：
+* **硬件与工具链**：Linux（2 vCPU 容器）、Intel Xeon 6985P-C、Go 1.27.5、`GOMAXPROCS=2`。
+
+* **被测版本**：
+  * `mie`：当前仓库源码（v0.15.0 之后）
+  * `stdlib`：Go 1.27.5 `net/http.ServeMux` + `encoding/json/v2`
+  * `chi`：`v5.5.0`（`middleware.Recoverer` + `encoding/json/v2`）
+  * `gin`：`eb4d4b5`（`ReleaseMode` + `gin.Recovery()` + 原生 `ShouldBind*`）
+  * `hertz`：`e7c6dd1`（`DisableDefaultTag=true` + `recovery.Recovery()` + `BindJSON`/`Bind`）
+  * `fiber`：`v3.0.0` / `6c34946`（`recover.New()` + 分源显式绑定 `Bind().URI/Header/Cookie/Form|Query|JSON`）
+  * `huma`：`v2` / `938f135`（`humago` + `huma.DefaultConfig`，`PlainText` 用官方 `ContentType` + `Body []byte` 响应结构体，`BindForm` 用 `RawBody` + `url.ParseQuery`）
+  * `fuego`：`b69ceb2`（`WithoutLogger` + `WithoutStartupMessages` + `WithoutAutoGroupTags` + 禁用请求/响应日志中间件）
+
+* **场景定义**：
+
+  * `PlainText`：`GET /text` -> `200 "hello"`
+  * `JSONBody`：`POST /json`（8 字段 131 B JSON）-> `200 {"ok":true}`
+  * `BindQuery`：`GET /items/42?page=3&active=true&tags=go&tags=http&q=golang` + Header + Cookie -> `204`
+  * `BindForm`：`POST /items/42`（`application/x-www-form-urlencoded`，`page=3&active=true&tags=go&tags=http&q=golang`）+ Header + Cookie -> `204`
+  * `BindFull`：`POST /full/42?page=3&debug=true&q=golang` + Header + Cookie + 8 字段 131 B JSON -> `200 {"ok":true}`
+
+* **采样流程与复现命令**：每个目标独立 `go.mod` 隔离依赖，共享零依赖 `harness/` 构造请求与断言；`run.go` 先对 8 个目标执行 `go test -c` 预编译并跑 `TestSanity` 断言响应正确性，再执行 10 轮旋转起始顺序的串行交错采样（`for b.Loop()` + `b.ReportAllocs()`），最后由 `benchstat` 输出统计结果：
 
 ```bash
-cd ../go/benchcmp
-GOMAXPROCS=2 node scripts/bench-run.mjs > fixtures/bench-6libs-0cc0afb.txt
-benchstat -col='/lib@(mie-nolog stdlib chi gin fuego huma)' -row=.name fixtures/bench-6libs-0cc0afb.txt
+cd ../mie-benchmarks
+go run run.go -n 10 -t 1s -cpu 2 mie stdlib chi gin hertz fiber huma fuego
 ```
 
-- **对照组**：stdlib（`net/http.ServeMux` + `encoding/json/v2`，无 recovery、无内容协商，作为下限）、chi v5.5.0（`middleware.Recoverer` + `encoding/json/v2`，同引擎同 recovery 轻量对照）、huma v2.41.0（humago 适配 `http.ServeMux`）、gin v1.12.0（无 cookie 绑定）、fuego v0.21.0（用 `http.ServeMux` 注册路由）；harness 在 `../go/benchcmp`，用 `replace github.com/baagod/mie => ../../mie` 测当前代码，`TestSmoke` 对每个库与场景断言 200 与响应体。
-- **原始数据**：6 库原始输出未入库，上方复现命令会在 `../go/benchcmp/fixtures/` 下生成 `bench-6libs-0cc0afb.txt`；历史轮见 `../go/benchcmp/fixtures/README.md`（其中 `bench-linux-xeon.txt` 是上一轮 5 库数据，不含 chi，不能直接对照本表），bench40 及更早的 POST 数字含 64B / 2 次脚手架，跨轮比较要先扣掉。
-- **未覆盖**：`-cpu=8/32`、网络与 TLS、生产编码器差异；CI 宽窄见上文。
+* **未覆盖范围**：高核数并发锁竞争（`-cpu=8/32`）、真实 TCP/TLS 网络 I/O、第三方 JSON 编码器替换。
