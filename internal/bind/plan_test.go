@@ -338,10 +338,6 @@ func TestPlanFileFieldIgnoresNonFormTags(t *testing.T) {
 	})
 }
 
-// TestScanDiamondPruningBounded 锁定 scan 的同层 2-copy 剪枝上限：无位置 tag 的连续菱形
-// 若退化为逐层全量入队，节点数按 2^depth 膨胀，单次扫描分配数会从两位数跳到数千。
-// 用 reflect.StructOf 现场搭出 conflict-free 菱形，免去手写 2^depth 个嵌入类型。
-// 直接调 scan（而非 PlanFor）以绕开进程级缓存，才能用 AllocsPerRun 观察单次扫描成本。
 // buildDiamond 构造 depth 层交错菱形匿名嵌入结构体，用于验证剪枝界限与深层菱形冲突检测。
 func buildDiamond(depth int, leafA, leafB reflect.Type) reflect.Type {
 	mk := func(t1, t2 reflect.Type) reflect.Type {
@@ -357,6 +353,10 @@ func buildDiamond(depth int, leafA, leafB reflect.Type) reflect.Type {
 	return mk(prevA, prevB)
 }
 
+// TestScanDiamondPruningBounded 锁定 scan 的同层 2-copy 剪枝上限：无位置 tag 的连续菱形
+// 若退化为逐层全量入队，节点数按 2^depth 膨胀，单次扫描分配数会从两位数跳到数千。
+// 用 reflect.StructOf 现场搭出 conflict-free 菱形，免去手写 2^depth 个嵌入类型。
+// 直接调 scan（而非 PlanFor）以绕开进程级缓存，才能用 AllocsPerRun 观察单次扫描成本。
 func TestScanDiamondPruningBounded(t *testing.T) {
 	const depth = 12
 	leafA := reflect.StructOf([]reflect.StructField{{Name: "X", Type: reflect.TypeFor[int]()}})
