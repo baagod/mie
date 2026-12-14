@@ -15,6 +15,8 @@ func TestNegotiate(t *testing.T) {
 		{"any", MIMEAny, MIMEJSON, offered, MIMEJSON},
 		{"exact own", MIMEJSON, MIMEJSON, offered, MIMEJSON},
 		{"exact offered", MIMEXML, MIMEJSON, offered, MIMEXML},
+		{"exact offered without own", MIMEXML, "", offered, MIMEXML},
+		{"parameterized own beats offered", "text/plain", MIMEText, []string{"text/plain"}, MIMEText},
 		{"params stripped", "application/json; charset=utf-8", MIMEJSON, offered, MIMEJSON},
 		{"q stripped", "application/json;q=0.8", MIMEJSON, offered, MIMEJSON},
 		{"q ignored", "application/json;q=0", MIMEJSON, offered, MIMEJSON},

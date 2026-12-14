@@ -136,8 +136,16 @@ func TestPanicAfterWriteAbortsResponse(t *testing.T) {
 		}
 	}
 
-	if n := strings.Count(buf.String(), "msg=access"); n != 1 {
+	out := buf.String()
+	if n := strings.Count(out, "msg=access"); n != 1 {
 		t.Fatalf("访问日志条数 = %d, want 1", n)
+	}
+	for _, want := range []string{
+		"level=ERROR", "status=200", "panic: " + http.ErrAbortHandler.Error(),
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("日志 = %q，缺少 %q", out, want)
+		}
 	}
 }
 
