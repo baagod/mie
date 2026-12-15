@@ -5,6 +5,7 @@ import (
 	"net/textproto"
 	"reflect"
 	"slices"
+	"strconv"
 
 	"github.com/baagod/mie/internal/xsync"
 )
@@ -166,6 +167,11 @@ func scan(t reflect.Type) (p *Plan) {
 						f.index0, f.index = int32(node.index[0]), slices.Clip(append(node.index[1:], i))
 					}
 
+					// net/http 只读取合法 token 作为 Cookie 名；非法名会让请求看似成功却始终绑不到值。
+					if keys[1] != "" && !validCookieName(keys[1]) {
+						return p.fail(t, sf.Name, "invalid cookie name "+strconv.Quote(keys[1]))
+					}
+
 					// 文件字段只绑 form，直接写入 p.files 后早退，跳过文本校验与标量预分类。
 					if isfile {
 						p.files = append(p.files, f)
@@ -254,4 +260,19 @@ func scan(t reflect.Type) (p *Plan) {
 
 	// 全部层级扫完无误，交出完整的只读施工图。
 	return p
+}
+
+// validCookieName 报告 name 是否为合法的 HTTP token，与 net/http 对 Cookie 名的要求一致。
+func validCookieName(name string) bool {
+	for _, c := range name {
+		if '0' <= c && c <= '9' || 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' {
+			continue
+		}
+		switch c {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		default:
+			return false
+		}
+	}
+	return true
 }

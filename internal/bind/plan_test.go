@@ -336,6 +336,34 @@ func TestPlanFileFieldIgnoresNonFormTags(t *testing.T) {
 	})
 }
 
+func TestPlanRejectsInvalidCookieName(t *testing.T) {
+	withCookie := func(name string) reflect.Type {
+		return reflect.StructOf([]reflect.StructField{{
+			Name: "Value",
+			Type: reflect.TypeFor[string](),
+			Tag:  reflect.StructTag(`cookie:"` + name + `"`),
+		}})
+	}
+
+	if _, err := PlanFor(withCookie("a!#$%&'*+-.^_`|~09AZaz")); err != nil {
+		t.Fatalf("PlanFor(allowed token chars) = %v, want nil", err)
+	}
+	for _, name := range []string{"bad name", "bad;name", "bad=name", "会话", `bad\tname`} {
+		if _, err := PlanFor(withCookie(name)); err == nil || !strings.Contains(err.Error(), "invalid cookie name") {
+			t.Errorf("PlanFor(cookie %q) = %v, want invalid cookie name", name, err)
+		}
+	}
+
+	type in struct {
+		SID string `cookie:"bad name" form:"sid"`
+	}
+	var dst in
+	req := httptest.NewRequest(http.MethodGet, "/?sid=ok", nil)
+	if err := Decode(req, &dst, nil, nil); err == nil || !strings.Contains(err.Error(), "invalid cookie name") {
+		t.Fatalf("Decode invalid cookie tag = %v, want invalid cookie name", err)
+	}
+}
+
 // buildDiamond 构造 depth 层交错菱形匿名嵌入结构体，用于验证剪枝界限与深层菱形冲突检测。
 func buildDiamond(depth int, leafA, leafB reflect.Type) reflect.Type {
 	mk := func(t1, t2 reflect.Type) reflect.Type {

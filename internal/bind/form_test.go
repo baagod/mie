@@ -329,6 +329,38 @@ func TestParamBagOverflowAndReset(t *testing.T) {
 	}
 }
 
+func TestParamBagQueryParamLimit(t *testing.T) {
+	buildQuery := func(n int) string {
+		return strings.Repeat("a=1&", n-1) + "a=1"
+	}
+
+	raw := buildQuery(maxQueryParams)
+	var bag paramBag
+	if err := bag.parse(raw); err != nil {
+		t.Fatalf("parse at limit = %v, want nil", err)
+	}
+	if len(bag.m["a"]) != maxQueryParams {
+		t.Fatalf("parsed %d values at limit, want %d", len(bag.m["a"]), maxQueryParams)
+	}
+
+	raw = buildQuery(maxQueryParams + 1)
+	if err := bag.parse(raw); err == nil || err.Error() != "number of URL query parameters exceeded limit" {
+		t.Fatalf("parse over limit = %v, want query parameter limit error", err)
+	}
+	if bag.m != nil || len(bag.kv) != 0 {
+		t.Fatalf("over-limit query kept values: map=%v kv=%v", bag.m, bag.kv)
+	}
+
+	type in struct {
+		A string `form:"a"`
+	}
+	var dst in
+	if err := Decode(httptest.NewRequest(http.MethodGet, "/?"+raw, nil), &dst, nil, nil); err == nil ||
+		err.Error() != "number of URL query parameters exceeded limit" {
+		t.Fatalf("Decode over limit = %v, want query parameter limit error", err)
+	}
+}
+
 func TestParamBagUnescapeAndFastPath(t *testing.T) {
 	t.Run("plus decodes to space and key unescapes", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/?q=hello+world&a%2Bb=ok&k+1=v+1", nil)
