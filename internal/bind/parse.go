@@ -65,7 +65,8 @@ func setFiles(v reflect.Value, files []*multipart.FileHeader) (err error) {
 	}
 
 	if v.Type() == fileHeadersType {
-		v.Set(reflect.ValueOf(slices.Clone(files)))
+		p, _ := reflect.TypeAssert[*[]*multipart.FileHeader](v.Addr())
+		*p = slices.Clone(files)
 		return
 	}
 
@@ -92,15 +93,12 @@ func setValues(v reflect.Value, s []string) (err error) {
 		}
 	}
 
-	if v.Kind() == reflect.Pointer { // 解析成功后再分配
+	switch v.Kind() {
+	case reflect.Pointer:
 		p := reflect.New(v.Type().Elem())
 		if err = setValues(p.Elem(), s); err == nil {
-			v.Set(p)
+			v.Set(p) // 解析成功后再写回
 		}
-		return
-	}
-
-	switch v.Kind() {
 	case reflect.Slice:
 		if v.CanAddr() {
 			if p, ok := reflect.TypeAssert[*[]string](v.Addr()); ok {
