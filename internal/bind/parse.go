@@ -227,7 +227,7 @@ func fileKind(t reflect.Type) bool {
 func parseText(v reflect.Value, s string) (ok bool, err error) {
 	// 仅命名类型或匿名结构体（可经嵌入提升方法）可能实现 TextUnmarshaler；需写回原值，必须可寻址。
 	if (v.Type().PkgPath() != "" || v.Kind() == reflect.Struct) && v.CanAddr() {
-		// 按 *T 断言：同时覆盖指针与值接收者，并避免中间装箱。
+		// 按 *T 断言对齐标准库，避免中间装箱；需写回原值的类型应使用指针接收者。
 		if u, ok := reflect.TypeAssert[encoding.TextUnmarshaler](v.Addr()); ok {
 			return true, u.UnmarshalText([]byte(s))
 		}
