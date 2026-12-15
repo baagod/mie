@@ -10,7 +10,7 @@
 | `ctx.go` | 请求期 | 编排中间件缓存、`BindBody`、`bind.Decode` 与错误映射 | `Ctx.Bind`、`Ctx.bindErr`、`Ctx.BindBody`、`Ctx.ContentType` |
 | `internal/bind/plan.go` | 注册期 | 零 map BFS 扫描结构体、校验冲突并缓存只读 `*Plan` | `Plan`、`PlanFor`、`scan` |
 | `internal/bind/bind.go` | 请求期 | 按固定信任顺序四步直发，内聚 Cookie 扫描与限流 | `Decode`、`bindForm`、`bindCookie`、`bindHeader`、`bindPath` |
-| `internal/bind/form.go` | 请求期 | 池化缓存 query 与表单参数，64 对双模式自动升级 | `FormCache`、`paramBag`、`Reset`、`Get` |
+| `internal/bind/form.go` | 请求期 | 池化缓存 query 与表单参数，64 对双模式自动升级 | `FormCache`、`paramBag`、`Reset`、`Type`、`Get` |
 | `internal/bind/field.go` | 请求期 | 64 B `field` 顶层直达写入与文件缺失安全清零 | `field`、`(*field).set`、`(*field).setFile` |
 | `internal/bind/parse.go` | 注册期与请求期 | 单一类型分类表、标量校验与通用反射转换 | `Deref`、`setValues`、`setScalar`、`classifyField`、`parseText` |
 
@@ -52,7 +52,7 @@
 
 `internal/bind/form.go` 的 `FormCache` 持有两个 `paramBag`（分别承载 URL query 与 urlencoded 表单体）以及随 `Ctx` 池化的查询缓冲 `vals []string`。`paramBag.parse` 在循环外预扫 `;` 与 `%`/`+`，无转义字符时整段跳过 `url.QueryUnescape`。64 对以内追加到扁平 `[]kv`，第 65 对由 `paramBag.promote` 一次性迁入 `url.Values`。
 
-`paramBag.lookup` 在扁平模式下复用池化 `vals []string`，升级后直接查 `b.m[name]`。中间件预解析的 `r.PostForm` 与 `multipart/form-data` 文本字段由 `parseForm` 直接挂到 `b.m`。`paramBag.reset` 与 `FormCache.Reset` 在 `cap > 64` 时直接丢弃缓冲，否则用 `clear` 清空整段容量并归零切片，由 `internal/bind/form_test.go` 的 `TestFormCacheResetValsClearsTailAndDropsOversized` 锁定。
+`paramBag.lookup` 在扁平模式下复用池化 `vals []string`，升级后直接查 `b.m[name]`。中间件预解析的 `r.PostForm` 与 `multipart/form-data` 文本字段由 `parseForm` 直接挂到 `b.m`。`paramBag.reset` 与 `FormCache.Reset` 在 `cap > 64` 时直接丢弃缓冲，否则归零切片并用 `clear` 清空引用（`paramBag.reset` 清 `b.kv` 已用段，`FormCache.Reset` 清 `c.vals` 整段容量），由 `internal/bind/form_test.go` 的 `TestFormCacheResetValsClearsTailAndDropsOversized` 锁定。
 
 这一设计的代价有三项：64 对以内 `lookup` 的线性扫描复杂度为 $O(F \times N)$（$F$ 为表单字段数，$N \le 64$），第 65 对触发一次迁移拷贝，每个池化 `Ctx` 常驻至多 64 个 `kv` 与 64 个 `string` 槽位的底层数组。
 
@@ -72,7 +72,7 @@
 
 ## 刻意保留的分配与清零
 
-`internal/bind/form.go` 的 `parseForm` 保留 `string(b)` 拷贝，不使用 `unsafe.String`。`c.body.buf` 在定长小请求体下随 `Ctx` 跨请求复用（`ctx.go` 的 `Ctx.release`），零拷贝转 `string` 会导致后续请求覆写尚未消费的业务字段内容。保留拷贝付出 1 次与表单体等长的堆分配（四源基准中为 48 B），换取零 `unsafe` 与跨请求内存安全。
+`internal/bind/form.go` 的 `parseForm` 保留 `string(b)` 拷贝，不使用 `unsafe.String`。`c.body.buf` 在定长小请求体下随 `Ctx` 跨请求复用（`ctx.go` 的 `Ctx.release`），零拷贝转 `string` 会导致后续请求覆写尚未消费的业务字段内容。保留拷贝付出 1 次与表单体等长的堆分配（`BindForm` 基准中为 48 B），换取零 `unsafe` 与跨请求内存安全。
 
 `send.go` 的 `Vary: Accept` 与 `ctx.go` 的 `Content-Type` 每次各自创建独立的 1 元素 `[]string`，不共享包级只读切片。第三方中间件或自定义 `ResponseWriter` 可能就地改写 `h[k][0]`，共享底层数组会引发跨请求响应头污染。两处各付出 16 B / 1 次分配，由 `ctx_test.go` 的 `TestSendIsolatesVarySlice` 与 `TestTypeIsolatesHeaderSlice` 锁定。
 

@@ -22,7 +22,7 @@ func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err err
 
 	if p == nil {
 		if p, err = PlanFor(reflect.TypeFor[IN]()); err != nil {
-			return err
+			return
 		}
 	}
 
@@ -46,15 +46,13 @@ func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err err
 	return p.bindPath(r, v)
 }
 
-// bindPath 绑定路由路径参数；索引取址避免复制 64B field，单值复用栈上 [1]string 零分配。
+// bindPath 绑定路由路径参数；索引取址避免复制 64B field，单值用栈上 [1]string 零分配。
 func (p *Plan) bindPath(r *http.Request, out reflect.Value) (err error) {
 	fields := p.fields[3]
-	var one [1]string
 	for i := range fields {
 		f := &fields[i]
 		if v := r.PathValue(f.key); v != "" {
-			one[0] = v
-			if err = f.set(out, tagPath, one[:1]); err != nil {
+			if err = f.set(out, tagPath, (&[1]string{v})[:1]); err != nil {
 				return
 			}
 		}
@@ -110,8 +108,8 @@ func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 		return raw, true
 	}
 
-	var one [1]string // 跨字段复用安全：setValues 对切片总是新建分配，不持有 ss 底层数组
 	lookup := func(key string) (ss []string) {
+		var one [1]string
 		for _, line := range lines {
 			for line != "" {
 				var part string
