@@ -52,7 +52,7 @@ func (p *Plan) bindPath(r *http.Request, out reflect.Value) (err error) {
 	for i := range fields {
 		f := &fields[i]
 		if v := r.PathValue(f.key); v != "" {
-			if err = f.set(out, tagPath, (&[1]string{v})[:1]); err != nil {
+			if err = f.set(out, tagPath, (&[1]string{v})[:]); err != nil {
 				return
 			}
 		}

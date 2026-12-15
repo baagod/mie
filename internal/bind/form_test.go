@@ -2,10 +2,12 @@ package bind
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -431,6 +433,51 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 		reset := c.Reset()
 		if cap(reset.q.kv) != 0 {
 			t.Fatalf("cap(reset.q.kv) = %d, want 0", cap(reset.q.kv))
+		}
+	})
+}
+
+func TestFormCachePostFormReuseAndBodyCallback(t *testing.T) {
+	t.Run("reuses preparsed r.PostForm without calling Body", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=from-body"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.PostForm = url.Values{"name": {"from-postform"}}
+
+		bodyCalled := false
+		c := FormCache{Body: func() ([]byte, error) {
+			bodyCalled = true
+			return []byte("name=from-callback"), nil
+		}}
+		if got, err := c.Get[string](req, "name"); err != nil || got != "from-postform" {
+			t.Fatalf("Get = %q/%v, want from-postform/nil", got, err)
+		}
+		if bodyCalled {
+			t.Fatal("Body callback should not run when r.PostForm is already populated")
+		}
+	})
+
+	t.Run("parses urlencoded body via Body callback", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+		c := FormCache{Body: func() ([]byte, error) { return []byte("name=alice"), nil }}
+		if got, err := c.Get[string](req, "name"); err != nil || got != "alice" {
+			t.Fatalf("Get = %q/%v, want alice/nil", got, err)
+		}
+	})
+
+	t.Run("caches Body callback error for Decode", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+		wantErr := errors.New("body read failed")
+		c := FormCache{Body: func() ([]byte, error) { return nil, wantErr }}
+		type in struct {
+			Name string `form:"name"`
+		}
+		var dst in
+		if err := Decode(req, &dst, &c, nil); !errors.Is(err, wantErr) {
+			t.Fatalf("Decode err = %v, want %v", err, wantErr)
 		}
 	})
 }
