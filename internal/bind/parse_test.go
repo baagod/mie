@@ -184,6 +184,21 @@ func TestDecodeCookie(t *testing.T) {
 		}
 	})
 
+	t.Run("missing header", func(t *testing.T) {
+		type in struct {
+			Session string `cookie:"sid"`
+		}
+
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		v := in{Session: "keep"}
+		if err := Decode(r, &v, nil, nil); err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+		if v.Session != "keep" {
+			t.Fatalf("Session = %q, want keep", v.Session)
+		}
+	})
+
 	t.Run("invalid value", func(t *testing.T) {
 		type in struct {
 			N int `cookie:"n"`
@@ -220,9 +235,19 @@ func TestDecodeCookie(t *testing.T) {
 			t.Fatalf("Tags = %v, want [x y z]", got.Tags)
 		}
 
-		// 超过 3000 条 Cookie 上限时与 net/http 一致直接忽略
+		// 刚好 3000 条 Cookie（含边界）仍应正常解析，超过 3000 条时与 net/http 一致直接忽略
+		atLimit := httptest.NewRequest(http.MethodGet, "/", nil)
+		atLimit.Header.Set("Cookie", strings.Repeat("k=v;", maxCookies-1)+"sid=ok")
+		var gotLimit cookieIn
+		if err := Decode(atLimit, &gotLimit, nil, nil); err != nil {
+			t.Fatalf("Decode atLimit err = %v", err)
+		}
+		if gotLimit.SID != "ok" {
+			t.Fatalf("atLimit Cookie SID = %q, want ok", gotLimit.SID)
+		}
+
 		huge := httptest.NewRequest(http.MethodGet, "/", nil)
-		huge.Header.Set("Cookie", strings.Repeat("k=v;", 3001)+"sid=ok")
+		huge.Header.Set("Cookie", strings.Repeat("k=v;", maxCookies)+"sid=ok")
 		var gotHuge cookieIn
 		if err := Decode(huge, &gotHuge, nil, nil); err != nil {
 			t.Fatalf("Decode huge err = %v", err)

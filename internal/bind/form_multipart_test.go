@@ -49,18 +49,51 @@ func TestDecodeMultipartQueryOverridesForm(t *testing.T) {
 	}
 }
 
-func TestDecodeMultipartMalformed(t *testing.T) {
+// 中间件先解析并改写 r.PostForm 后，multipart 文本字段应绑定改写后的值，与 urlencoded 一致。
+func TestDecodeMultipartAfterPostFormModified(t *testing.T) {
 	type in struct {
 		Name string `form:"name"`
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not multipart"))
-	req.Header.Set("Content-Type", "multipart/form-data; boundary=missing")
+	req := multipartRequest(t, map[string]string{"name": "raw"})
+	if err := req.ParseMultipartForm(32 << 20); err != nil {
+		t.Fatal(err)
+	}
+	req.PostForm.Set("name", "patched")
 
 	var got in
-	if err := Decode(req, &got, nil, nil); err == nil {
-		t.Fatal("want error for malformed multipart, got nil")
+	if err := Decode(req, &got, nil, nil); err != nil {
+		t.Fatal(err)
 	}
+	if got.Name != "patched" {
+		t.Fatalf("Name = %q, want patched", got.Name)
+	}
+}
+
+func TestDecodeMultipartMalformed(t *testing.T) {
+	newReq := func() *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not multipart"))
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=missing")
+		return req
+	}
+
+	t.Run("text field", func(t *testing.T) {
+		var got struct {
+			Name string `form:"name"`
+		}
+		if err := Decode(newReq(), &got, nil, nil); err == nil {
+			t.Fatal("want error for malformed multipart, got nil")
+		}
+	})
+
+	t.Run("file-only field", func(t *testing.T) {
+		var got struct {
+			Avatar *multipart.FileHeader `form:"avatar"`
+		}
+		if err := Decode(newReq(), &got, nil, nil); err == nil {
+			t.Fatal("want error for malformed multipart on file-only struct, got nil")
+		}
+	})
 }
 
 // multipartWithFiles 构造只含文件 part 的 multipart 请求，每个文件写入内容 hello。

@@ -144,15 +144,19 @@ func (c *FormCache) Type(ct string) *FormCache {
 // 请求解析失败记在缓存上由 Decode 统一报，这里只返回值转换的错误。
 func (c *FormCache) Get[T any](r *http.Request, name string) (v T, err error) {
 	if fileKind(reflect.TypeFor[T]()) {
-		c.parseForm(r)
-		return parseFile[T](r.MultipartForm, name)
+		if c.parseForm(r); r.MultipartForm != nil {
+			err = setFiles(reflect.ValueOf(&v).Elem(), r.MultipartForm.File[name])
+		}
+		return
 	}
+
 	c.parseQuery(r)
 	ss, ok := c.q.lookup(name, &c.vals)
 	if !ok {
 		c.parseForm(r)
 		ss, _ = c.f.lookup(name, &c.vals)
 	}
+
 	return parse[T](ss)
 }
 

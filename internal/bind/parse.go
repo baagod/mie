@@ -39,19 +39,6 @@ func parse[T any](s []string) (v T, err error) {
 	return
 }
 
-// parseFile 从已解析的 multipart 表单取文件字段并解析成 T。
-// T 必须是 *multipart.FileHeader 或 []*multipart.FileHeader；缺失返回零值。
-func parseFile[T any](m *multipart.Form, name string) (v T, err error) {
-	dst := reflect.ValueOf(&v).Elem()
-	if !fileKind(dst.Type()) {
-		return v, errors.New("parseFile requires *multipart.FileHeader or []*multipart.FileHeader")
-	}
-	if m != nil {
-		err = setFiles(dst, m.File[name])
-	}
-	return
-}
-
 // Deref 解引用非 nil 的 *IN 返回可寻址的 T；若 IN 是 *T 且为 nil，先分配内层对象再解引用。
 func Deref[IN any](in *IN) reflect.Value {
 	return deref(reflect.ValueOf(in).Elem())

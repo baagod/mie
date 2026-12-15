@@ -82,11 +82,9 @@ func (f *field) setFile(out reflect.Value, files []*multipart.FileHeader) (err e
 		}
 		v = deref(v).Field(i)
 	}
-
 	if err = setFiles(v, files); err != nil {
 		return f.err(tagForm, err)
 	}
-
 	return
 }
 

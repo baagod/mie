@@ -181,7 +181,7 @@ func (r *Router) checkStaticMedia[OUT any](label string) {
 			panic("mie: " + label + " output " + reflect.TypeFor[OUT]().String() + " must not be a multi-level pointer")
 		}
 	}
-	if s, ok := reflect.Zero(t).Interface().(carrier); ok {
+	if s, ok := reflect.TypeAssert[carrier](reflect.Zero(t)); ok {
 		if m := s.Media(); m != "" {
 			if codec, ok := r.app.config.Codecs.lookup(m); ok && codec.Encode == nil {
 				panic("mie: " + label + " requires encoder for " + m)

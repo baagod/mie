@@ -65,38 +65,6 @@ func TestFormCacheMalformedMultipart(t *testing.T) {
 	}
 }
 
-func TestParseFile(t *testing.T) {
-	req := multipartWithFiles(t, "/", "avatar", "a.txt", "b.txt")
-
-	var cache FormCache
-	cache.Type("multipart/form-data").parseForm(req)
-	form := req.MultipartForm
-
-	files, err := parseFile[[]*multipart.FileHeader](form, "avatar")
-	if err != nil {
-		t.Fatalf("ParseFile: %v", err)
-	}
-	if len(files) != 2 {
-		t.Fatalf("want 2 files, got %d", len(files))
-	}
-
-	if _, err := parseFile[*multipart.FileHeader](form, "avatar"); err == nil {
-		t.Fatal("want error for two files into single file type")
-	}
-
-	single, err := parseFile[*multipart.FileHeader](form, "missing")
-	if err != nil {
-		t.Fatalf("missing file: %v", err)
-	}
-	if single != nil {
-		t.Fatalf("want nil for missing file, got %v", single)
-	}
-
-	if _, err := parseFile[string](form, "avatar"); err == nil {
-		t.Fatal("want error for non-file type")
-	}
-}
-
 func TestFormCacheCachesError(t *testing.T) {
 	const body = "a=%zz"
 	cb := &countingBody{r: strings.NewReader(body)}
@@ -204,6 +172,22 @@ func TestFormCacheGet(t *testing.T) {
 		fh, err := c.Get[*multipart.FileHeader](req, "upload")
 		if err != nil || fh == nil || fh.Filename != "a.txt" {
 			t.Fatalf("Get = %v/%v, want a.txt/nil", fh, err)
+		}
+	})
+
+	t.Run("file 多文件、单文件冲突与缺失", func(t *testing.T) {
+		req := multipartWithFiles(t, "/", "avatar", "a.txt", "b.txt")
+		var c FormCache
+
+		files, err := c.Get[[]*multipart.FileHeader](req, "avatar")
+		if err != nil || len(files) != 2 {
+			t.Fatalf("Get files = %d/%v, want 2/nil", len(files), err)
+		}
+		if _, err := c.Get[*multipart.FileHeader](req, "avatar"); err == nil {
+			t.Fatal("want error for two files into single file type")
+		}
+		if single, err := c.Get[*multipart.FileHeader](req, "missing"); err != nil || single != nil {
+			t.Fatalf("Get missing = %v/%v, want nil/nil", single, err)
 		}
 	})
 
@@ -359,7 +343,7 @@ func TestParamBagUnescapeAndFastPath(t *testing.T) {
 	})
 
 	t.Run("plain ASCII fast path without percent or plus", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/?page=3&active=true", nil)
+		req := httptest.NewRequest(http.MethodGet, "/?&page=3&&active=true&", nil)
 		var c FormCache
 		if got, err := c.Get[int](req, "page"); err != nil || got != 3 {
 			t.Fatalf("page = %d/%v, want 3/nil", got, err)
