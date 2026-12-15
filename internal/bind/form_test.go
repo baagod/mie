@@ -435,6 +435,24 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 			t.Fatalf("cap(reset.q.kv) = %d, want 0", cap(reset.q.kv))
 		}
 	})
+
+	t.Run("retains buffers at maxPoolablePairs", func(t *testing.T) {
+		c := FormCache{
+			q:    paramBag{kv: make([]kv, 1, maxPoolablePairs)},
+			vals: make([]string, 1, maxPoolablePairs),
+		}
+		c.q.kv[0], c.vals[0] = kv{k: "k", v: "v"}, "v"
+		reset := c.Reset()
+		if cap(reset.q.kv) != maxPoolablePairs || len(reset.q.kv) != 0 {
+			t.Fatalf("reset.q.kv len/cap = %d/%d, want 0/%d", len(reset.q.kv), cap(reset.q.kv), maxPoolablePairs)
+		}
+		if cap(reset.vals) != maxPoolablePairs || len(reset.vals) != 0 {
+			t.Fatalf("reset.vals len/cap = %d/%d, want 0/%d", len(reset.vals), cap(reset.vals), maxPoolablePairs)
+		}
+		if reset.q.kv[:1][0] != (kv{}) || reset.vals[:1][0] != "" {
+			t.Fatalf("retained buffers not cleared: kv=%+v vals=%q", reset.q.kv[:1][0], reset.vals[:1][0])
+		}
+	})
 }
 
 func TestFormCachePostFormReuseAndBodyCallback(t *testing.T) {
