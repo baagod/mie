@@ -72,7 +72,7 @@ func (p *Plan) bindHeader(r *http.Request, out reflect.Value) (err error) {
 	return
 }
 
-// bindCookie 零分配扫描 Cookie 头（IndexByte 切分 ; 与 =），对齐 net/http RFC 6265 校验与 maxCookies 上限。
+// bindCookie 零分配扫描 Cookie 头（IndexByte 切分 ; 与 =），按 RFC 6265 忽略无 = 片段，其余对齐 net/http 校验与 maxCookies 上限。
 func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 	fields := p.fields[1]
 	if len(fields) == 0 {
