@@ -271,7 +271,7 @@ func TestFormCacheQueryErrorKeepsValidParams(t *testing.T) {
 	}
 }
 
-func TestParamBagOverflowAndReset(t *testing.T) {
+func TestKVBagOverflowAndReset(t *testing.T) {
 	buildQuery := func(n int) string {
 		var sb strings.Builder
 		for i := range n {
@@ -311,8 +311,8 @@ func TestParamBagOverflowAndReset(t *testing.T) {
 			t.Fatalf("expected overflow into map at maxPoolablePairs+1, got m=%v kv=%v", c.q.m != nil, c.q.kv)
 		}
 		reset := c.Reset()
-		if reset.q.m != nil || reset.q.done || len(reset.q.kv) != 0 {
-			t.Fatalf("expected clean reset, got %+v", reset.q)
+		if reset.q.m != nil || reset.qDone || reset.fDone || len(reset.q.kv) != 0 {
+			t.Fatalf("expected clean reset, got q=%+v qDone=%v fDone=%v", reset.q, reset.qDone, reset.fDone)
 		}
 	}
 
@@ -327,15 +327,35 @@ func TestParamBagOverflowAndReset(t *testing.T) {
 			t.Fatalf("tail in map = %v, want [hit]", got)
 		}
 	}
+
+	// Reset 必须同时清零 fDone，确保复用缓存后能重新解析新请求的表单体。
+	{
+		newReq := func(body string) *http.Request {
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			return req
+		}
+		var c FormCache
+		if got, err := c.Get[string](newReq("k=first"), "k"); err != nil || got != "first" || !c.fDone {
+			t.Fatalf("first form Get = %q/%v fDone=%v, want first/nil/true", got, err, c.fDone)
+		}
+		c = c.Reset()
+		if c.fDone {
+			t.Fatal("expected fDone=false after Reset")
+		}
+		if got, err := c.Get[string](newReq("k=second"), "k"); err != nil || got != "second" {
+			t.Fatalf("second form Get after Reset = %q/%v, want second/nil", got, err)
+		}
+	}
 }
 
-func TestParamBagQueryParamLimit(t *testing.T) {
+func TestKVBagQueryParamLimit(t *testing.T) {
 	buildQuery := func(n int) string {
 		return strings.Repeat("a=1&", n-1) + "a=1"
 	}
 
 	raw := buildQuery(maxQueryParams)
-	var bag paramBag
+	var bag kvBag
 	if err := bag.parse(raw); err != nil {
 		t.Fatalf("parse at limit = %v, want nil", err)
 	}
@@ -361,7 +381,7 @@ func TestParamBagQueryParamLimit(t *testing.T) {
 	}
 }
 
-func TestParamBagUnescapeAndFastPath(t *testing.T) {
+func TestKVBagUnescapeAndFastPath(t *testing.T) {
 	t.Run("plus decodes to space and key unescapes", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/?q=hello+world&a%2Bb=ok&k+1=v+1", nil)
 		var c FormCache
@@ -397,11 +417,25 @@ func TestParamBagUnescapeAndFastPath(t *testing.T) {
 			t.Fatal("expected semicolon error, got nil")
 		}
 	})
+
+	t.Run("preserves first error across segments", func(t *testing.T) {
+		var bag kvBag
+		var buf []string
+		if err := bag.parse("a=1;2&%ZZ=3&b=%YY&ok=yes"); err == nil || err.Error() != "invalid semicolon separator in query" {
+			t.Fatalf("parse err = %v, want first semicolon error", err)
+		}
+		if got, ok := bag.lookup("ok", &buf); !ok || len(got) != 1 || got[0] != "yes" {
+			t.Fatalf("valid segment after errors = %v/%v, want [yes]/true", got, ok)
+		}
+		if err := bag.parse("%ZZ=1&b=%YY&ok=yes"); err == nil || !strings.Contains(err.Error(), "%ZZ") {
+			t.Fatalf("parse err = %v, want first %%ZZ error", err)
+		}
+	})
 }
 
-func TestParamBagShortQueryZeroAlloc(t *testing.T) {
-	// 守住 paramBag 的卖点：短 query 的解析与查值不分配。退回 url.Values 会让此断言失败。
-	var bag paramBag
+func TestKVBagShortQueryZeroAlloc(t *testing.T) {
+	// 守住 kvBag 的卖点：短 query 的解析与查值不分配。退回 url.Values 会让此断言失败。
+	var bag kvBag
 	buf := make([]string, 0, 1)
 	const raw = "page=3&sort=asc&tag=a&tag=b"
 	var (
@@ -461,7 +495,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 
 	// kv 与 vals 是同一条池边界：超上限的缓冲不留在池里，与上面的 vals 用例对称。
 	t.Run("drops oversized kv buffer", func(t *testing.T) {
-		c := FormCache{q: paramBag{kv: make([]kv, 0, maxPoolablePairs+1)}}
+		c := FormCache{q: kvBag{kv: make([]kv, 0, maxPoolablePairs+1)}}
 		reset := c.Reset()
 		if cap(reset.q.kv) != 0 {
 			t.Fatalf("cap(reset.q.kv) = %d, want 0", cap(reset.q.kv))
@@ -470,7 +504,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 
 	t.Run("retains buffers at maxPoolablePairs", func(t *testing.T) {
 		c := FormCache{
-			q:    paramBag{kv: make([]kv, 1, maxPoolablePairs)},
+			q:    kvBag{kv: make([]kv, 1, maxPoolablePairs)},
 			vals: make([]string, 1, maxPoolablePairs),
 		}
 		c.q.kv[0], c.vals[0] = kv{k: "k", v: "v"}, "v"
@@ -532,10 +566,10 @@ func TestFormCachePostFormReuseAndBodyCallback(t *testing.T) {
 	})
 }
 
-// BenchmarkParamBagShortQuery 把 paramBag 的卖点（短 query 解析与查值零分配）变成可回归的数字。
-func BenchmarkParamBagShortQuery(b *testing.B) {
+// BenchmarkKVBagShortQuery 把 kvBag 的卖点（短 query 解析与查值零分配）变成可回归的数字。
+func BenchmarkKVBagShortQuery(b *testing.B) {
 	const raw = "page=3&sort=asc&tag=a&tag=b"
-	var bag paramBag
+	var bag kvBag
 	buf := make([]string, 0, 1)
 	b.ReportAllocs()
 	for b.Loop() {

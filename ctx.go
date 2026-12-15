@@ -322,7 +322,7 @@ func (c *Ctx) Param(name string) string {
 }
 
 // Form 把同名参数解析成 T：先查 query，未命中再读 body（urlencoded 复用 c.Body 缓存，multipart 消费 c.R.Body），失败返回零值。
-// 上传文件也走这条路径；支持的 T 与多值规则见 docs/design-handler.md。
+// 上传文件也走这条路径。
 func (c *Ctx) Form[T any](name string) (v T) {
 	v, _ = c.form.Type(c.ContentType(true)).Get[T](c.R, name)
 	return
@@ -442,7 +442,7 @@ func (c *Ctx) handlePanic(p any) {
 	}
 
 	// committed 必须在调 RecoverHandler 前取：它自己也可能写响应（如 c.Send）。
-	// 事后看 c.W.committed() 就分不清“panic 前已提交”和“RecoverHandler 刚写”，会误判成中止连接。
+	// 事后看 c.W.committed() 就分不清 “panic 前已提交” 和 “RecoverHandler 刚写”，会误判成中止连接。
 	committed := c.W.committed()
 	err := c.app.config.RecoverHandler(c, NewPanic(c, p))
 	if committed {

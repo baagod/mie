@@ -1,6 +1,6 @@
 # mie 请求绑定层设计
 
-`mie` 请求绑定层在零外部依赖、零 `unsafe` 且兼容 `net/http`（含中间件预解析 `r.PostForm`）的前提下，将绑定拆为两阶段：路由注册期按层 BFS 扫描目标结构体并缓存只读 `*Plan`，请求期依靠扁平 `paramBag`、裸媒体常量快路径和预分类 `fieldKind` 完成低分配写入。实现覆盖 `handler.go`、`ctx.go` 与 `internal/bind/` 下的 `plan.go`、`bind.go`、`form.go`、`field.go`、`parse.go` 七个文件；对外 HTTP 绑定契约见 [design-handler.md](design-handler.md)。
+`mie` 请求绑定层在零外部依赖、零 `unsafe` 且兼容 `net/http`（含中间件预解析 `r.PostForm`）的前提下，将绑定拆为两阶段：路由注册期按层 BFS 扫描目标结构体并缓存只读 `*Plan`，请求期依靠扁平 `kvBag`、裸媒体常量快路径和预分类 `fieldKind` 完成低分配写入。实现覆盖 `handler.go`、`ctx.go` 与 `internal/bind/` 下的 `plan.go`、`bind.go`、`form.go`、`field.go`、`parse.go` 七个文件；对外 HTTP 绑定契约见 [design-handler.md](design-handler.md)。
 
 ## 文件分工
 
@@ -10,7 +10,7 @@
 | `ctx.go` | 请求期 | 编排中间件缓存、`BindBody`、`bind.Decode` 与错误映射 | `Ctx.Bind`、`Ctx.bindErr`、`Ctx.BindBody`、`Ctx.ContentType` |
 | `internal/bind/plan.go` | 注册期 | 零 map BFS 扫描结构体、校验冲突并缓存只读 `*Plan` | `Plan`、`PlanFor`、`scan` |
 | `internal/bind/bind.go` | 请求期 | 按固定信任顺序四步直发，内聚 Cookie 扫描与限流 | `Decode`、`bindForm`、`bindCookie`、`bindHeader`、`bindPath` |
-| `internal/bind/form.go` | 请求期 | 池化缓存 query 与表单参数，64 对双模式自动升级 | `FormCache`、`paramBag`、`Reset`、`Type`、`Get` |
+| `internal/bind/form.go` | 请求期 | 池化缓存 query 与表单参数，64 对双模式自动升级 | `FormCache`、`kvBag`、`Reset`、`Type`、`Get` |
 | `internal/bind/field.go` | 请求期 | 64 B `field` 顶层直达写入与文件缺失安全清零 | `field`、`(*field).set`、`(*field).setFile` |
 | `internal/bind/parse.go` | 注册期与请求期 | 单一类型分类表、标量校验与通用反射转换 | `Deref`、`setValues`、`setScalar`、`classifyField`、`parseText` |
 
@@ -19,7 +19,7 @@
 | 机制 | 参考来源 | `mie` 的适配 |
 | :--- | :--- | :--- |
 | 扁平 `[]kv` 参数表 | `cloudwego/hertz`、`gofiber/fiber/v3` | 统一承载 query 与 urlencoded 表单；表单体保留 `string(b)` 拷贝换取零 `unsafe` 内存安全 |
-| 64 对双模式退化 | `gofiber/fiber/v3`（`bindPairs` / `bindMap`） | 第 65 对由 `paramBag.promote` 迁入 `url.Values`，阻断 $O(F \times N)$ 平方级 DoS |
+| 64 对双模式退化 | `gofiber/fiber/v3`（`bindPairs` / `bindMap`） | 第 65 对由 `kvBag.promote` 迁入 `url.Values`，阻断 $O(F \times N)$ 平方级 DoS |
 | 池化容量护栏 | `gofiber/fiber/v3`、`danielgtaylor/huma/v2` | `cap > 64` 直接丢弃不回池，回池前对整段容量 `clear` 防旧引用泄漏 |
 | 池化 `vals` 与 `IndexByte` 切分 | `danielgtaylor/huma/v2`、Go 1.27 `net/url` | 循环外预扫 `;` 与 `%`/`+`，无转义整段跳过 `url.QueryUnescape` |
 | RFC 6265 Cookie 扫描 | Go 标准库 `net/http` | `strings.IndexByte` 切分，剥外层双引号并校验字节，超 3000 条整头忽略 |
@@ -48,11 +48,11 @@
 
 `internal/bind/bind.go` 的 `Decode` 按固定信任顺序直接调用 `(*Plan).bindForm`、`bindCookie`、`bindHeader`、`bindPath` 四步直发，跳过循环与 `switch` 分发。`bindForm` 先绑文本 `p.fields[0]`（出错早退不读大文件），再绑文件 `p.files`（纯文件结构体跳过 `parseQuery`）。
 
-### paramBag 双模式与池化边界
+### kvBag 双模式与池化边界
 
-`internal/bind/form.go` 的 `FormCache` 持有两个 `paramBag`（分别承载 URL query 与 urlencoded 表单体）以及随 `Ctx` 池化的查询缓冲 `vals []string`。`paramBag.parse` 在循环外预扫 `;` 与 `%`/`+`，无转义字符时整段跳过 `url.QueryUnescape`。64 对以内追加到扁平 `[]kv`，第 65 对由 `paramBag.promote` 一次性迁入 `url.Values`。
+`internal/bind/form.go` 的 `FormCache` 持有两个 `kvBag`（分别承载 URL query 与 urlencoded 表单体）以及随 `Ctx` 池化的查询缓冲 `vals []string`。`kvBag.parse` 在循环外预扫 `;` 与 `%`/`+`，无转义字符时整段跳过 `url.QueryUnescape`。64 对以内追加到扁平 `[]kv`，第 65 对由 `kvBag.promote` 一次性迁入 `url.Values`。
 
-`paramBag.lookup` 在扁平模式下复用池化 `vals []string`，升级后直接查 `b.m[name]`。中间件预解析的 `r.PostForm` 与 `multipart/form-data` 文本字段由 `parseForm` 直接挂到 `b.m`。`paramBag.reset` 与 `FormCache.Reset` 在 `cap > 64` 时直接丢弃缓冲，否则归零切片并用 `clear` 清空引用（`paramBag.reset` 清 `b.kv` 已用段，`FormCache.Reset` 清 `c.vals` 整段容量），由 `internal/bind/form_test.go` 的 `TestFormCacheResetValsClearsTailAndDropsOversized` 锁定。
+`kvBag.lookup` 在扁平模式下复用池化 `vals []string`，升级后直接查 `b.m[name]`。中间件预解析的 `r.PostForm` 与 `multipart/form-data` 文本字段由 `parseForm` 直接挂到 `b.m`。`kvBag.reset` 与 `FormCache.Reset` 在 `cap > 64` 时直接丢弃缓冲，否则归零切片并用 `clear` 清空引用（`kvBag.reset` 清 `b.kv` 已用段，`FormCache.Reset` 清 `c.vals` 整段容量），由 `internal/bind/form_test.go` 的 `TestFormCacheResetValsClearsTailAndDropsOversized` 锁定。
 
 这一设计的代价有三项：64 对以内 `lookup` 的线性扫描复杂度为 $O(F \times N)$（$F$ 为表单字段数，$N \le 64$），第 65 对触发一次迁移拷贝，每个池化 `Ctx` 常驻至多 64 个 `kv` 与 64 个 `string` 槽位的底层数组。
 
@@ -88,7 +88,7 @@
 
 ## 性能验证与分配归因
 
-`internal/bind` 热路径本身零分配（可通过 `go test -bench=BenchmarkParamBagShortQuery -benchmem ./internal/bind` 验证短 query 解析与查值 `0 B/op, 0 allocs/op`）。端到端四源绑定中，`bind` 层仅在两处有意保留分配以换取内存安全：
+`internal/bind` 热路径本身零分配（可通过 `go test -bench=BenchmarkKVBagShortQuery -benchmem ./internal/bind` 验证短 query 解析与查值 `0 B/op, 0 allocs/op`）。端到端四源绑定中，`bind` 层仅在两处有意保留分配以换取内存安全：
 
 - `[]string` 字段写回目标结构体时执行 `slices.Clone`，脱离池化复用的 `FormCache.vals`；
 - `application/x-www-form-urlencoded` 表单体执行 `string(b)` 拷贝，避免 `unsafe` 零拷贝在请求结束后悬空。
