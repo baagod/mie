@@ -141,11 +141,14 @@ func TestPanicAfterWriteAbortsResponse(t *testing.T) {
 		t.Fatalf("访问日志条数 = %d, want 1", n)
 	}
 	for _, want := range []string{
-		"level=ERROR", "status=200", "panic: " + http.ErrAbortHandler.Error(),
+		"level=ERROR", "status=200", "panic: boom",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("日志 = %q，缺少 %q", out, want)
 		}
+	}
+	if strings.Contains(out, "panic: "+http.ErrAbortHandler.Error()) {
+		t.Fatalf("日志 = %q，不应把中止信号当成原始 panic", out)
 	}
 }
 
@@ -175,7 +178,7 @@ func TestPanicAbortBeforeWriteLogsStatusZeroAndCause(t *testing.T) {
 	}
 }
 
-// 锁定：RecoverHandler 自己 panic 时，请求仍留一条访问日志。
+// 锁定：RecoverHandler 自己 panic 时，请求仍留一条访问日志，并保留原始 panic。
 func TestPanicRecoverHandlerPanicStillLogs(t *testing.T) {
 	l, buf := testLogger()
 	r := New(Config{
@@ -196,11 +199,14 @@ func TestPanicRecoverHandlerPanicStillLogs(t *testing.T) {
 
 	out := buf.String()
 	for _, want := range []string{
-		"level=ERROR", "msg=access", "status=0", "panic: recover handler boom",
+		"level=ERROR", "msg=access", "status=0", "panic: boom",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("日志 = %q，缺少 RecoverHandler panic 访问日志的 %q", out, want)
 		}
+	}
+	if strings.Contains(out, "panic: recover handler boom") {
+		t.Fatalf("日志 = %q，不应把 RecoverHandler 的 panic 当成原始 panic", out)
 	}
 }
 

@@ -47,7 +47,7 @@
 ### 3.2 字段类型
 
 - 未导出字段、空 tag 一律跳过。
-- 能绑定：标量，或指针实现 `encoding.TextUnmarshaler` 的类型（`time.Time`、`netip.Addr`、`net.IP` 等）。字符串交给该接口解析，失败 400。
+- 能绑定：标量，或指针实现 `encoding.TextUnmarshaler` 的类型（`time.Time`、`netip.Addr`、`net.IP` 等）。字符串交给该接口解析，失败 400。结构体直接或经匿名值嵌入包含零值为 nil、实现该接口的匿名指针或接口字段时，整个类型直接拒绝，即使外层自行重写了 `UnmarshalText`；自定义包装请改用具名字段。这避免零值调用提升的方法时 panic。
 - 文件字段：`*multipart.FileHeader` / `[]*multipart.FileHeader`，只认 `form`，读同名文件 part。缺失为 nil；单字段收到多个文件 400。
 - 注册期 panic 的声明错误：`[]*T` 这类元素层指针；取元素后仍不是标量或 `TextUnmarshaler` 的类型。
 - 指针字段（`*int`、`*time.Time`、`*[]int`，可多层）：来源缺失保持 nil；空串按类型解析，字符串得到指向空串的指针，数字、时间解析失败 400 且保持 nil；集合保留空串元素（`?tags=` → `[""]`）。

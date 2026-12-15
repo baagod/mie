@@ -147,19 +147,19 @@ func (c *Ctx) sendFormat[T any, M Media](r *Format[T, M]) (err error) {
 func (c *Ctx) finish(err error) {
 	c.index = c.route.len() // 请求终态：链不再推进
 
-	late := false
+	var asError bool
 	// 客户端已取消，而且服务器没出错，才记 499。
 	if c.IsCanceled() && (err == nil || errors.Is(err, context.Canceled)) {
 		c.Status(Status499ClientClosedRequest)
 	} else if err != nil {
-		// writeError/commit 后 c.W.committed() 必为 true，要在写错误前记下提交状态。
-		late = c.W.committed()
+		// 已提交/已 Hijack 后的错误，或错误被写成了 2xx/3xx，都要按 Error 记访问日志。
+		asError = c.W.committed()
 		c.writeError(err) // 记录真实错误，不掩盖线上故障。
+		asError = asError || c.StatusCode() < http.StatusBadRequest
 	}
 
 	c.W.commit()
-	// 已提交/已 Hijack 后的非取消失败记 Error；其余按最终状态码分级（含客户端取消）。
-	c.logAccess(err, late)
+	c.logAccess(err, asError)
 }
 
 // writeError 写错误响应：未提交时固定 text/plain + nosniff；已提交或已 Hijack 时只记日志不再写，

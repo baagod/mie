@@ -1,6 +1,7 @@
 package bind
 
 import (
+	"encoding"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -354,6 +355,133 @@ type upperText string
 func (u *upperText) UnmarshalText(b []byte) error {
 	*u = upperText(strings.ToUpper(string(b)))
 	return nil
+}
+
+type EmbedsNilTextPtr struct {
+	*upperText
+}
+
+type EmbedsNilTextPtrByValue struct {
+	EmbedsNilTextPtr
+}
+
+type DirectNilTextPtr struct {
+	*time.Time `form:"x"`
+}
+
+type TaggedNilTextPtr struct {
+	EmbedsNilTextPtr `form:"x"`
+}
+
+type TaggedNilTextPtrNested struct {
+	EmbedsNilTextPtrByValue `form:"x"`
+}
+
+type EmbedsTextInterface struct {
+	encoding.TextUnmarshaler
+}
+
+type DirectNilTextInterface struct {
+	encoding.TextUnmarshaler `form:"x"`
+}
+
+type TaggedNilTextInterface struct {
+	EmbedsTextInterface `form:"x"`
+}
+
+type embedsSafeTextValue struct {
+	upperText `form:"x"`
+}
+
+type holdsNilTextPtr struct {
+	X EmbedsNilTextPtr `form:"x"`
+}
+
+type holdsNilTextPtrSlice struct {
+	X []EmbedsNilTextPtr `form:"x"`
+}
+
+// overridesTextWithNilEmbed 自己实现 UnmarshalText，零值安全；用于锁定注册期的保守拒绝边界。
+type overridesTextWithNilEmbed struct {
+	*upperText
+}
+
+func (u *overridesTextWithNilEmbed) UnmarshalText(b []byte) error {
+	if u.upperText == nil {
+		u.upperText = new(upperText)
+	}
+	return u.upperText.UnmarshalText(b)
+}
+
+func TestPlanForRejectsTextUnmarshalerThroughNilableEmbedding(t *testing.T) {
+	type holdsAnonNilTextPtr struct {
+		X struct{ *time.Time } `form:"x"`
+	}
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[TaggedNilTextPtr](),
+		reflect.TypeFor[TaggedNilTextPtrNested](),
+		reflect.TypeFor[DirectNilTextInterface](),
+		reflect.TypeFor[TaggedNilTextInterface](),
+		reflect.TypeFor[holdsNilTextPtr](),
+		reflect.TypeFor[holdsNilTextPtrSlice](),
+		reflect.TypeFor[holdsAnonNilTextPtr](),
+	} {
+		if _, err := PlanFor(typ); err == nil || !strings.Contains(err.Error(), "unsupported binding type") {
+			t.Errorf("PlanFor(%v) = %v, want unsupported binding type", typ, err)
+		}
+	}
+
+	t.Run("own UnmarshalText still rejected", func(t *testing.T) {
+		type in struct {
+			X overridesTextWithNilEmbed `form:"x"`
+		}
+		if _, err := PlanFor(reflect.TypeFor[in]()); err == nil || !strings.Contains(err.Error(), "unsupported binding type") {
+			t.Errorf("PlanFor(%v) = %v, want unsupported binding type", reflect.TypeFor[in](), err)
+		}
+	})
+}
+
+func TestBindTextUnmarshalerThroughValueEmbedding(t *testing.T) {
+	t.Run("direct tagged pointer embedding", func(t *testing.T) {
+		var v DirectNilTextPtr
+		if err := Decode[DirectNilTextPtr](httptest.NewRequest(http.MethodGet, "/?x=2026-12-08T10:00:00Z", nil), &v, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if v.Time == nil || v.Time.Format(time.RFC3339) != "2026-12-08T10:00:00Z" {
+			t.Fatalf("Time = %v, want 2026-12-08T10:00:00Z", v.Time)
+		}
+	})
+
+	t.Run("named struct", func(t *testing.T) {
+		type in struct {
+			X embedsSafeTextValue `form:"x"`
+		}
+		var v in
+		if err := Decode[in](httptest.NewRequest(http.MethodGet, "/?x=hello", nil), &v, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if v.X.upperText != "HELLO" {
+			t.Fatalf("X = %q, want HELLO", v.X.upperText)
+		}
+	})
+
+	t.Run("anonymous struct with unrelated pointer embedding", func(t *testing.T) {
+		type Meta struct{ N int }
+		type Safe struct {
+			*Meta
+			upperText
+		}
+		type in struct {
+			Safe `form:"x"`
+		}
+		var v in
+		if err := Decode[in](httptest.NewRequest(http.MethodGet, "/?x=hello", nil), &v, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if v.upperText != "HELLO" {
+			t.Fatalf("upperText = %q, want HELLO", v.upperText)
+		}
+	})
 }
 
 func TestBindTextUnmarshaler(t *testing.T) {

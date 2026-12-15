@@ -427,11 +427,11 @@ func (c *Ctx) Value(key any) any {
 // handlePanic 处理 ServeHTTP 的 defer 捕获的 panic。它先结束中间件链，
 // 再把 panic 交给 RecoverHandler；响应未写出时按普通错误提交，已写出时中止连接。
 func (c *Ctx) handlePanic(p any) {
-	// 这里逃出的 panic（含 RecoverHandler 自己崩）也要留访问日志，
-	// 否则请求会从日志里消失；记完按原值抛回交给 net/http 兜底。
+	// 这里逃出的 panic（含 RecoverHandler 自己崩）也要留访问日志，否则请求会从日志里消失；
+	// 访问日志保留最初的 p，再把新的 panic 按原值抛回交给 net/http 兜底。
 	defer func() {
 		if err := recover(); err != nil {
-			c.logAccess(fmt.Errorf("panic: %v", err), true)
+			c.logAccess(fmt.Errorf("panic: %v", p), true)
 			panic(err)
 		}
 	}()

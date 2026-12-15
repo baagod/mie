@@ -58,7 +58,7 @@
 
 ### 字段预分类与延迟分配写入
 
-`internal/bind/parse.go` 的 `classifyField` 在注册期单趟完成位置参数合法性校验与热路径类型位宽预判，不支持的类型返回零值 `kindInvalid`。`[]string` 特例仅在剥壳前匹配一次，阻止 `[][]string` 等嵌套切片漏过。
+`internal/bind/parse.go` 的 `classifyField` 在注册期单趟完成位置参数合法性校验与热路径类型位宽预判，不支持的类型返回零值 `kindInvalid`。`[]string` 特例仅在剥壳前匹配一次，阻止 `[][]string` 等嵌套切片漏过。`hasNilableTextEmbedding` 再拦住直接或经匿名值嵌入包含零值为 nil、实现 `TextUnmarshaler` 的匿名指针或接口字段的类型：判断只看嵌入是否存在，即使外层自行重写了 `UnmarshalText` 也一律在注册期拒绝；自定义包装请把嵌入改成具名字段。普通指针字段仍由 `setValues` 按需分配后调用；值嵌入没有 nil 入口，继续允许，但其中如果还包含上述 nil 嵌入字段也会整体拒绝。
 
 `internal/bind/field.go` 的 `(*field).set` 使用指针接收者避免复制 64 B `field`。空切片直接返回，保证未传参时不分配中间 `nil` 嵌入指针；顶层字段（`f.index == nil`）经 `out.Field(int(f.index0))` 后循环 0 次直达，6 类常见具体类型按 `f.kind` 直达写入。`(*field).setFile` 在文件缺失时从 `out.Field(int(f.index0))` 沿 `f.index` 逐层推进，遇 `nil` 嵌入指针直接早退，其余复用 `deref` 解引用并清零叶字段，防止 JSON 或 XML body 伪造 `*multipart.FileHeader`，同时避免中间 `nil` 指针分配与 `FieldByIndexErr` 的错误对象分配。
 

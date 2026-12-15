@@ -82,13 +82,22 @@ func TestAccessLogWritesRecord(t *testing.T) {
 			want: []string{"level=ERROR", "msg=access", "status=404", `error="late failure"`, "traceid=trace-1"},
 		},
 		{
-			name:    "uncommitted 2xx error",
+			name:    "uncommitted 204 error",
 			pattern: "/no-content-error",
 			path:    "/no-content-error",
 			handler: func(*Ctx, struct{}) error {
 				return NewError(http.StatusNoContent, "no body")
 			},
-			want: []string{"level=DEBUG-4", "msg=access", "status=204", `error="no body"`},
+			want: []string{"level=ERROR", "msg=access", "status=204", `error="no body"`},
+		},
+		{
+			name:    "uncommitted redirect error",
+			pattern: "/redirect-error",
+			path:    "/redirect-error",
+			handler: func(*Ctx, struct{}) error {
+				return NewError(http.StatusFound, "redirect failed")
+			},
+			want: []string{"level=ERROR", "msg=access", "status=302", `error="redirect failed"`},
 		},
 		{
 			// 未命中路由时不经过中间件，traceid 只能由框架生成。

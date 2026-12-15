@@ -174,8 +174,9 @@ func classifyField(t reflect.Type) (kind fieldKind, bits uint8) {
 		return kindStringSlice, 0
 	}
 
+	// 仅放行 *t 实现 TextUnmarshaler 且不含 nil 嵌入入口的类型。
 	isText := func(t reflect.Type) bool {
-		return (t.PkgPath() != "" || t.Kind() == reflect.Struct) && reflect.PointerTo(t).Implements(textUnmarshaler)
+		return reflect.PointerTo(t).Implements(textUnmarshaler) && !hasNilableTextEmbedding(t)
 	}
 
 	// 逐层拆开指针并标记 wrapped：包装类型校验合法后统一回落 kindGeneral，不走标量直达分支。
@@ -215,6 +216,31 @@ func classifyField(t reflect.Type) (kind fieldKind, bits uint8) {
 		return kindGeneral, 0
 	}
 
+	return
+}
+
+// hasNilableTextEmbedding 报告结构体 t 是否直接或经匿名值嵌入包含零值为 nil、实现 TextUnmarshaler 的匿名指针或接口字段。
+// 判断只看嵌入字段是否存在，不区分外层是否自行重写了 UnmarshalText：只要存在，注册期就拒绝该类型。
+// 这是有意的保守限制；确需包装请把嵌入改成具名字段。值嵌入没有 nil 入口，返回 false。
+func hasNilableTextEmbedding(t reflect.Type) (ok bool) {
+	if t.Kind() != reflect.Struct {
+		return
+	}
+	//goland:noinspection GoFixStdIterators
+	for i := range t.NumField() {
+		if f := t.Field(i); f.Anonymous {
+			switch f.Type.Kind() {
+			case reflect.Pointer, reflect.Interface:
+				ok = f.Type.Implements(textUnmarshaler)
+			case reflect.Struct:
+				ok = hasNilableTextEmbedding(f.Type)
+			default:
+			}
+			if ok {
+				return
+			}
+		}
+	}
 	return
 }
 

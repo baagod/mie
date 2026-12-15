@@ -13,7 +13,7 @@ const LevelTrace = slog.LevelDebug - 4
 
 // logAccess 每个请求调用一次，按最终状态码与 asError 分级写访问日志。
 // 未提交（仅 panic 逃出）或 Hijack 后未写头时状态记 0；
-// asError 用于 panic 逃出，以及响应已提交/已 Hijack 后的非取消失败，直接按 Error 记。
+// asError 用于 panic 逃出、响应已提交/已 Hijack 后报错，以及被写成 2xx/3xx 的非取消错误，直接按 Error 记。
 func (c *Ctx) logAccess(err error, asError bool) {
 	if c.start.IsZero() {
 		return
@@ -26,8 +26,8 @@ func (c *Ctx) logAccess(err error, asError bool) {
 
 	switch {
 	case asError || status >= 500:
-		// panic 逃出、5xx，以及响应已提交/已 Hijack 后报错都属于服务端侧问题；
-		// 后者 status 可能是 404、其他 4xx 或 Hijack 后的 0，不能被降级成 Info/Warn。
+		// panic 逃出、5xx、已提交/已 Hijack 后报错，以及被写成 2xx/3xx 的错误都按 Error 记；
+		// 不能被后续的 4xx/0/2xx 分支降级。
 		level = slog.LevelError
 	case status == 0, status == Status499ClientClosedRequest:
 		level = slog.LevelInfo
