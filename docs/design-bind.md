@@ -19,8 +19,8 @@
 | 机制 | 参考来源 | `mie` 的适配 |
 | :--- | :--- | :--- |
 | 扁平 `[]kv` 参数表 | `cloudwego/hertz`、`gofiber/fiber/v3` | 统一承载 query 与 urlencoded 表单；表单体保留 `string(b)` 拷贝换取零 `unsafe` 内存安全 |
-| 64 对双模式退化 | `gofiber/fiber/v3`（`bindPairs` / `bindMap`） | 第 65 对由 `kvBag.promote` 迁入 `url.Values`，阻断 $O(F \times N)$ 平方级 DoS |
-| 池化容量护栏 | `gofiber/fiber/v3`、`danielgtaylor/huma/v2` | `cap > 64` 直接丢弃不回池，回池前对整段容量 `clear` 防旧引用泄漏 |
+| 64 对双模式退化 | `gofiber/fiber/v3`（`bindPairs` / `bindMap`） | 第 65 对由 `kvBag.parse` 迁入 `url.Values`，阻断 $O(F \times N)$ 平方级 DoS |
+| 池化容量护栏 | `gofiber/fiber/v3`、`danielgtaylor/huma/v2` | `cap > 72` 直接丢弃不回池，回池前对整段容量 `clear` 防旧引用泄漏 |
 | 池化 `vals` 与 `IndexByte` 切分 | `danielgtaylor/huma/v2`、Go 1.27 `net/url` | 循环外预扫 `;` 与 `%`/`+`，无转义整段跳过 `url.QueryUnescape` |
 | RFC 6265 Cookie 扫描 | Go 标准库 `net/http` | `strings.IndexByte` 切分，剥外层双引号并校验字节，超 3000 条整头忽略 |
 | 零 map 按层 BFS | Go 结构体字段提升与遮蔽语义 | 单队列 `q` 三合一加 `seen` 线性查重，同层重复类型入队封顶 2 次防 $2^N$ 膨胀 |
@@ -50,7 +50,7 @@
 
 ### kvBag 双模式与池化边界
 
-`internal/bind/form.go` 的 `FormCache` 持有两个 `kvBag`（分别承载 URL query 与 urlencoded 表单体）以及随 `Ctx` 池化的查询缓冲 `vals []string`。`kvBag.parse` 在循环外预扫 `;`（出现即直接报错）与 `%`/`+`，无转义字符时整段跳过 `url.QueryUnescape`，任一非法转义立即清空并中止。64 对以内追加到扁平 `[]kv`，第 65 对由 `kvBag.promote` 一次性迁入 `url.Values`。
+`internal/bind/form.go` 的 `FormCache` 持有两个 `kvBag`（分别承载 URL query 与 urlencoded 表单体）以及随 `Ctx` 池化的查询缓冲 `vals []string`。`kvBag.parse` 在循环外预扫 `;`（出现即直接报错）与 `%`/`+`，无转义字符时整段跳过 `url.QueryUnescape`，任一非法转义立即清空并中止。64 对以内追加到扁平 `[]kv`，第 65 对由 `kvBag.parse` 一次性迁入 `url.Values`。
 
 `kvBag.lookup` 在扁平模式下复用池化 `vals []string`，升级后直接查 `b.m[name]`。中间件预解析的 `r.PostForm` 与 `multipart/form-data` 文本字段由 `parseForm` 直接挂到 `b.m`。`kvBag.reset` 与 `FormCache.Reset` 在 `cap > 72`（`maxPoolableCap`，兼容 Go 1.27 `growslice` 在 33~64 对时扩出的 `cap = 71`）时丢弃缓冲，否则归零切片并用 `clear` 清空引用（`kvBag.reset` 与 `FormCache.Reset` 均清各自底层数组的整段容量 `[:cap]`），由 `internal/bind/form_test.go` 的 `TestFormCacheResetValsClearsTailAndDropsOversized` 锁定。
 
