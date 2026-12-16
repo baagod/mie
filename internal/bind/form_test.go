@@ -620,3 +620,36 @@ func TestDecodePointerStringSliceIsolatedAcrossReset(t *testing.T) {
 		t.Fatalf("first.Tags = %v, want [a b] isolated from FormCache.Reset", first.Tags)
 	}
 }
+
+func TestDecodeQueryPlusOnlyUnescape(t *testing.T) {
+	type in struct {
+		Q string `form:"q"`
+	}
+	var v in
+	if err := Decode(httptest.NewRequest(http.MethodGet, "/?q=hello+world", nil), &v, nil, nil); err != nil {
+		t.Fatalf("Decode = %v", err)
+	}
+	if v.Q != "hello world" {
+		t.Fatalf("Q = %q, want %q", v.Q, "hello world")
+	}
+}
+
+func TestDecodeGetIgnoresURLEncodedBody(t *testing.T) {
+	type in struct {
+		A string `form:"a"`
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	var readCalled bool
+	fc := FormCache{Body: func() ([]byte, error) {
+		readCalled = true
+		return []byte("a=frombody"), nil
+	}}
+	var v in
+	if err := Decode(req, &v, &fc, nil); err != nil {
+		t.Fatalf("Decode = %v", err)
+	}
+	if readCalled || v.A != "" {
+		t.Fatalf("readCalled=%v A=%q, want false and empty", readCalled, v.A)
+	}
+}

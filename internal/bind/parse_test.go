@@ -294,6 +294,17 @@ func TestDecodeCookie(t *testing.T) {
 			}
 		}
 
+		// 双引号内的空格（0x20）符合 RFC 6265，必须保留。
+		spaceReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		spaceReq.Header.Set("Cookie", `sid="hello world"`)
+		var gotSpace cookieIn
+		if err := Decode(spaceReq, &gotSpace, nil, nil); err != nil {
+			t.Fatalf("Decode(quoted space) err = %v", err)
+		}
+		if gotSpace.SID != "hello world" {
+			t.Fatalf("Decode(quoted space) SID = %q, want %q", gotSpace.SID, "hello world")
+		}
+
 		// 空双引号 "" 合法，剥离引号后作为空值覆盖原字段
 		emptyReq := httptest.NewRequest(http.MethodGet, "/", nil)
 		emptyReq.Header.Set("Cookie", `sid=""`)
@@ -824,5 +835,31 @@ func TestDecodeFieldKindFastPaths(t *testing.T) {
 				t.Fatalf("err = %v, want field %s", err, tc.field)
 			}
 		})
+	}
+}
+
+type namedTextPtrHolder struct {
+	Inner *upperText
+}
+
+func (h *namedTextPtrHolder) UnmarshalText(b []byte) error {
+	var u upperText
+	if err := u.UnmarshalText(b); err != nil {
+		return err
+	}
+	h.Inner = &u
+	return nil
+}
+
+func TestBindTextUnmarshalerWithNamedPointerField(t *testing.T) {
+	type in struct {
+		Val namedTextPtrHolder `form:"v"`
+	}
+	var v in
+	if err := Decode[in](httptest.NewRequest(http.MethodGet, "/?v=hello", nil), &v, nil, nil); err != nil {
+		t.Fatalf("Decode = %v", err)
+	}
+	if v.Val.Inner == nil || *v.Val.Inner != "HELLO" {
+		t.Fatalf("Val.Inner = %v, want HELLO", v.Val.Inner)
 	}
 }
