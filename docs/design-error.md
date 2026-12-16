@@ -96,7 +96,7 @@ import (
 在写入 `slog.Any("error", err)` 之后、`LogAttrs` 调用之前，若错误链中包含带根因的 `*Error`，追加 `cause` 字段：
 
 ```go
-func (c *Ctx) logAccess(err error, panicked bool) {
+func (c *Ctx) logAccess(err error, asError bool) {
 	...
 	if err != nil {
 		attrs = append(attrs, slog.Any("error", err))
