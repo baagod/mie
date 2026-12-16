@@ -447,12 +447,12 @@ func (c *Ctx) handlePanic(p any) {
 		// 按头名清掉表示层、缓存、Cookie 与重定向头；不区分设置方，中间件预设的同名头也会清，保留其余头及原状态码。
 		wh := c.W.Header()
 		for _, k := range [...]string{
-			HeaderAge, HeaderETag, HeaderPragma,
-			HeaderExpires, HeaderLocation, HeaderSetCookie,
-			HeaderContentType, HeaderLastModified, HeaderAcceptRanges,
-			HeaderContentRange, HeaderCacheControl, HeaderContentLength,
-			HeaderContentLanguage, HeaderContentLocation, HeaderContentEncoding,
-			HeaderTransferEncoding, HeaderContentDisposition,
+			HeaderAge, HeaderETag, HeaderExpires,
+			HeaderLocation, HeaderSetCookie, HeaderContentType,
+			HeaderLastModified, HeaderAcceptRanges, HeaderContentRange,
+			HeaderCacheControl, HeaderContentLength, HeaderContentLanguage,
+			HeaderContentLocation, HeaderContentEncoding, HeaderTransferEncoding,
+			HeaderContentDisposition,
 		} {
 			delete(wh, k)
 		}

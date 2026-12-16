@@ -320,7 +320,6 @@ func TestPanicCleansUncommittedHeadersAndKeepsMiddlewareHeaders(t *testing.T) {
 	dirtyHeaders := map[string]string{
 		HeaderAge:                "60",
 		HeaderETag:               `"v1"`,
-		HeaderPragma:             "no-cache",
 		HeaderExpires:            "Wed, 21 Oct 2026 07:28:00 GMT",
 		HeaderLocation:           "/other",
 		HeaderSetCookie:          "sid=secret",

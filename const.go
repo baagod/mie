@@ -14,7 +14,6 @@ const (
 
 	// 缓存
 	HeaderAge           = "Age"
-	HeaderPragma        = "Pragma"
 	HeaderExpires       = "Expires"
 	HeaderCacheControl  = "Cache-Control"
 	HeaderClearSiteData = "Clear-Site-Data"
@@ -31,7 +30,6 @@ const (
 	// 内容协商
 	HeaderAccept         = "Accept"
 	HeaderAcceptPatch    = "Accept-Patch"
-	HeaderAcceptCharset  = "Accept-Charset"
 	HeaderAcceptEncoding = "Accept-Encoding"
 	HeaderAcceptLanguage = "Accept-Language"
 
@@ -73,20 +71,16 @@ const (
 	HeaderAccessControlRequestMethod         = "Access-Control-Request-Method"
 	HeaderAccessControlRequestHeaders        = "Access-Control-Request-Headers"
 	HeaderAccessControlAllowCredentials      = "Access-Control-Allow-Credentials"
-	HeaderXPermittedCrossDomainPolicies      = "X-Permitted-Cross-Domain-Policies"
 	HeaderAccessControlAllowPrivateNetwork   = "Access-Control-Allow-Private-Network"
 	HeaderAccessControlRequestPrivateNetwork = "Access-Control-Request-Private-Network"
 
 	// 代理与转发
-	HeaderVia                = "Via"
-	HeaderXRealIP            = "X-Real-Ip"
-	HeaderForwarded          = "Forwarded"
-	HeaderXUrlScheme         = "X-Url-Scheme"
-	HeaderXForwardedFor      = "X-Forwarded-For"
-	HeaderXForwardedSsl      = "X-Forwarded-Ssl"
-	HeaderXForwardedHost     = "X-Forwarded-Host"
-	HeaderXForwardedProto    = "X-Forwarded-Proto"
-	HeaderXForwardedProtocol = "X-Forwarded-Protocol"
+	HeaderVia             = "Via"
+	HeaderXRealIP         = "X-Real-Ip"
+	HeaderForwarded       = "Forwarded"
+	HeaderXForwardedFor   = "X-Forwarded-For"
+	HeaderXForwardedHost  = "X-Forwarded-Host"
+	HeaderXForwardedProto = "X-Forwarded-Proto"
 
 	// 请求上下文与控制
 	HeaderFrom           = "From"
@@ -103,21 +97,15 @@ const (
 	HeaderReferrerPolicy = "Referrer-Policy"
 
 	// 客户端提示（Client Hints）
-	HeaderDPR           = "Dpr"
-	HeaderWidth         = "Width"
-	HeaderAcceptCH      = "Accept-Ch"
-	HeaderSaveData      = "Save-Data"
-	HeaderEarlyData     = "Early-Data"
-	HeaderContentDPR    = "Content-Dpr"
-	HeaderViewportWidth = "Viewport-Width"
+	HeaderAcceptCH  = "Accept-Ch"
+	HeaderSaveData  = "Save-Data"
+	HeaderEarlyData = "Early-Data"
 
 	// 安全与隐私
 	HeaderSecFetchSite                    = "Sec-Fetch-Site"
 	HeaderXFrameOptions                   = "X-Frame-Options"
-	HeaderXDownloadOptions                = "X-Download-Options"
 	HeaderPermissionsPolicy               = "Permissions-Policy"
 	HeaderXContentTypeOptions             = "X-Content-Type-Options"
-	HeaderXDNSPrefetchControl             = "X-Dns-Prefetch-Control"
 	HeaderContentSecurityPolicy           = "Content-Security-Policy"
 	HeaderStrictTransportSecurity         = "Strict-Transport-Security"
 	HeaderUpgradeInsecureRequests         = "Upgrade-Insecure-Requests"
@@ -134,7 +122,6 @@ const (
 	HeaderNEL             = "Nel"
 	HeaderPingTo          = "Ping-To"
 	HeaderPingFrom        = "Ping-From"
-	HeaderReportTo        = "Report-To"
 	HeaderSignature       = "Signature"
 	HeaderSourceMap       = "Sourcemap"
 	HeaderXRequestID      = "X-Request-Id"
@@ -145,12 +132,10 @@ const (
 	HeaderAcceptSignature = "Accept-Signature"
 
 	// 其他与扩展
-	HeaderDate           = "Date"
-	HeaderAltSvc         = "Alt-Svc"
-	HeaderXPingback      = "X-Pingback"
-	HeaderXPoweredBy     = "X-Powered-By"
-	HeaderXRobotsTag     = "X-Robots-Tag"
-	HeaderXRequestedWith = "X-Requested-With"
+	HeaderDate       = "Date"
+	HeaderAltSvc     = "Alt-Svc"
+	HeaderXPoweredBy = "X-Powered-By"
+	HeaderXRobotsTag = "X-Robots-Tag"
 )
 
 // MIME 与选项值
