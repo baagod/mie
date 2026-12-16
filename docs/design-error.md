@@ -19,7 +19,7 @@
 | 位置 | 当前行为 | 与本方案的关系 |
 | ----- | ----- | ----- |
 | `error.go:9-23` | `Error` 仅含 `Status int`、`Text string`（24 B），`Error()` 返回 `e.Text` | 新增未导出 `err error` 及三方法，保留 `Error()` 行为 |
-| `logger.go:47-61` | `logAccess` 预分配容量 8 的 `attrs`，写入 7 个固定字段，非空 `err` 追加 `slog.Any("error", err)` | 在追加 `error` 后递归剥离 `*Error` 壳并追加 `cause` |
+| `logger.go:47-61` | `logAccess` 预分配容量 8 的 `attrs`，写入 7 个固定字段，非空 `err` 追加 `slog.Any("error", err)` | 容量提到 9（栈上不逃逸），在追加 `error` 后递归剥离 `*Error` 壳并追加 `cause` |
 | `send.go:150-209` | `finish` 凭 `errors.Is(err, context.Canceled)` 判 499；`writeError` 凭 `errors.AsType[*Error](err)` 取状态码，写 `err.Error()` | 无需改动，自动兼容包装错误且不泄露 `e.err` |
 | `helper.go:24-29` | `nilErr` 将装箱的 typed-nil 指针归一为 `nil` | `Wrap` 入口复用 `nilErr` 清洗入参 |
 | `codecs.go:9-12` | 框架支持 8 种媒体编解码（内置 JSON 与 XML） | `err` 未导出，编解码器序列化 `*Error` 时均忽略该字段 |
@@ -114,7 +114,7 @@ func (e *Error) Wrap(err error) *Error {
 
 ### 3.2 `logger.go` 改动
 
-顶部 `import` 块（`logger.go:3-9`）新增 `"errors"`，在 `logAccess` 追加 `error` 属性处（`logger.go:57-61`）调用私有辅助函数 `unwrapCause` 剥离所有带根因的 `*Error` 壳并追加 `cause`：
+`logAccess` 将 `attrs` 初始容量由 8 提到 9，在追加 `error` 属性处调用 `error.go` 中的私有辅助函数 `unwrapCause` 剥离所有带根因的 `*Error` 壳并追加 `cause`：
 
 ```go
 package mie
@@ -221,7 +221,7 @@ if my, ok := errors.AsType[*MyErr](err); ok {
 ## 5. 代价与边界
 
 * `Error` 结构体由 24 B 增至 40 B（新增 16 B 接口字段），每次 `NewError`、`Status*` 或 `Wrap` 多占 16 B 堆内存。
-* 带根因的错误请求在 `logAccess` 中追加第 9 个属性，触发 `attrs` 切片从容量 8 扩容至 16 一次；为避免拖累正常请求，不提高初始容量 8。
+* `logAccess` 将 `attrs` 初始容量由 8 提到 9，经 `go build -gcflags="-m"` 实测 `make([]slog.Attr, 0, 9)` 仍留在栈上不逃逸：正常请求 0 额外堆分配，带根因错误请求避免 `growslice` 堆扩容（单次省 704 B / 1 次分配）。
 * 对已带根因的 `*Error` 再次调用 `.Wrap(err2)` 会丢弃旧根因，调用方不可将其当作错误累加器使用。
 * `(*Error)(nil)` 调用 `Unwrap`、`Is`、`Wrap` 均安全返回零值或 `false`；`Error()` 仍按既有契约解引用（`send.go:166`）。
 * `Wrap` 入口经 `nilErr` 清洗，传入 `nil`、typed-nil 指针或接收者自身时直接返回原接收者，不产生无效包装。
