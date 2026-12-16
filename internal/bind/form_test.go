@@ -575,6 +575,17 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 		}
 	})
 
+	t.Run("retains buffers at exact maxPoolableCap", func(t *testing.T) {
+		c := FormCache{
+			q:    kvBag{kv: make([]kv, 0, maxPoolableCap)},
+			vals: make([]string, 0, maxPoolableCap),
+		}
+		reset := c.Reset()
+		if cap(reset.q.kv) != maxPoolableCap || cap(reset.vals) != maxPoolableCap {
+			t.Fatalf("cap(q.kv/vals) = %d/%d, want %d/%d", cap(reset.q.kv), cap(reset.vals), maxPoolableCap, maxPoolableCap)
+		}
+	})
+
 	t.Run("retains grown buffers at maxPoolablePairs", func(t *testing.T) {
 		// 经真实 append 扩容到 maxPoolablePairs（64）：Go size class 会向上取整到 cap=71，回池后不得被丢弃。
 		raw := strings.Repeat("k=v&", maxPoolablePairs-1) + "k=v"
