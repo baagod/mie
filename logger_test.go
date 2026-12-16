@@ -60,6 +60,16 @@ func TestAccessLogWritesRecord(t *testing.T) {
 			notWant: []string{"latency=2562047h"},
 		},
 		{
+			name:    "uncommitted 400 error",
+			pattern: "/bad-request",
+			path:    "/bad-request",
+			handler: func(*Ctx, struct{}) error {
+				return NewError(http.StatusBadRequest, "bad input")
+			},
+			want:    []string{"level=WARN", "msg=access", "status=400", `error="bad input"`},
+			notWant: []string{"level=ERROR"},
+		},
+		{
 			name:    "error after commit",
 			pattern: "/late",
 			path:    "/late",
