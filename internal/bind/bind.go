@@ -157,15 +157,15 @@ func (p *Plan) bindForm(r *http.Request, out reflect.Value, cache *FormCache) (e
 	}
 
 	if len(fields) > 0 {
-		if cache.parseQuery(r); cache.err != nil {
-			return cache.err
+		if err = cache.parseQuery(r); err != nil {
+			return
 		}
 		for i := range fields {
 			f := &fields[i]
 			ss, ok := cache.q.lookup(f.key, &cache.vals)
 			if !ok { // URL 命中时不读 body
-				if cache.parseForm(r); cache.err != nil {
-					return cache.err
+				if err = cache.parseForm(r); err != nil {
+					return
 				}
 				// 文件 part 不进 PostForm，声明成非文件类型只会静默得到零值。
 				if m := r.MultipartForm; m != nil && len(m.File[f.key]) > 0 {
@@ -180,8 +180,8 @@ func (p *Plan) bindForm(r *http.Request, out reflect.Value, cache *FormCache) (e
 	}
 
 	if len(p.files) > 0 {
-		if cache.parseForm(r); cache.err != nil {
-			return cache.err
+		if err = cache.parseForm(r); err != nil {
+			return
 		}
 		var fileMap map[string][]*multipart.FileHeader
 		if r.MultipartForm != nil {

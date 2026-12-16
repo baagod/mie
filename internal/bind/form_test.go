@@ -58,8 +58,8 @@ func TestFormCacheMalformedMultipart(t *testing.T) {
 	req.Header.Set("Content-Type", "multipart/form-data; boundary=missing")
 
 	var cache FormCache
-	if got, err := cache.Type("multipart/form-data").Get[string](req, "name"); err != nil || got != "" {
-		t.Fatalf("malformed multipart PostForm[name] = %q, want empty", got)
+	if got, err := cache.Type("multipart/form-data").Get[string](req, "name"); err == nil || got != "" {
+		t.Fatalf("malformed multipart PostForm[name] = %q/%v, want empty/error", got, err)
 	}
 	if req.MultipartForm != nil {
 		t.Fatalf("malformed multipart MultipartForm = %+v, want nil", req.MultipartForm)
@@ -196,15 +196,15 @@ func TestFormCacheGet(t *testing.T) {
 	})
 }
 
-// 锁定：query 解析失败后，回退到 Form 不再读 body，也不覆盖已缓存的 query 错误。
+// 锁定：query 解析失败后，Get 直接返回错误，不再读 body，也不覆盖已缓存的 query 错误。
 func TestFormCacheQueryErrorSkipsBody(t *testing.T) {
 	cb := &countingBody{r: strings.NewReader("name=alice")}
 	req := httptest.NewRequest(http.MethodPost, "/?bad=%zz", cb)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	var cache FormCache
-	if got, err := cache.Get[string](req, "name"); err != nil || got != "" {
-		t.Fatalf("Get = %q/%v, want empty/nil", got, err)
+	if got, err := cache.Get[string](req, "name"); err == nil || got != "" {
+		t.Fatalf("Get = %q/%v, want empty/error", got, err)
 	}
 	if cb.n != 0 {
 		t.Fatalf("body read = %d, want 0（query 已出错，不应再读 body）", cb.n)
@@ -218,41 +218,57 @@ func TestFormCacheQueryErrorSkipsBody(t *testing.T) {
 	}
 }
 
-func TestFormCacheQueryErrorKeepsValidParams(t *testing.T) {
-	// 一个坏参数不应连带丢弃同请求内的合法参数；首个解析错误仍留给 Decode 报 400。
-	for _, raw := range []string{"page=2&bad=%zz", "page=2&bad=1;x=2", "bad=%zz&page=2"} {
+// 锁定：kvBag.parse 遇分号或非法 % 转义立即清空并中止，不留半截参数。
+func TestFormCacheParseFailFast(t *testing.T) {
+	for _, raw := range []string{"page=2&bad=%zz", "page=2&bad=1;x=2", "bad=%zz&page=2", "%zz=1&page=2&b=%yy"} {
 		req := httptest.NewRequest(http.MethodGet, "/?"+raw, nil)
 		var c FormCache
 		got, err := c.Get[int](req, "page")
-		if err != nil || got != 2 {
-			t.Fatalf("Get[int](page) on %q = %d/%v, want 2/nil", raw, got, err)
+		if err == nil || got != 0 {
+			t.Fatalf("Get[int](page) on %q = %d/%v, want 0/error", raw, got, err)
 		}
-		if c.err == nil {
-			t.Fatalf("%q: 首个解析错误未被记录，Decode 将漏报", raw)
+		if len(c.q.kv) != 0 || c.q.m != nil {
+			t.Fatalf("%q: kvBag 未清空，残留 kv=%d m=%v", raw, len(c.q.kv), c.q.m)
 		}
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=alice&bad=%zz"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var c FormCache
-	if got, err := c.Get[string](req, "name"); err != nil || got != "alice" {
-		t.Fatalf("body partial Get = %q/%v, want alice/nil", got, err)
+	if got, err := c.Get[string](req, "name"); err == nil || got != "" {
+		t.Fatalf("body fallback fail-fast Get = %q/%v, want empty/error", got, err)
+	}
+	if got, err := c.Get[string](req, "name"); err == nil || got != "" {
+		t.Fatalf("body fallback repeat Get = %q/%v, want empty/error", got, err)
 	}
 
-	// 键名坏转义走另一条错误分支：该对整体跳过，合法参数保留，且记的是首个错误而非最后一个。
-	req = httptest.NewRequest(http.MethodGet, "/?%zz=1&page=2&b=%yy", nil)
-	var bad FormCache
-	if got, err := bad.Get[int](req, "page"); err != nil || got != 2 {
-		t.Fatalf("key escape Get[int](page) = %d/%v, want 2/nil", got, err)
+	// 生产热路径（经 Body 回调走 c.f.parse）遇错同样清空，不留半截参数。
+	reqCB := httptest.NewRequest(http.MethodPost, "/", nil)
+	reqCB.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	cBody := FormCache{Body: func() ([]byte, error) { return []byte("name=alice&bad=%zz"), nil }}
+	if got, err := cBody.Get[string](reqCB, "name"); err == nil || got != "" {
+		t.Fatalf("Body callback fail-fast Get = %q/%v, want empty/error", got, err)
 	}
-	if got, err := bad.Get[string](req, "%zz"); err != nil || got != "" {
-		t.Fatalf("bad key bound = %q/%v, want empty/nil", got, err)
+	if len(cBody.f.kv) != 0 || cBody.f.m != nil {
+		t.Fatalf("Body callback kvBag 未清空，残留 kv=%d m=%v", len(cBody.f.kv), cBody.f.m)
 	}
-	if got, err := bad.Get[string](req, ""); err != nil || got != "" {
-		t.Fatalf("malformed key leaked as empty name = %q/%v", got, err)
+
+	// 超过 64 对升级为 map 后再遇非法转义，map 也必须清空为 nil。
+	reqOver := httptest.NewRequest(http.MethodGet, "/?"+strings.Repeat("a=1&", maxPoolablePairs+1)+"bad=%zz", nil)
+	var cOver FormCache
+	if got, err := cOver.Get[string](reqOver, "a"); err == nil || got != "" {
+		t.Fatalf("post-promote fail-fast Get = %q/%v, want empty/error", got, err)
 	}
-	if bad.err == nil || !strings.Contains(bad.err.Error(), "%zz") {
-		t.Fatalf("err = %v, want first bad param %%zz", bad.err)
+	if len(cOver.q.kv) != 0 || cOver.q.m != nil {
+		t.Fatalf("post-promote kvBag 未清空，残留 kv=%d m=%v", len(cOver.q.kv), cOver.q.m)
+	}
+
+	// multipart 解析失败同样由 Get 返回错误。
+	badMulti := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("broken"))
+	badMulti.Header.Set("Content-Type", "multipart/form-data; boundary=xyz")
+	var mc FormCache
+	if fh, err := mc.Get[*multipart.FileHeader](badMulti, "f"); err == nil || fh != nil {
+		t.Fatalf("multipart Get = %v/%v, want nil/error", fh, err)
 	}
 }
 
@@ -421,17 +437,20 @@ func TestKVBagUnescapeAndFastPath(t *testing.T) {
 		}
 	})
 
-	t.Run("preserves first error across segments", func(t *testing.T) {
+	t.Run("fail fast clears partial segments", func(t *testing.T) {
 		var bag kvBag
 		var buf []string
-		if err := bag.parse("a=1;2&%ZZ=3&b=%YY&ok=yes"); err == nil || err.Error() != "invalid semicolon separator in query" {
-			t.Fatalf("parse err = %v, want first semicolon error", err)
+		if err := bag.parse("ok=yes&a=1;2&%ZZ=3"); err == nil || err.Error() != "invalid semicolon separator in query" {
+			t.Fatalf("parse err = %v, want semicolon error", err)
 		}
-		if got, ok := bag.lookup("ok", &buf); !ok || len(got) != 1 || got[0] != "yes" {
-			t.Fatalf("valid segment after errors = %v/%v, want [yes]/true", got, ok)
+		if got, ok := bag.lookup("ok", &buf); ok || len(got) != 0 {
+			t.Fatalf("partial segment after semicolon error = %v/%v, want empty/false", got, ok)
 		}
-		if err := bag.parse("%ZZ=1&b=%YY&ok=yes"); err == nil || !strings.Contains(err.Error(), "%ZZ") {
+		if err := bag.parse("ok=yes&%ZZ=1&b=%YY"); err == nil || !strings.Contains(err.Error(), "%ZZ") {
 			t.Fatalf("parse err = %v, want first %%ZZ error", err)
+		}
+		if got, ok := bag.lookup("ok", &buf); ok || len(got) != 0 {
+			t.Fatalf("partial segment after escape error = %v/%v, want empty/false", got, ok)
 		}
 	})
 }
@@ -489,7 +508,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 	})
 
 	t.Run("drops oversized vals buffer", func(t *testing.T) {
-		c := FormCache{vals: make([]string, 0, maxPoolablePairs+1)}
+		c := FormCache{vals: make([]string, 0, maxPoolableCap+1)}
 		reset := c.Reset()
 		if cap(reset.vals) != 0 {
 			t.Fatalf("cap(reset.vals) = %d, want 0", cap(reset.vals))
@@ -498,28 +517,38 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 
 	// kv 与 vals 是同一条池边界：超上限的缓冲不留在池里，与上面的 vals 用例对称。
 	t.Run("drops oversized kv buffer", func(t *testing.T) {
-		c := FormCache{q: kvBag{kv: make([]kv, 0, maxPoolablePairs+1)}}
+		c := FormCache{q: kvBag{kv: make([]kv, 0, maxPoolableCap+1)}}
 		reset := c.Reset()
 		if cap(reset.q.kv) != 0 {
 			t.Fatalf("cap(reset.q.kv) = %d, want 0", cap(reset.q.kv))
 		}
 	})
 
-	t.Run("retains buffers at maxPoolablePairs", func(t *testing.T) {
-		c := FormCache{
-			q:    kvBag{kv: make([]kv, 1, maxPoolablePairs)},
-			vals: make([]string, 1, maxPoolablePairs),
+	t.Run("retains grown buffers at maxPoolablePairs", func(t *testing.T) {
+		// 经真实 append 扩容到 maxPoolablePairs（64）：Go size class 会向上取整到 cap=71，回池后不得被丢弃。
+		raw := strings.Repeat("k=v&", maxPoolablePairs-1) + "k=v"
+		req := httptest.NewRequest(http.MethodGet, "/?"+raw, nil)
+		var c FormCache
+		got, err := c.Get[[]string](req, "k")
+		if err != nil || len(got) != maxPoolablePairs {
+			t.Fatalf("Get = len %d/%v, want %d/nil", len(got), err, maxPoolablePairs)
 		}
-		c.q.kv[0], c.vals[0] = kv{k: "k", v: "v"}, "v"
 		reset := c.Reset()
-		if cap(reset.q.kv) != maxPoolablePairs || len(reset.q.kv) != 0 {
-			t.Fatalf("reset.q.kv len/cap = %d/%d, want 0/%d", len(reset.q.kv), cap(reset.q.kv), maxPoolablePairs)
+		if cap(reset.q.kv) < maxPoolablePairs || cap(reset.q.kv) > maxPoolableCap || len(reset.q.kv) != 0 {
+			t.Fatalf("reset.q.kv len/cap = %d/%d, want 0 in [%d,%d]", len(reset.q.kv), cap(reset.q.kv), maxPoolablePairs, maxPoolableCap)
 		}
-		if cap(reset.vals) != maxPoolablePairs || len(reset.vals) != 0 {
-			t.Fatalf("reset.vals len/cap = %d/%d, want 0/%d", len(reset.vals), cap(reset.vals), maxPoolablePairs)
+		if cap(reset.vals) < maxPoolablePairs || cap(reset.vals) > maxPoolableCap || len(reset.vals) != 0 {
+			t.Fatalf("reset.vals len/cap = %d/%d, want 0 in [%d,%d]", len(reset.vals), cap(reset.vals), maxPoolablePairs, maxPoolableCap)
 		}
-		if reset.q.kv[:1][0] != (kv{}) || reset.vals[:1][0] != "" {
-			t.Fatalf("retained buffers not cleared: kv=%+v vals=%q", reset.q.kv[:1][0], reset.vals[:1][0])
+		for i, p := range reset.q.kv[:cap(reset.q.kv)] {
+			if p != (kv{}) {
+				t.Fatalf("reset.q.kv[%d] = %+v, want zero", i, p)
+			}
+		}
+		for i, v := range reset.vals[:cap(reset.vals)] {
+			if v != "" {
+				t.Fatalf("reset.vals[%d] = %q, want empty", i, v)
+			}
 		}
 	})
 }

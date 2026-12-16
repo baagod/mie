@@ -1,7 +1,6 @@
 package bind
 
 import (
-	"cmp"
 	"errors"
 	"mime"
 	"net/http"
@@ -15,7 +14,8 @@ import (
 // 传 0 不会回落到该默认值，文件部分会直接写盘，非文件字段仍可使用额外额度。
 const (
 	multipartMemory  = 32 << 20
-	maxPoolablePairs = 64    // 超过上限不回池且转 map 查表，防池膨胀与 O(F*N) 退化
+	maxPoolablePairs = 64    // 超过上限转 map 查表，防 O(F*N) 退化
+	maxPoolableCap   = 72    // growslice 在 33~64 对时会按 size class 扩到 cap=71，回池上限取 72 防空转
 	maxQueryParams   = 10000 // 与 net/url.ParseQuery 的默认参数上限一致
 )
 
@@ -28,16 +28,18 @@ type kvBag struct {
 	m  url.Values
 }
 
-// parse 对齐 net/url.ParseQuery 的默认语义：先限制参数总数，分号或 % 转义错误记首个错误并跳过该段，
-// 其余段照常收集，一个坏参数不会连带丢掉合法参数；整串不含 %/+ 时零分配。
+// parse 对齐 net/url.ParseQuery 的校验规则（参数上限、禁止未转义分号与非法 % 转义），
+// 遇错立即清空并中止，不留半截参数；整串不含 %/+ 时零分配。
 func (b *kvBag) parse(raw string) (err error) {
 	b.kv, b.m = b.kv[:0], nil
 	if len(raw) >= maxQueryParams && strings.Count(raw, "&")+1 > maxQueryParams {
 		return errors.New("number of URL query parameters exceeded limit")
 	}
 
-	// 对齐 net/url.ParseQuery 禁止未转义分号（防代理与后端参数走私）。整串不含 ';' 时跳过逐段检查。
-	hasSemi := strings.IndexByte(raw, ';') >= 0
+	// 对齐 net/url.ParseQuery 禁止未转义分号（防代理与后端参数走私），整串预扫遇错即停。
+	if strings.IndexByte(raw, ';') >= 0 {
+		return errors.New("invalid semicolon separator in query")
+	}
 
 	// 整串不含 '% +' 时跳过逐项 url.QueryUnescape。
 	// 拆成多次 IndexByte 走 SIMD 汇编，快于 IndexAny/ContainsAny 逐字节查表与手写单循环。
@@ -54,27 +56,19 @@ func (b *kvBag) parse(raw string) (err error) {
 			continue
 		}
 
-		if hasSemi && strings.IndexByte(seg, ';') >= 0 {
-			if err == nil {
-				err = errors.New("invalid semicolon separator in query")
-			}
-			continue
-		}
-
 		k, v := seg, ""
 		if i := strings.IndexByte(seg, '='); i >= 0 {
 			k, v = seg[:i], seg[i+1:]
 		}
 
 		if hasEscape {
-			var e error
-			if k, e = url.QueryUnescape(k); e != nil {
-				err = cmp.Or(err, e)
-				continue
+			if k, err = url.QueryUnescape(k); err != nil {
+				b.kv, b.m = b.kv[:0], nil
+				return
 			}
-			if v, e = url.QueryUnescape(v); e != nil {
-				err = cmp.Or(err, e)
-				continue
+			if v, err = url.QueryUnescape(v); err != nil {
+				b.kv, b.m = b.kv[:0], nil
+				return
 			}
 		}
 
@@ -87,7 +81,7 @@ func (b *kvBag) parse(raw string) (err error) {
 		}
 	}
 
-	return err
+	return
 }
 
 // promote 在扁平切片触及 maxPoolablePairs 上限时升级为 url.Values，并写入触发溢出的第 65 对。
@@ -120,7 +114,7 @@ func (b *kvBag) lookup(name string, buf *[]string) ([]string, bool) {
 
 // reset 清空内容并仅保留小容量切片供 Ctx 池复用。
 func (b *kvBag) reset() kvBag {
-	if cap(b.kv) > maxPoolablePairs {
+	if cap(b.kv) > maxPoolableCap {
 		return kvBag{}
 	}
 	clear(b.kv[:cap(b.kv)])
@@ -131,7 +125,7 @@ func (b *kvBag) reset() kvBag {
 type FormCache struct {
 	Body         func() ([]byte, error)
 	q, f         kvBag
-	vals         []string // 复用查询缓冲，跨请求随 Ctx 池化（cap <= maxPoolablePairs）
+	vals         []string // 复用查询缓冲，跨请求随 Ctx 池化（cap <= maxPoolableCap）
 	ct           string
 	err          error
 	qDone, fDone bool
@@ -140,7 +134,7 @@ type FormCache struct {
 // Reset 清空本次请求状态，保留小容量切片供 Ctx 池复用。
 func (c *FormCache) Reset() FormCache {
 	var vals []string
-	if cap(c.vals) <= maxPoolablePairs {
+	if cap(c.vals) <= maxPoolableCap {
 		clear(c.vals[:cap(c.vals)])
 		vals = c.vals[:0]
 	}
@@ -154,41 +148,49 @@ func (c *FormCache) Type(ct string) *FormCache {
 }
 
 // Get 取出同名参数并转换为 T：文件类型只查 multipart 文件，其余按 query、form 优先级取第一个命中的值。
-// 请求解析失败记在缓存上由 Decode 统一报，这里只返回值转换的错误。
+// 请求解析失败时返回错误且不回退读 body。
 func (c *FormCache) Get[T any](r *http.Request, name string) (v T, err error) {
 	if fileKind(reflect.TypeFor[T]()) {
-		if c.parseForm(r); r.MultipartForm != nil {
+		if err = c.parseForm(r); err != nil {
+			return
+		}
+		if r.MultipartForm != nil {
 			err = setFiles(reflect.ValueOf(&v).Elem(), r.MultipartForm.File[name])
 		}
 		return
 	}
 
-	c.parseQuery(r)
+	if err = c.parseQuery(r); err != nil {
+		return
+	}
+
 	ss, ok := c.q.lookup(name, &c.vals)
 	if !ok {
-		c.parseForm(r)
+		if err = c.parseForm(r); err != nil {
+			return
+		}
 		ss, _ = c.f.lookup(name, &c.vals)
 	}
 
 	return parse[T](ss)
 }
 
-// parseQuery 解析 URL 参数并缓存；错误存入 err，不打断 Get 取值。
-func (c *FormCache) parseQuery(r *http.Request) {
-	if c.qDone {
-		return
+// parseQuery 解析 URL 参数并缓存，返回解析错误；已解析过时直接返回缓存的错误。
+func (c *FormCache) parseQuery(r *http.Request) error {
+	if !c.qDone {
+		if c.qDone = true; r.URL.RawQuery != "" && c.err == nil {
+			c.err = c.q.parse(r.URL.RawQuery)
+		}
 	}
-	if c.qDone = true; r.URL.RawQuery != "" && c.err == nil {
-		c.err = c.q.parse(r.URL.RawQuery)
-	}
+	return c.err
 }
 
 // parseForm 解析 body 并缓存表单值；query 由调用方按需通过 parseQuery 取。
 // x-www-form-urlencoded 先复用中间件已解析的 r.PostForm；没有时再看 Body 回调的缓存字节，
 // 避免与 Ctx.Body 争抢一次性流。multipart 仍走 ParseMultipartForm 落盘，不整块读入内存。
-func (c *FormCache) parseForm(r *http.Request) {
+func (c *FormCache) parseForm(r *http.Request) error {
 	if c.fDone || c.err != nil {
-		return
+		return c.err
 	}
 
 	// 经 Ctx.Bind 调用时已由 c.form.Type(c.ContentType(true)) 注入；
@@ -218,11 +220,12 @@ func (c *FormCache) parseForm(r *http.Request) {
 			c.err = r.ParseForm()
 			c.f.m = r.PostForm
 		default:
-			if b, err := c.Body(); err != nil {
-				c.err = err
-			} else if len(b) > 0 {
+			var b []byte
+			if b, c.err = c.Body(); c.err == nil && len(b) > 0 {
 				c.err = c.f.parse(string(b))
 			}
 		}
 	}
+
+	return c.err
 }
