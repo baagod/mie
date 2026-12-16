@@ -140,7 +140,7 @@ func TestBindSliceAndArray(t *testing.T) {
 		N    [2]int   `form:"n"`
 	}
 
-	var v in
+	v := in{N: [2]int{10, 20}} // 预填充以锁定短输入前会清零尾部残留
 	if err := Decode[in](httptest.NewRequest(http.MethodGet, "/?tag=a&tag=b&n=1", nil), &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
@@ -255,6 +255,30 @@ func TestDecodeCookie(t *testing.T) {
 		}
 		if gotHuge.SID != "" {
 			t.Fatalf("huge Cookie SID = %q, want empty", gotHuge.SID)
+		}
+
+		// 多行 Cookie 头必须跨行累加计数：两行合计 3000 正常解析，3001 整体忽略。
+		half := maxCookies / 2
+		multiAtLimit := httptest.NewRequest(http.MethodGet, "/", nil)
+		multiAtLimit.Header.Add("Cookie", strings.Repeat("k=v;", half-1)+"k=v")
+		multiAtLimit.Header.Add("Cookie", strings.Repeat("k=v;", half-1)+"sid=ok")
+		var gotMultiLimit cookieIn
+		if err := Decode(multiAtLimit, &gotMultiLimit, nil, nil); err != nil {
+			t.Fatalf("Decode multiAtLimit err = %v", err)
+		}
+		if gotMultiLimit.SID != "ok" {
+			t.Fatalf("multiAtLimit Cookie SID = %q, want ok", gotMultiLimit.SID)
+		}
+
+		multiHuge := httptest.NewRequest(http.MethodGet, "/", nil)
+		multiHuge.Header.Add("Cookie", strings.Repeat("k=v;", half)+"k=v")
+		multiHuge.Header.Add("Cookie", strings.Repeat("k=v;", half-1)+"sid=ok")
+		var gotMultiHuge cookieIn
+		if err := Decode(multiHuge, &gotMultiHuge, nil, nil); err != nil {
+			t.Fatalf("Decode multiHuge err = %v", err)
+		}
+		if gotMultiHuge.SID != "" {
+			t.Fatalf("multiHuge Cookie SID = %q, want empty", gotMultiHuge.SID)
 		}
 
 		// 缺少 "="、反斜杠、孤立双引号与内嵌引号属于 RFC 6265 非法片段/字节，应被过滤且不覆盖原值

@@ -485,3 +485,17 @@ func TestCommitPromotesInformationalStatus(t *testing.T) {
 		t.Fatalf("StatusCode = %d, want %d", got, http.StatusOK)
 	}
 }
+
+func TestWriteStringDiscardsDuringMuxTakeover(t *testing.T) {
+	rec := httptest.NewRecorder()
+	c := newTestCtx(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	c.W.mux.discard = true
+
+	n, err := c.W.WriteString("404 page not found\n")
+	if err != nil || n != len("404 page not found\n") {
+		t.Fatalf("WriteString = (%d, %v), want (%d, nil)", n, err, len("404 page not found\n"))
+	}
+	if c.W.written || rec.Body.Len() != 0 {
+		t.Fatalf("discarded WriteString leaked: written=%v body=%q", c.W.written, rec.Body.String())
+	}
+}

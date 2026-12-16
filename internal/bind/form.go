@@ -123,7 +123,7 @@ func (b *kvBag) reset() kvBag {
 	if cap(b.kv) > maxPoolablePairs {
 		return kvBag{}
 	}
-	clear(b.kv)
+	clear(b.kv[:cap(b.kv)])
 	return kvBag{kv: b.kv[:0]}
 }
 

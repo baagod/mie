@@ -99,8 +99,11 @@ func (w *ResponseWriter) Write(p []byte) (int, error) {
 	return w.track(func() (int, error) { return w.w.Write(p) })
 }
 
-// WriteString 写字符串响应体。
+// WriteString 写字符串响应体；接管期间丢弃默认错误体。
 func (w *ResponseWriter) WriteString(s string) (int, error) {
+	if w.mux.discard {
+		return len(s), nil
+	}
 	return w.track(func() (int, error) { return io.WriteString(w.w, s) })
 }
 

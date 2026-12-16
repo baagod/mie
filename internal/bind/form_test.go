@@ -371,6 +371,24 @@ func TestKVBagQueryParamLimit(t *testing.T) {
 		t.Fatalf("over-limit query kept values: map=%v kv=%v", bag.m, bag.kv)
 	}
 
+	// 精确 len(raw) == maxQueryParams（10000 个 "&" 产生 10001 段）必须触发上限，锁定 >= 而非 >。
+	if err := bag.parse(strings.Repeat("&", maxQueryParams)); err == nil || err.Error() != "number of URL query parameters exceeded limit" {
+		t.Fatalf("parse 10000 ampersands = %v, want query parameter limit error", err)
+	}
+
+	// 超限 parse 把 len 截成 0 后，reset 仍必须清空底层数组，防止旧请求键值指针残留。
+	var pooled kvBag
+	if err := pooled.parse("secret=token&a=1"); err != nil {
+		t.Fatalf("parse pooled = %v", err)
+	}
+	_ = pooled.parse(strings.Repeat("&", maxQueryParams))
+	pooled = pooled.reset()
+	for i, item := range pooled.kv[:cap(pooled.kv)] {
+		if item.k != "" || item.v != "" {
+			t.Fatalf("pooled backing array[%d] = %+v, want zeroed", i, item)
+		}
+	}
+
 	type in struct {
 		A string `form:"a"`
 	}
@@ -579,5 +597,26 @@ func BenchmarkKVBagShortQuery(b *testing.B) {
 		if _, ok := bag.lookup("page", &buf); !ok {
 			b.Fatal("page missing")
 		}
+	}
+}
+
+func TestDecodePointerStringSliceIsolatedAcrossReset(t *testing.T) {
+	type in struct {
+		Tags *[]string `form:"tag"`
+	}
+
+	var fc FormCache
+	var first in
+	if err := Decode(httptest.NewRequest(http.MethodGet, "/?tag=a&tag=b", nil), &first, &fc, nil); err != nil {
+		t.Fatalf("first Decode = %v", err)
+	}
+	fc = fc.Reset()
+
+	var second in
+	if err := Decode(httptest.NewRequest(http.MethodGet, "/?tag=x&tag=y", nil), &second, &fc, nil); err != nil {
+		t.Fatalf("second Decode = %v", err)
+	}
+	if first.Tags == nil || len(*first.Tags) != 2 || (*first.Tags)[0] != "a" || (*first.Tags)[1] != "b" {
+		t.Fatalf("first.Tags = %v, want [a b] isolated from FormCache.Reset", first.Tags)
 	}
 }
