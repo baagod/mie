@@ -10,7 +10,9 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 - **未提交的 2xx/3xx 错误重新记为 ERROR。** 处理器或错误处理器返回错误却没有提交错误响应时，访问日志曾被降到 Trace 或静默；现在仍保留实际状态码，并记 Error 与错误值。
 - **异常收尾的访问日志保留最初的 panic。** 响应已提交或 `RecoverHandler` 自己 panic 时，访问日志曾记录中止信号或次生 panic，覆盖真正的根因；现在记最初的 panic 值，重新抛出的值不变。
 
-`kvBag` 的 10000 个 query 参数上限是固定的，不读取 `GODEBUG=urlmaxqueryparams=...`；调整该开关时，标准库解析与 mie 绑定可能采用不同上限。
+### Changed
+
+- **`kvBag` 的 10000 个 query 参数上限为固定值**：不读取 `GODEBUG=urlmaxqueryparams=...`；调整该开关时，标准库解析与 mie 绑定可能采用不同上限。
 
 ## [0.15.0] - 2026-12-09
 
