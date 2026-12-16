@@ -26,6 +26,7 @@ func (e *Error) Unwrap() error {
 
 // Is 判断目标是否为同状态码与文案的 *Error；目标自身含根因时，要求根因也匹配。
 func (e *Error) Is(target error) bool {
+	//goland:noinspection GoTypeAssertionOnErrors
 	t, ok := target.(*Error)
 	if !ok || e == nil || t == nil {
 		return false
@@ -38,6 +39,7 @@ func (e *Error) Wrap(err error) *Error {
 	if e == nil {
 		return nil
 	}
+	//goland:noinspection GoDirectComparisonOfErrors
 	if err = nilErr(err); err == nil || err == e {
 		return e
 	}
@@ -50,6 +52,39 @@ func NewError(code int, text ...string) *Error {
 		return &Error{Status: code, Text: text[0]}
 	}
 	return &Error{Status: code, Text: http.StatusText(code)}
+}
+
+// unwrapCause 递归剥离错误树中所有带根因的 *Error 壳，返回最底层根因；
+// 第二个返回值表示树中至少剥离过一层 *Error。
+func unwrapCause(err error) (error, bool) {
+	switch e := err.(type) {
+	case *Error:
+		if e != nil && e.err != nil {
+			c, _ := unwrapCause(e.err)
+			return c, true
+		}
+	case interface{ Unwrap() []error }:
+		subs := e.Unwrap()
+		var out []error
+		for i, sub := range subs {
+			c, hit := unwrapCause(sub)
+			if hit && out == nil {
+				out = make([]error, len(subs))
+				copy(out, subs[:i])
+			}
+			if out != nil {
+				out[i] = c
+			}
+		}
+		if out != nil {
+			return errors.Join(out...), true
+		}
+	case interface{ Unwrap() error }:
+		if c, ok := unwrapCause(e.Unwrap()); ok {
+			return c, true
+		}
+	}
+	return err, false
 }
 
 // Status* 是各 HTTP 状态码的 Error 快捷构造；text 省略时用 http.StatusText(code)，
