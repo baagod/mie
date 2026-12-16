@@ -184,13 +184,21 @@ func (c *Ctx) writeError(err error) {
 		panic(fmt.Sprintf("mie: invalid error status code %v", status))
 	}
 
+	wh := c.W.Header()
+	delete(wh, HeaderContentLength) // 清旧长度防帧错位（205 不会被 net/http 自动删）
+
 	// 204 / 205 / 304 无响应体，直接写状态码返回，不额外塞 text/plain 头。
 	if status == http.StatusResetContent || status == http.StatusNoContent || status == http.StatusNotModified {
 		c.W.WriteHeader(status)
 		return
 	}
 
-	wh := c.W.Header()
+	// 删掉压缩、下载和分片头，避免客户端拿错误纯文本去解压或当附件下载（416 合法携带总长除外）。
+	delete(wh, HeaderContentEncoding)
+	delete(wh, HeaderContentDisposition)
+	if status != http.StatusRequestedRangeNotSatisfiable {
+		delete(wh, HeaderContentRange) // 非 416 错误删掉旧分片头；416 需保留以告知资源总长
+	}
 	wh[HeaderContentType] = []string{MIMEText}
 	wh[HeaderXContentTypeOptions] = []string{MIMEContentTypeNosniff}
 	c.W.WriteHeader(status)
@@ -208,8 +216,8 @@ func (c *Ctx) Out[T any](v T) T {
 	return v
 }
 
-func (c *Ctx) write(v any) (err error) {
-	switch v := v.(type) {
+func (c *Ctx) write(p any) (err error) {
+	switch v := p.(type) {
 	case string:
 		_, err = c.W.WriteString(v)
 	case []byte:

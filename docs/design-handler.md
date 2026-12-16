@@ -190,11 +190,11 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 
 - handler error、bind error 都交给 `Config.ErrorHandler`，最终由 `writeError` 写响应（唯一错误出口）。
 - bind 错误：来源绑定失败 400；解码器返回的 `*Error` 原样返回，其余解码失败 400；不支持的 `Content-Type` 415；`http.MaxBytesReader` 超限由 `Ctx.Body()` 映射 413；其它读取错误（连接中断等）500。
-- panic 走 `Config.RecoverHandler`。
-- 404/405 被钩子接管后，响应头归钩子：`http.Error` 预置的 `text/plain; charset=utf-8` 与 `nosniff` 会保留。`NoMatchHandler` 或在它之后触发的 `RecoverHandler` 想用 `c.Send` 写 JSON，要先 `c.Type(mie.MIMEJSON)`，否则 `Send` 按 `text/plain` 找不到编码器，转 500。
+- panic 走 `Config.RecoverHandler`；响应未提交时，进入钩子前按头名清除表示层、缓存、Cookie 与重定向等 17 个响应头——不区分设置方，中间件预设的同名头也会清掉；其余头（如 CORS、`Vary`、追踪与安全头）及原状态码保留。
+- 404/405 被钩子接管后，响应头归钩子：`http.Error` 预置的 `text/plain; charset=utf-8` 与 `nosniff` 会保留。`NoMatchHandler` 想用 `c.Send` 写 JSON，要先 `c.Type(mie.MIMEJSON)`，否则 `Send` 按 `text/plain` 找不到编码器，转 500（在其后触发 panic 进入 `RecoverHandler` 时，`Content-Type` 已由上条清理）。
 - 响应已提交（状态或 body 已写出）后再返回错误属于 handler 违约：状态码与 `Content-Type` 不再改变，也不再把错误文本写进响应体；只记 warning 日志，访问日志记 Error。
 - 204 / 205 / 304 错误响应没有 body：只写状态码，不设置 `text/plain` 与 `nosniff`。
-- 未提交时，错误体固定为 `text/plain; charset=utf-8` 加 `nosniff`。调用方设置的 `Content-Type` 会被覆盖，避免错误文本按 HTML/JSON 等类型解释。
+- 未提交时，错误体固定为 `text/plain; charset=utf-8` 加 `nosniff`；写错误体前删除可能预设的旧 `Content-Length`、`Content-Encoding`、`Content-Disposition`、`Content-Range`（416 保留 `Content-Range` 以告知资源总长）：旧长度会帧错位，后三者会让未压缩的纯文本错误体被误解压、当附件下载或误判为部分内容（204/205/304 只删长度即返回）。调用方设置的 `Content-Type` 会被覆盖，其余业务或 `ErrorHandler` 设置的头保留。
 
 ## 5. 应用上下文（TypedRouter）
 

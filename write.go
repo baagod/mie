@@ -203,14 +203,14 @@ func (w *ResponseWriter) track(f func() (int, error)) (int, error) {
 	return f()
 }
 
+// committed 报告响应是否已经不可再写：最终头已写出，或连接已被调用方 Hijack。
+func (w *ResponseWriter) committed() bool {
+	return w.written || w.hijacked
+}
+
 // checkStatus 在状态码越界（<100 或 >999）时 panic，不做静默纠正。
 func checkStatus(code int) {
 	if code < 100 || code > 999 {
 		panic(fmt.Sprintf("mie: invalid status code %v", code))
 	}
-}
-
-// committed 报告响应是否已经不可再写：最终头已写出，或连接已被调用方 Hijack。
-func (w *ResponseWriter) committed() bool {
-	return w.written || w.hijacked
 }

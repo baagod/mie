@@ -306,3 +306,249 @@ func TestPanicJSONKeepsInvalidUTF8(t *testing.T) {
 		t.Fatalf("字段丢了：%+v", got)
 	}
 }
+
+// 未提交前 panic：清掉表示层/缓存/Cookie/重定向脏头，同时保留前置中间件头。
+func TestPanicCleansUncommittedHeadersAndKeepsMiddlewareHeaders(t *testing.T) {
+	r := New()
+	r.Use(func(c *Ctx, _ struct{}) error {
+		c.W.Header().Set(HeaderAccessControlAllowOrigin, "https://app.example.com")
+		c.W.Header().Set(HeaderVary, HeaderOrigin)
+		c.W.Header().Set("X-Request-Id", "req-42")
+		c.W.Header().Set("Content-Security-Policy", "default-src 'self'")
+		return c.Next()
+	})
+	dirtyHeaders := map[string]string{
+		HeaderAge:                "60",
+		HeaderETag:               `"v1"`,
+		HeaderPragma:             "no-cache",
+		HeaderExpires:            "Wed, 21 Oct 2026 07:28:00 GMT",
+		HeaderLocation:           "/other",
+		HeaderSetCookie:          "sid=secret",
+		HeaderLastModified:       "Wed, 21 Oct 2026 07:28:00 GMT",
+		HeaderAcceptRanges:       "bytes",
+		HeaderContentRange:       "bytes 0-9/100",
+		HeaderCacheControl:       "public, max-age=3600",
+		HeaderContentLanguage:    "en-US",
+		HeaderContentLocation:    "/doc.pdf",
+		HeaderContentEncoding:    "gzip",
+		HeaderTransferEncoding:   "chunked",
+		HeaderContentDisposition: `attachment; filename="a.pdf"`,
+	}
+	r.Get("/dirty", func(c *Ctx, _ struct{}) error {
+		c.Status(http.StatusCreated)
+		c.W.Header().Set(HeaderContentType, "application/pdf")
+		c.W.Header().Set(HeaderContentLength, "9999")
+		for k, v := range dirtyHeaders {
+			c.W.Header().Set(k, v)
+		}
+		panic("dirty boom")
+	})
+
+	s := httptest.NewTestServer(t, r)
+	resp, err := s.Client().Get(s.URL + "/dirty")
+	if err != nil {
+		t.Fatalf("GET /dirty: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", resp.StatusCode)
+	}
+	if string(body) != http.StatusText(http.StatusInternalServerError) {
+		t.Fatalf("body = %q, want %q", body, http.StatusText(http.StatusInternalServerError))
+	}
+	for k := range dirtyHeaders {
+		if got := resp.Header.Get(k); got != "" {
+			t.Fatalf("header %s = %q, want cleared", k, got)
+		}
+	}
+	if len(resp.TransferEncoding) != 0 {
+		t.Fatalf("TransferEncoding = %v, want empty", resp.TransferEncoding)
+	}
+	if got := resp.Header.Get(HeaderContentType); got != MIMEText {
+		t.Fatalf("Content-Type = %q, want %q", got, MIMEText)
+	}
+	for k, want := range map[string]string{
+		HeaderAccessControlAllowOrigin: "https://app.example.com",
+		HeaderVary:                     HeaderOrigin,
+		"X-Request-Id":                 "req-42",
+		"Content-Security-Policy":      "default-src 'self'",
+	} {
+		if got := resp.Header.Get(k); got != want {
+			t.Fatalf("middleware header %s = %q, want %q", k, got, want)
+		}
+	}
+}
+
+// 清理发生在 RecoverHandler 之前：自定义 RecoverHandler 写入的头、状态与响应体不被误清。
+func TestPanicCleanRunsBeforeCustomRecoverHandler(t *testing.T) {
+	r := New(Config{
+		RecoverHandler: func(c *Ctx, _ *Panic) error {
+			c.W.Header().Set(HeaderCacheControl, "no-store")
+			return c.Status(http.StatusServiceUnavailable).Send(map[string]string{"err": "down"})
+		},
+	})
+	r.Get("/custom", func(c *Ctx, _ struct{}) error {
+		c.Status(http.StatusCreated)
+		c.W.Header().Set(HeaderContentType, "application/pdf")
+		c.W.Header().Set(HeaderContentLength, "9999")
+		c.W.Header().Set(HeaderSetCookie, "sid=secret")
+		panic("boom")
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/custom", nil))
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	if got := rec.Header().Get(HeaderContentLength); got != "" {
+		t.Fatalf("Content-Length = %q, want cleared", got)
+	}
+	if got := rec.Header().Get(HeaderSetCookie); got != "" {
+		t.Fatalf("Set-Cookie = %q, want cleared", got)
+	}
+	if got := rec.Header().Get(HeaderCacheControl); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	if got := rec.Header().Get(HeaderContentType); got != MIMEJSON {
+		t.Fatalf("Content-Type = %q, want %q", got, MIMEJSON)
+	}
+}
+
+// 普通错误路径：handler 预设 Content-Length 后返回错误（含无体 205），writeError 必须删掉旧 Content-Length。
+func TestWriteErrorDeletesStaleContentLength(t *testing.T) {
+	r := New()
+	r.Get("/bad", func(c *Ctx, _ struct{}) error {
+		c.W.Header().Set(HeaderContentLength, "9999")
+		return Status400BadRequest("bad input")
+	})
+	r.Get("/reset", func(c *Ctx, _ struct{}) error {
+		c.W.Header().Set(HeaderContentLength, "9999")
+		return Status205ResetContent("ignored")
+	})
+
+	s := httptest.NewTestServer(t, r)
+	for _, tc := range []struct {
+		path   string
+		status int
+		body   string
+	}{
+		{"/bad", http.StatusBadRequest, "bad input"},
+		{"/reset", http.StatusResetContent, ""},
+	} {
+		resp, err := s.Client().Get(s.URL + tc.path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("read %s body: %v", tc.path, err)
+		}
+		if resp.StatusCode != tc.status {
+			t.Fatalf("%s status = %d, want %d", tc.path, resp.StatusCode, tc.status)
+		}
+		if string(body) != tc.body {
+			t.Fatalf("%s body = %q, want %q", tc.path, body, tc.body)
+		}
+	}
+}
+
+// 普通错误路径：handler 预设的编码、下载与范围头与纯文本错误体冲突，writeError 必须清掉。
+func TestWriteErrorClearsStaleRepresentationHeaders(t *testing.T) {
+	stale := map[string]string{
+		HeaderContentEncoding:    "gzip",
+		HeaderContentDisposition: `attachment; filename="a.pdf"`,
+		HeaderContentRange:       "bytes 0-9/100",
+	}
+	r := New()
+	r.Get("/bad", func(c *Ctx, _ struct{}) error {
+		for k, v := range stale {
+			c.W.Header().Set(k, v)
+		}
+		return Status400BadRequest("bad input")
+	})
+
+	t.Run("headers", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/bad", nil))
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+		}
+		if got := rec.Body.String(); got != "bad input" {
+			t.Fatalf("body = %q, want %q", got, "bad input")
+		}
+		for k := range stale {
+			if got := rec.Header().Get(k); got != "" {
+				t.Fatalf("header %s = %q, want cleared", k, got)
+			}
+		}
+	})
+
+	t.Run("gzip-client", func(t *testing.T) {
+		// 默认 client 自带 Accept-Encoding: gzip；旧 Content-Encoding 未清时会把纯文本错误体当 gzip 解压。
+		s := httptest.NewTestServer(t, r)
+		resp, err := s.Client().Get(s.URL + "/bad")
+		if err != nil {
+			t.Fatalf("GET /bad: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read body: %v", err)
+		}
+		if string(body) != "bad input" {
+			t.Fatalf("body = %q, want %q", body, "bad input")
+		}
+	})
+}
+
+// 清理按头名生效：中间件在 Next 前预设的 Set-Cookie/Cache-Control 在 panic 时也会清掉。
+func TestPanicClearsMiddlewareSetCleanedHeaders(t *testing.T) {
+	r := New()
+	r.Use(func(c *Ctx, _ struct{}) error {
+		c.W.Header().Set(HeaderSetCookie, "sid=secret")
+		c.W.Header().Set(HeaderCacheControl, "public, max-age=3600")
+		return c.Next()
+	})
+	r.Get("/boom", func(*Ctx, struct{}) error { panic("boom") })
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/boom", nil))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+	for _, k := range []string{HeaderSetCookie, HeaderCacheControl} {
+		if got := rec.Header().Get(k); got != "" {
+			t.Fatalf("header %s = %q, want cleared", k, got)
+		}
+	}
+}
+
+
+// 416 Requested Range Not Satisfiable 合法携带 Content-Range: bytes */<总长>，writeError 不得误删。
+func TestWriteErrorPreserves416ContentRange(t *testing.T) {
+	r := New()
+	r.Get("/range", func(c *Ctx, _ struct{}) error {
+		c.W.Header().Set(HeaderContentRange, "bytes */47022")
+		return Status416RequestedRangeNotSatisfiable("bad range")
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/range", nil))
+
+	if rec.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusRequestedRangeNotSatisfiable)
+	}
+	if got := rec.Header().Get(HeaderContentRange); got != "bytes */47022" {
+		t.Fatalf("Content-Range = %q, want %q", got, "bytes */47022")
+	}
+}
