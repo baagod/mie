@@ -194,6 +194,18 @@ func TestFormCacheGet(t *testing.T) {
 			t.Fatalf("body read = %d, want %d", cb.n, len(body))
 		}
 	})
+
+	t.Run("query 只解析一次", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/?id=7", nil)
+		var c FormCache
+		if got, err := c.Get[int](req, "id"); err != nil || got != 7 {
+			t.Fatalf("first Get = %d/%v, want 7/nil", got, err)
+		}
+		req.URL.RawQuery = "id=99"
+		if got, err := c.Get[int](req, "id"); err != nil || got != 7 {
+			t.Fatalf("second Get = %d/%v, want cached 7/nil", got, err)
+		}
+	})
 }
 
 // 锁定：query 解析失败后，Get 直接返回错误，不再读 body，也不覆盖已缓存的 query 错误。
@@ -587,13 +599,13 @@ func TestFormCachePostFormReuseAndBodyCallback(t *testing.T) {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 		wantErr := errors.New("body read failed")
-		c := FormCache{Body: func() ([]byte, error) { return nil, wantErr }}
+		c := FormCache{Body: func() ([]byte, error) { return []byte("name=alice"), wantErr }}
 		type in struct {
 			Name string `form:"name"`
 		}
 		var dst in
-		if err := Decode(req, &dst, &c, nil); !errors.Is(err, wantErr) {
-			t.Fatalf("Decode err = %v, want %v", err, wantErr)
+		if err := Decode(req, &dst, &c, nil); !errors.Is(err, wantErr) || dst.Name != "" {
+			t.Fatalf("Decode = %q/%v, want empty/%v", dst.Name, err, wantErr)
 		}
 	})
 }
