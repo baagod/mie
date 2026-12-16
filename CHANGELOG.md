@@ -2,11 +2,17 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
-## [Unreleased]
+## [0.18.0] - 2026-12-17
+
+**破坏性变更：移除 15 个已废弃或过时的导出 HTTP 头常量。** 已删除 `HeaderPragma`、`HeaderAcceptCharset`、`HeaderXPermittedCrossDomainPolicies`、`HeaderXUrlScheme`、`HeaderXForwardedSsl`、`HeaderXForwardedProtocol`、`HeaderDPR`、`HeaderWidth`、`HeaderContentDPR`、`HeaderViewportWidth`、`HeaderXDownloadOptions`、`HeaderXDNSPrefetchControl`、`HeaderReportTo`、`HeaderXPingback` 与 `HeaderXRequestedWith`。引用了这些常量的调用方需改用对应的字符串字面量或现代替代头（例如以 `HeaderCacheControl` 替代 `HeaderPragma`）。
 
 ### Added
 
-- **`*mie.Error` 支持内部根因包装（`Wrap` / `Unwrap` / `Is`），访问日志自动输出底层 `cause`。** 处理器可通过 `mie.Status503ServiceUnavailable("服务繁忙").Wrap(err)` 挂载内部错误，直接返回时对外响应只写 `Text` 且 JSON/XML 编解码不序列化内部根因；对内单条 `access` 日志自动剥离错误树中的 `*Error` 壳写入 `cause` 属性，并支持标准库 `errors.Is` 与 `errors.AsType` 穿透。
+- **`*mie.Error` 支持内部根因包装（`Wrap`、`Unwrap`、`Is`），访问日志自动输出底层 `cause`。** 处理器可调用 `mie.Status503ServiceUnavailable("服务繁忙").Wrap(err)` 挂载底层错误。`Wrap` 返回新 `*Error` 实例，原哨兵不变且可并发复用，重复调用会替换旧根因。直接返回 `*Error` 或 `Wrap` 结果时，对外响应只写 `Text`，JSON 与 XML 编解码不序列化内部根因；外层套 `fmt.Errorf` 或 `errors.Join` 时，响应仍按标准库 `Error()` 拼接外层前缀或兄弟错误，但内部根因不泄露。`Ctx.logAccess` 会递归剥离单链与 `errors.Join` 错误树中的 `*Error` 壳，在单条 `access` 日志写入 `cause` 属性，同时支持标准库 `errors.Is` 与 `errors.AsType` 穿透。
+
+### Removed
+
+- **响应未提交时 panic 不再清理 `Pragma` 响应头。** 随 `HeaderPragma` 移除，`handlePanic` 在进入 `RecoverHandler` 前清理的响应头由 17 个缩减为 16 个。若业务仍会设置 `Pragma`，需在 `RecoverHandler` 中自行删除。
 
 ## [0.17.1] - 2026-12-17
 
