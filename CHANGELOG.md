@@ -2,7 +2,7 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
-## [0.17.1] - 2026-12-16
+## [0.17.1] - 2026-12-17
 
 ### Fixed
 
