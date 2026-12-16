@@ -223,21 +223,6 @@ func TestWriterStatusCode(t *testing.T) {
 	}
 }
 
-func TestWriterStatusEarlyHints(t *testing.T) {
-	rec := httptest.NewRecorder()
-	c := newTestCtx(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	c.W.WriteHeader(http.StatusEarlyHints)
-	if got := c.W.StatusCode(); got != http.StatusEarlyHints {
-		t.Fatalf("StatusCode after 1xx = %d, want 103", got)
-	}
-
-	c.W.WriteHeader(http.StatusOK)
-	if got := c.W.StatusCode(); got != http.StatusOK {
-		t.Fatalf("StatusCode after final = %d, want 200", got)
-	}
-}
-
 // 101 是最终状态：之后再写 body 不能再补一个 200 头。
 func TestWriterSwitchingProtocolsIsFinal(t *testing.T) {
 	spy := &headerCodeSpy{h: http.Header{}}

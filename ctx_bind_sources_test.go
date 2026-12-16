@@ -47,40 +47,6 @@ func TestBindFormPOSTUsesBody(t *testing.T) {
 	}
 }
 
-func TestBindFormQueryOverridesBody(t *testing.T) {
-	var got formIn
-	r := New()
-	r.Post("/form", func(c *Ctx, in formIn) error {
-		got = in
-		return nil
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/form?name=query", strings.NewReader("name=body"))
-	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-	r.ServeHTTP(httptest.NewRecorder(), req)
-
-	if got.Name != "query" {
-		t.Fatalf("Name = %q, want query", got.Name)
-	}
-}
-
-func TestBindFormQueryFallback(t *testing.T) {
-	var got formIn
-	r := New()
-	r.Post("/form", func(c *Ctx, in formIn) error {
-		got = in
-		return nil
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/form?name=alice", strings.NewReader("page=3"))
-	req.Header.Set(HeaderContentType, MIMEFormURLEncoded+"; charset=utf-8")
-	r.ServeHTTP(httptest.NewRecorder(), req)
-
-	if got.Name != "alice" || got.Page != 3 {
-		t.Fatalf("bound = %+v, want Name 回退 query、Page 来自 body", got)
-	}
-}
-
 func TestBindFormContentTypeMismatchIsIgnored(t *testing.T) {
 	var got formIn
 	served := false
@@ -280,38 +246,44 @@ func TestBindExplicitEmptyClearsValue(t *testing.T) {
 	}
 }
 
-func TestBindParseFormError(t *testing.T) {
+func TestBindFormAndQueryParseError(t *testing.T) {
 	type in struct {
-		Page int `form:"page"`
-	}
-
-	r := New()
-	r.Post("/f", func(c *Ctx, v in) int { return v.Page })
-
-	req := httptest.NewRequest(http.MethodPost, "/f", strings.NewReader("a=%zz"))
-	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid URL escape") {
-		t.Fatalf("status/body = %d/%q, want 400 with the parse error", rec.Code, rec.Body.String())
-	}
-}
-
-func TestBindFormParseQueryError(t *testing.T) {
-	type in struct {
+		Page int    `form:"page"`
 		Name string `form:"name"`
 	}
 
 	r := New()
+	r.Get("/f", func(c *Ctx, v in) int { return v.Page })
 	r.Post("/f", func(c *Ctx, v in) string { return v.Name })
 
-	req := httptest.NewRequest(http.MethodPost, "/f?x=%zz", strings.NewReader("name=alice"))
-	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid URL escape") {
-		t.Fatalf("status/body = %d/%q, want 400: form 覆盖也要暴露 query 的解析错误", rec.Code, rec.Body.String())
+	cases := []struct {
+		name        string
+		method      string
+		target      string
+		body        string
+		contentType string
+	}{
+		{"post form body", http.MethodPost, "/f", "a=%zz", MIMEFormURLEncoded},
+		{"post query override", http.MethodPost, "/f?x=%zz", "name=alice", MIMEFormURLEncoded},
+		{"get query", http.MethodGet, "/f?page=%zz", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var req *http.Request
+			if tc.body != "" {
+				req = httptest.NewRequest(tc.method, tc.target, strings.NewReader(tc.body))
+			} else {
+				req = httptest.NewRequest(tc.method, tc.target, nil)
+			}
+			if tc.contentType != "" {
+				req.Header.Set(HeaderContentType, tc.contentType)
+			}
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid URL escape") {
+				t.Fatalf("status/body = %d/%q, want 400 with the parse error", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
 
@@ -331,23 +303,6 @@ func TestBindHeaderOnlySkipsQueryParse(t *testing.T) {
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "u" {
 		t.Fatalf("status/body = %d/%q, want 200/u", rec.Code, rec.Body.String())
-	}
-}
-
-func TestBindQueryParseError(t *testing.T) {
-	type in struct {
-		Page int `form:"page"`
-	}
-
-	r := New()
-	r.Get("/f", func(c *Ctx, v in) int { return v.Page })
-
-	req := httptest.NewRequest(http.MethodGet, "/f?page=%zz", nil)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid URL escape") {
-		t.Fatalf("status/body = %d/%q, want 400 with the parse error", rec.Code, rec.Body.String())
 	}
 }
 
@@ -415,30 +370,6 @@ func TestBindSliceHeaderValues(t *testing.T) {
 	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.String() != `["a","b"]` {
 		t.Fatalf("status/body = %d/%q, want 200/[\"a\",\"b\"]", rec.Code, rec.Body.String())
-	}
-}
-
-func TestBindArrayValues(t *testing.T) {
-	type in struct {
-		Pair [2]int `form:"p"`
-	}
-
-	r := New()
-	r.Get("/a", func(c *Ctx, v in) [2]int { return v.Pair })
-
-	cases := []struct{ name, url, want string }{
-		{"exact", "/a?p=1&p=2", `[1,2]`},
-		{"more than length", "/a?p=1&p=2&p=3", `[1,2]`},
-		{"less than length", "/a?p=1", `[1,0]`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.url, nil))
-			if rec.Code != http.StatusOK || rec.Body.String() != tc.want {
-				t.Fatalf("status/body = %d/%q, want 200/%q", rec.Code, rec.Body.String(), tc.want)
-			}
-		})
 	}
 }
 

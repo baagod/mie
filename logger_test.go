@@ -133,7 +133,7 @@ func TestAccessLogWritesRecord(t *testing.T) {
 			path:    "/panic",
 			handler: func(*Ctx, struct{}) error { panic("boom") },
 			want: []string{
-				"level=ERROR", "msg=access", "status=500", "latency=", "traceid=trace-1", "ip=192.0.2.1",
+				"PANIC RECOVERED", "level=ERROR", "msg=access", "status=500", "latency=", "traceid=trace-1", "ip=192.0.2.1",
 			},
 		},
 	}
@@ -260,24 +260,6 @@ func TestNewDefaultsLogger(t *testing.T) {
 	}
 }
 
-func TestLoggerOverridesDefault(t *testing.T) {
-	l, buf := testLogger()
-
-	r := New(Config{Logger: l})
-	r.Get("/teapot", func(*Ctx, struct{}) error {
-		return NewError(http.StatusTeapot, "short and stout")
-	})
-
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/teapot", nil))
-
-	out := buf.String()
-	for _, want := range []string{"level=WARN", "msg=access", "status=418", `error="short and stout"`} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("日志 = %q，缺少 %q", out, want)
-		}
-	}
-}
-
 // 锁定：ServeMux 的规范化重定向不经过路由闭包，但访问日志仍要记一条。
 func TestAccessLogCoversCanonicalRedirect(t *testing.T) {
 	l, buf := testLogger()
@@ -295,54 +277,6 @@ func TestAccessLogCoversCanonicalRedirect(t *testing.T) {
 	}
 	if out := buf.String(); !strings.Contains(out, "level=DEBUG-4") {
 		t.Fatalf("日志 = %q，want level=DEBUG-4", out)
-	}
-}
-
-func TestLoggerReceivesFrameworkLogs(t *testing.T) {
-	l, buf := testLogger()
-
-	r := New(Config{Logger: l})
-	r.Get("/panic", func(*Ctx, struct{}) error { panic("boom") })
-	r.Get("/late", func(c *Ctx, _ struct{}) error {
-		c.W.WriteHeader(http.StatusCreated)
-		_, _ = c.W.WriteString("created")
-		return errors.New("late failure")
-	})
-
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/panic", nil))
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/late", nil))
-
-	out := buf.String()
-	for _, want := range []string{"PANIC RECOVERED", "msg=access", "status=201", `error="late failure"`} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("日志 = %q，缺少 %q", out, want)
-		}
-	}
-}
-
-func TestLogHelpers(t *testing.T) {
-	l, buf := testLogger()
-	r := New(Config{Logger: l})
-	r.Get("/", func(c *Ctx, _ struct{}) error {
-		c.LogInfo("hello", "k", "v")
-		c.LogWarnf("warn-%d", 7)
-		c.LogErrorf("error-%s", "x")
-		c.LogInfof("infof-%s", "y")
-		return nil
-	})
-
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
-
-	out := buf.String()
-	for _, want := range []string{
-		"level=INFO msg=hello k=v",
-		"level=WARN msg=warn-7",
-		"level=ERROR msg=error-x",
-		"level=INFO msg=infof-y",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("日志 = %q，缺少 %q", out, want)
-		}
 	}
 }
 

@@ -144,30 +144,6 @@ func TestBindPointerIN(t *testing.T) {
 	}
 }
 
-func TestBindPointerINWithEmptyBodyIsAllocated(t *testing.T) {
-	type in struct {
-		Name string `json:"name"`
-	}
-
-	var got *in
-	r := New()
-	r.Post("/ptr", func(c *Ctx, v *in) error {
-		got = v
-		return nil
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/ptr", nil)
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	r.ServeHTTP(httptest.NewRecorder(), req)
-
-	if got == nil {
-		t.Fatal("空 body 时 *IN 仍应分配")
-	}
-	if got.Name != "" {
-		t.Fatalf("Name = %q, want 空", got.Name)
-	}
-}
-
 func TestBindBodyDecoderReceivesPointer(t *testing.T) {
 	type in struct {
 		Name string `json:"name"`

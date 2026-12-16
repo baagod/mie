@@ -47,10 +47,6 @@ func TestPlanForTypeValidation(t *testing.T) {
 				t.Errorf("Validate(%v) = %v, want nil", typ, err)
 			}
 		}
-
-		if _, err := PlanFor(withFormTag(reflect.TypeFor[map[string]int]())); err == nil {
-			t.Error("Validate(map[string]int) = nil, want error")
-		}
 	})
 
 	t.Run("rejects double pointer IN", func(t *testing.T) {

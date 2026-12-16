@@ -1,7 +1,6 @@
 package bind
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"mime/multipart"
@@ -154,21 +153,7 @@ func TestFormCacheGet(t *testing.T) {
 	})
 
 	t.Run("file 不查 query", func(t *testing.T) {
-		var body bytes.Buffer
-		mw := multipart.NewWriter(&body)
-		part, err := mw.CreateFormFile("upload", "a.txt")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := part.Write([]byte("hi")); err != nil {
-			t.Fatal(err)
-		}
-		if err := mw.Close(); err != nil {
-			t.Fatal(err)
-		}
-
-		req := httptest.NewRequest(http.MethodPost, "/?upload=query", &body)
-		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req := multipartWithFiles(t, "/?upload=query", "upload", "a.txt")
 
 		var c FormCache
 		fh, err := c.Get[*multipart.FileHeader](req, "upload")

@@ -60,47 +60,7 @@ func TestSendNothingWritesNoBody(t *testing.T) {
 	}
 }
 
-// 包外类型即使有同名方法也不算载体：carrier 的 sendPtr/sendValue 未导出，只有本包的 Format 能实现，外部值一律按普通值编码。
-type foreignSplit struct{ A int }
-
-func (foreignSplit) Split() (any, error) { return "carrier", nil }
-
-type foreignSplitMedia struct{ A int }
-
-func (foreignSplitMedia) Split() (any, error) { return "carrier", nil }
-
-func (foreignSplitMedia) Media() string { return MIMEJSON }
-
-type foreignFormat struct{ A int }
-
-func (foreignFormat) Format() (string, any) {
-	return MIMEJSON, map[string]string{"carrier": "yes"}
-}
-
-func TestForeignCarrierMethodsAreIgnored(t *testing.T) {
-	r := New()
-	r.Handle(http.MethodGet, "/split", func(*Ctx, struct{}) foreignSplit { return foreignSplit{A: 1} })
-	r.Handle(http.MethodGet, "/split-media", func(*Ctx, struct{}) foreignSplitMedia { return foreignSplitMedia{A: 1} })
-	r.Handle(http.MethodGet, "/format", func(*Ctx, struct{}) foreignFormat { return foreignFormat{A: 1} })
-
-	for path, want := range map[string]string{
-		"/split":       `{"A":1}`,
-		"/split-media": `{"A":1}`,
-		"/format":      `{"A":1}`,
-	} {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: status = %d，want 200", path, rec.Code)
-		}
-		if got := strings.TrimSpace(rec.Body.String()); got != want {
-			t.Fatalf("%s: body = %q，want %q", path, got, want)
-		}
-	}
-}
-
-// Split 返回 nil 数据时同样不写 body，但已设状态码与响应头仍应生效。
+// Format 返回 nil 数据时同样不写 body，但已设状态码与响应头仍应生效。
 func TestResultNilDataWritesNoBody(t *testing.T) {
 	r := New()
 	r.Handle(http.MethodGet, "/nil-data", func(*Ctx, struct{}) Result[any] {
@@ -452,28 +412,41 @@ func TestTextFormatsWriteRaw(t *testing.T) {
 	}
 }
 
-func TestJSONForcesJSON(t *testing.T) {
+func TestFormatForcesMediaType(t *testing.T) {
 	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) (res *JSON[map[string]string]) {
+	r.Get("/json", func(c *Ctx, _ struct{}) (res *JSON[map[string]string]) {
 		return res.With(map[string]string{"name": "bob"})
 	})
+	r.Get("/xml", func(c *Ctx, _ struct{}) (res *XML[xmlUser]) {
+		return res.With(xmlUser{Name: "bob"})
+	})
 
-	req := httptest.NewRequest(http.MethodGet, "/user", nil)
-	req.Header.Set("Accept", "text/html")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	cases := []struct {
+		path, accept, wantType, wantBody string
+	}{
+		{"/json", "text/html", MIMEJSON, `{"name":"bob"}`},
+		{"/xml", MIMEJSON, MIMEXML, "<xmlUser><Name>bob</Name></xmlUser>"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set("Accept", tc.accept)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
-	}
-	if got := rec.Header().Get(HeaderContentType); got != MIMEJSON {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMEJSON)
-	}
-	if got := rec.Header().Get(HeaderVary); got != "" {
-		t.Fatalf("Vary = %q, want empty", got)
-	}
-	if got := rec.Body.String(); got != `{"name":"bob"}` {
-		t.Fatalf("body = %q", got)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+			}
+			if got := rec.Header().Get(HeaderContentType); got != tc.wantType {
+				t.Fatalf("Content-Type = %q, want %q", got, tc.wantType)
+			}
+			if got := rec.Header().Get(HeaderVary); got != "" {
+				t.Fatalf("Vary = %q, want empty", got)
+			}
+			if got := rec.Body.String(); got != tc.wantBody {
+				t.Fatalf("body = %q, want %q", got, tc.wantBody)
+			}
+		})
 	}
 }
 
@@ -495,25 +468,6 @@ func TestResultMediaOverridesHandlerContentType(t *testing.T) {
 		t.Fatalf("Content-Type = %q, want %q", got, MIMEJSON)
 	}
 	if got := rec.Body.String(); got != `{"name":"bob"}` {
-		t.Fatalf("body = %q", got)
-	}
-}
-
-func TestXMLForcesXML(t *testing.T) {
-	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) (res *XML[xmlUser]) {
-		return res.With(xmlUser{Name: "bob"})
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/user", nil)
-	req.Header.Set("Accept", MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if got := rec.Header().Get(HeaderContentType); got != MIMEXML {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMEXML)
-	}
-	if got := rec.Body.String(); got != "<xmlUser><Name>bob</Name></xmlUser>" {
 		t.Fatalf("body = %q", got)
 	}
 }

@@ -53,7 +53,7 @@ func TestServeHTTPRemovesMultipartTempFiles(t *testing.T) {
 func TestServeHTTPCleansMultipart(t *testing.T) {
 	var fh *multipart.FileHeader
 	r := New()
-	r.Handle(http.MethodPost, "/upload", func(c *Ctx, _ struct{}) error {
+	r.Handle(http.MethodPost, "/", func(c *Ctx, _ struct{}) error {
 		// 0 让标准库把小文件也写到磁盘临时文件，便于观察清理。
 		if err := c.R.ParseMultipartForm(0); err != nil {
 			return err
@@ -62,21 +62,7 @@ func TestServeHTTPCleansMultipart(t *testing.T) {
 		return nil
 	})
 
-	var b bytes.Buffer
-	w := multipart.NewWriter(&b)
-	part, err := w.CreateFormFile("f", "a.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = part.Write([]byte("hello")); err != nil {
-		t.Fatal(err)
-	}
-	if err = w.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/upload", &b)
-	req.Header.Set("Content-Type", w.FormDataContentType())
+	req := multipartFileRequest(t, "f", "a.txt", "hello")
 	r.ServeHTTP(httptest.NewRecorder(), req)
 
 	if fh == nil {

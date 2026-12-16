@@ -289,31 +289,6 @@ func TestWriteErrorAfterHijackLeavesConnectionAlone(t *testing.T) {
 	}
 }
 
-func TestNoMatchHandlerPanicLogsOnce(t *testing.T) {
-	logger, buf := testLogger()
-	r := New(Config{
-		Logger: logger,
-		NoMatchHandler: func(*Ctx) error {
-			panic("boom")
-		},
-	})
-
-	func() {
-		defer func() { _ = recover() }()
-		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/missing", nil))
-	}()
-
-	var n int
-	for line := range strings.SplitSeq(buf.String(), "\n") {
-		if strings.Contains(line, "msg=access") {
-			n++
-		}
-	}
-	if n != 1 {
-		t.Fatalf("access 日志条数 = %d, want 1\n%s", n, buf.String())
-	}
-}
-
 // 非法 UTF-8 不能把整条 JSON 吞掉。
 func TestPanicJSONKeepsInvalidUTF8(t *testing.T) {
 	p := &Panic{Error: "boom \xff", Path: "/\xff"}

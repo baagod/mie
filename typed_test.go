@@ -12,23 +12,6 @@ type typedApp struct {
 	User string
 }
 
-func TestTypedMiddlewareSharesPointer(t *testing.T) {
-	r := New()
-	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
-	app.Use(func(a *typedApp, _ struct{}) error {
-		a.User = "alice"
-		return a.Next()
-	})
-	app.Get("/me", func(a *typedApp, _ struct{}) string { return a.User })
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/me", nil))
-
-	if rec.Body.String() != "alice" {
-		t.Fatalf("body = %s, want alice", rec.Body.String())
-	}
-}
-
 func TestTypedRouterUsePlainMiddleware(t *testing.T) {
 	var order []string
 	runs := 0

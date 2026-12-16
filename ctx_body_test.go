@@ -440,9 +440,8 @@ func TestBindBodyByContentType(t *testing.T) {
 	}
 }
 
-// 有 body 但该 Content-Type 没有解码器时报 415，而不是静默丢弃。
-
-func TestBindBodyUnregisteredContentTypeIsUnsupported(t *testing.T) {
+// 未配解码器、缺失 Content-Type 或通配符 Content-Type 均返回 415，不能落到 nil 或随机解码器。
+func TestBindBodyUnsupportedMediaType(t *testing.T) {
 	type in struct {
 		Name string `json:"name"`
 	}
@@ -450,33 +449,28 @@ func TestBindBodyUnregisteredContentTypeIsUnsupported(t *testing.T) {
 	r := New()
 	r.Post("/p", func(c *Ctx, v in) string { return v.Name })
 
-	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("alice"))
-	req.Header.Set(HeaderContentType, MIMEText)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("status = %d, want 415", rec.Code)
+	cases := []struct {
+		name        string
+		contentType string
+		body        string
+	}{
+		{"unconfigured media", MIMECBOR, "x"},
+		{"missing content-type", "", `{"name":"alice"}`},
+		{"wildcard content-type", "*/*", `{"name":"alice"}`},
 	}
-}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader(tc.body))
+			if tc.contentType != "" {
+				req.Header.Set(HeaderContentType, tc.contentType)
+			}
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
 
-// 表里有这个媒体名、但没配解码器时同样是 415，不能落到 nil 解码器上。
-
-func TestBindBodyUnconfiguredMediaIsUnsupported(t *testing.T) {
-	type in struct {
-		Name string `json:"name"`
-	}
-
-	r := New()
-	r.Post("/p", func(c *Ctx, v in) string { return v.Name })
-
-	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("x"))
-	req.Header.Set(HeaderContentType, MIMECBOR)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("status = %d, want 415", rec.Code)
+			if rec.Code != http.StatusUnsupportedMediaType {
+				t.Fatalf("status = %d, want 415", rec.Code)
+			}
+		})
 	}
 }
 
@@ -517,25 +511,6 @@ func TestBindBodySkipsMultipart(t *testing.T) {
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "" {
 		t.Fatalf("status/body = %d/%q, want 200/empty", rec.Code, rec.Body.String())
-	}
-}
-
-// 有 body 但 Content-Type 缺失：没有解码器，415。
-
-func TestBindBodyMissingContentTypeIsUnsupported(t *testing.T) {
-	type in struct {
-		Name string
-	}
-
-	r := New()
-	r.Post("/p", func(c *Ctx, v in) string { return v.Name })
-
-	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader(`{"name":"alice"}`))
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("status = %d, want 415", rec.Code)
 	}
 }
 
@@ -587,21 +562,6 @@ func TestBindBodyStructuredSuffixUsesBaseDecoder(t *testing.T) {
 	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.String() != "alice" {
 		t.Fatalf("status/body = %d/%q, want 200/alice", rec.Code, rec.Body.String())
-	}
-}
-
-// Content-Type 通配符不在编解码器表里，直接 415，不能随机挑一个解码器。
-func TestBindBodyRejectsWildcardContentType(t *testing.T) {
-	r := New()
-	r.Post("/w", func(c *Ctx, in map[string]string) string { return "ok" })
-
-	req := httptest.NewRequest(http.MethodPost, "/w", strings.NewReader(`{"a":"b"}`))
-	req.Header.Set(HeaderContentType, "*/*")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("status = %d, want 415", rec.Code)
 	}
 }
 

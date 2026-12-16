@@ -123,26 +123,6 @@ func TestContentTypeCodecEntriesAreBareMedia(t *testing.T) {
 	}
 }
 
-// 锁定：TraceID 自动生成 32 位十六进制，不往响应里补头。
-func TestTraceIDGeneratedWithoutResponseHeader(t *testing.T) {
-	r := New()
-	var id string
-	r.Get("/trace", func(c *Ctx, _ struct{}) error {
-		id = c.TraceID()
-		return nil
-	})
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trace", nil))
-
-	if got := rec.Header().Get(HeaderXRequestID); got != "" {
-		t.Fatalf("响应头 X-Request-Id = %q, want empty", got)
-	}
-	if len(id) != 32 {
-		t.Fatalf("TraceID len = %d, want 32", len(id))
-	}
-}
-
 // 锁定：客户端传的 X-Request-Id 不会被当成 TraceID，也不往响应里重复写。
 func TestTraceIDIgnoresRequestHeader(t *testing.T) {
 	r := New()

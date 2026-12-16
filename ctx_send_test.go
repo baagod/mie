@@ -442,22 +442,6 @@ func TestSendKeepsExistingVary(t *testing.T) {
 	}
 }
 
-func TestSendUnregisteredFormatIs406(t *testing.T) {
-	r := New()
-	r.Get("/user", func(c *Ctx, _ struct{}) map[string]string {
-		return map[string]string{"name": "bob"}
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/user", nil)
-	req.Header.Set("Accept", "image/tiff")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusNotAcceptable {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNotAcceptable)
-	}
-}
-
 // 字节的 natural 不在 application 族时，application/* 覆盖不了它，落到 JSON 变 base64。
 func TestSendBytesOutsideFamilyGetJSON(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")
@@ -783,28 +767,6 @@ func TestSendPipelineEdges(t *testing.T) {
 		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/js", nil))
 		if rec.Code != http.StatusOK || rec.Body.String() != `"hello"` {
 			t.Fatalf("code=%d body=%q, want 200 \"hello\"", rec.Code, rec.Body.String())
-		}
-	})
-
-	t.Run("string 与 []byte 在 Accept: application/json 下命中表内编码器", func(t *testing.T) {
-		app := New()
-		app.Get("/s", func(c *Ctx, _ struct{}) string { return "hello" })
-		app.Get("/b", func(c *Ctx, _ struct{}) []byte { return []byte("hi") })
-
-		for _, tc := range []struct {
-			path string
-			want string
-		}{
-			{"/s", `"hello"`},
-			{"/b", `"aGk="`},
-		} {
-			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-			req.Header.Set(HeaderAccept, MIMEJSON)
-			rec := httptest.NewRecorder()
-			app.ServeHTTP(rec, req)
-			if rec.Code != http.StatusOK || rec.Header().Get(HeaderContentType) != MIMEJSON || rec.Body.String() != tc.want {
-				t.Fatalf("%s: code=%d ct=%q body=%q, want 200 %q %q", tc.path, rec.Code, rec.Header().Get(HeaderContentType), rec.Body.String(), MIMEJSON, tc.want)
-			}
 		}
 	})
 

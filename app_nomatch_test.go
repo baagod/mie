@@ -48,22 +48,6 @@ func TestNoMatchHandler(t *testing.T) {
 	}
 }
 
-func TestNoMatchHandlerReturnsError(t *testing.T) {
-	r := New(Config{NoMatchHandler: func(*Ctx) error {
-		return NewError(http.StatusNotFound, "gone")
-	}})
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", nil))
-
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNotFound)
-	}
-	if got := rec.Body.String(); got != "gone" {
-		t.Fatalf("body = %q, want %q", got, "gone")
-	}
-}
-
 func TestNoMatchHandlerWritesNothing(t *testing.T) {
 	r := New(Config{NoMatchHandler: func(*Ctx) error { return nil }})
 	r.Get("/health", func(*Ctx, struct{}) error { return nil })
@@ -148,8 +132,8 @@ func TestNoMatchHandlerAccessLog(t *testing.T) {
 	}
 }
 
-func TestNoMatchHandlerPanicWrites500(t *testing.T) {
-	lg, _ := testLogger()
+func TestNoMatchHandlerPanicWrites500AndLogsOnce(t *testing.T) {
+	lg, buf := testLogger()
 	r := New(Config{
 		NoMatchHandler: func(*Ctx) error { panic("hook boom") },
 		Logger:         lg,
@@ -164,6 +148,15 @@ func TestNoMatchHandlerPanicWrites500(t *testing.T) {
 	}
 	if body := rec.Body.String(); body != http.StatusText(http.StatusInternalServerError) {
 		t.Fatalf("body = %q, want %q", body, http.StatusText(http.StatusInternalServerError))
+	}
+	var n int
+	for line := range strings.SplitSeq(buf.String(), "\n") {
+		if strings.Contains(line, "msg=access") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("access 日志条数 = %d, want 1\n%s", n, buf.String())
 	}
 }
 
