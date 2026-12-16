@@ -70,13 +70,13 @@ curl -s -H 'Accept: application/xml' localhost:8080/hello/mie
 
 ![mie benchmarks](docs/benchmark.png)
 
-在 Linux（Intel Xeon 6985P-C / Go 1.27.5 / `GOMAXPROCS=2`）下，使用独立多模块套件对 8 个目标（`mie`、手写 `stdlib`、`chi`、`gin`、`hertz`、`fiber`、`huma`、`fuego`）× 5 个场景执行 10 轮旋转交错采样（`mie` 内置不可关 recover；`chi`/`gin`/`hertz`/`fiber` 挂各自官方 recovery；`stdlib` 裸标准库下限、`huma` 无 recovery 中间件；关闭访问日志，`p <= 0.001`）：
+Linux (Intel Xeon 6985P-C / Go 1.27.5 / `GOMAXPROCS=2`)，8 个目标 (`mie`、手写 `stdlib`、`chi`、`gin`、`hertz`、`fiber`、`huma`、`fuego`) × 5 个场景，关闭访问日志：
 
-* **综合耗时（几何均值）第一**：`mie` 为 **684.1 ns（1.00x）**，快于手写 `stdlib` 下限（1.17x）、`hertz`（1.50x）、`chi`（1.69x）、`fiber`（1.72x）、`gin`（3.22x）、`huma`（3.24x）与 `fuego`（7.22x），综合内存分配低至 **69.45 B / 3.47 allocs**。
-* **多源绑定反超裸标准库**：`BindQuery`（517.2 ns / 48 B）、`BindForm`（618.4 ns / 96 B）与 `BindFull`（1.693 µs / 113 B）三项耗时全部第一，内存字节仅为手写 `stdlib` 的 5.3%-13.4%；`JSONBody`（1.337 µs / 97 B）快于同引擎 `chi`，也快于 `fiber`，字节数为全组最低。
-* **纯文本路由不占优**：`PlainText`（206.8 ns）慢于 `gin`（97.3 ns）、裸 `stdlib`（103.9 ns）、`hertz`（188.3 ns）与 `fiber`（196.7 ns）。与裸 `stdlib` 的差距来自标准库 `http.ServeMux` 路由、内置不可关 recover 与默认 `Accept` 协商（写 `Vary: Accept` 头）；`gin`/`hertz`/`fiber` 各有自己的路由与中间件栈。
+* **综合耗时第一**：几何均值 **684.1 ns (69.45 B / 3.47)**，快于手写 `stdlib` (1.17x)、`hertz` (1.50x)、`chi` (1.69x)、`fiber` (1.72x) 与 `gin` (3.22x)。
+* **多源绑定反超裸标准库**：`BindQuery`、`BindForm`、`BindFull` 耗时全部第一，内存字节仅为手写 `stdlib` 的 5.3%-13.4%；`JSONBody` (1.337 µs / 97 B) 分配字节全组最低。
+* **纯文本路由不占优**：`PlainText` (206.8 ns) 慢于裸 `stdlib` (103.9 ns) 与 `gin` (97.3 ns)，开销来自 `http.ServeMux`、内置 recover 与默认 `Accept` 协商。
 
-完整 8×5 数据表、95% 置信区间、框架版本与复现命令见 [基准记录](docs/benchmark.md)。
+完整 8×5 数据表、recovery 配置、95% 置信区间与复现命令见 [基准记录](docs/benchmark.md)。
 
 ## 为什么选 mie（以及何时不选）
 
