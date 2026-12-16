@@ -2,17 +2,24 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
-## [Unreleased]
+## [0.16.0] - 2026-12-16
 
-### Fixed
+### Added
 
-- **绑定不再接受包含零值为 nil 的 `TextUnmarshaler` 匿名嵌入指针或接口的结构体。** 以前结构体只要方法集包含 `TextUnmarshaler` 就能通过注册，零值调用提升的方法会在首个文本参数上 panic；现在凡是直接或经匿名值嵌入包含这种 nil 指针或接口字段的结构体，注册期一律按不支持的绑定类型拒绝，即使外层自行重写了 `UnmarshalText`。自定义包装需把嵌入改成具名字段；普通指针字段仍按需分配后调用。
-- **未提交的 2xx/3xx 错误重新记为 ERROR。** 处理器或错误处理器返回错误却没有提交错误响应时，访问日志曾被降到 Trace 或静默；现在仍保留实际状态码，并记 Error 与错误值。
-- **异常收尾的访问日志保留最初的 panic。** 响应已提交或 `RecoverHandler` 自己 panic 时，访问日志曾记录中止信号或次生 panic，覆盖真正的根因；现在记最初的 panic 值，重新抛出的值不变。
+- **请求结构体支持匿名嵌入字段绑定。** `IN` 结构体现在支持匿名值嵌入、匿名指针嵌入与未导出值嵌入的 `path`、`header`、`cookie`、`form` 绑定（含上传文件），按 Go 字段提升规则由外层遮蔽内层。指针嵌入按需懒分配，无匹配输入时保持 `nil`。同层菱形同名冲突与未导出指针嵌入在注册期直接报错，不再留到请求期静默覆盖或 panic。
 
 ### Changed
 
-- **`kvBag` 的 10000 个 query 参数上限为固定值**：不读取 `GODEBUG=urlmaxqueryparams=...`；调整该开关时，标准库解析与 mie 绑定可能采用不同上限。
+- **最低 Go 版本要求升级至 `1.27.5`。** `go.mod` 从 `go 1.27.4` 升至 `go 1.27.5`。
+- **`BindQuery` 与 `BindForm` 延迟降低约 50%，内存分配减少 80% 到 92%。** 64 对以内参数改用随 `Ctx` 池化的扁平 `kvBag`（无 `%`/`+` 时跳过 `url.QueryUnescape`，超 64 对退化为 `url.Values`），同时引入字段预分类、首层下标内联、扁平 `Plan` 直发、`Ctx.ContentType(true)` 已知裸媒体快路径与 `Accept` 精确命中快路径。同机对比 `v0.15.0`（Linux amd64，`Intel Xeon 6985P-C`，Go `1.27.5`，`-count=10 -benchtime=500ms -cpu=2`）：`BindQuery` 从 `1004 ns`（`568 B / 10 allocs`）降至 `522 ns`（`48 B / 2 allocs`），`BindForm` 从 `1217 ns`（`712 B / 13 allocs`）降至 `608 ns`（`96 B / 3 allocs`），`BindFull` 从 `2.17 µs`（`561 B / 12 allocs`）降至 `1.69 µs`（`113 B / 7 allocs`），`JSONBody` 与 `PlainText` 内存及分配次数持平。
+- **`kvBag` 的 10,000 个 query 参数上限为固定值。** 绑定层固定限制最多解析 10,000 个参数，不读取 `GODEBUG=urlmaxqueryparams=...`。调整该开关时，标准库解析与 mie 绑定可能采用不同上限。
+
+### Fixed
+
+- **绑定不再接受包含零值为 `nil` 的 `TextUnmarshaler` 匿名嵌入指针或接口的结构体。** 以前结构体只要方法集包含 `TextUnmarshaler` 就能通过注册，零值调用提升的方法会在首个文本参数上 panic。现在凡是直接或经匿名值嵌入包含此类 `nil` 指针或接口字段的结构体，注册期一律按不支持的绑定类型拒绝，即使外层自行重写了 `UnmarshalText`。自定义包装需把嵌入改成具名字段；普通指针字段仍按需分配后调用。
+- **未提交或写入 2xx/3xx 的错误统一按 `ERROR` 记访问日志。** 处理器或 `ErrorHandler` 返回错误却写入 2xx/3xx 状态，或在响应已提交、连接已 Hijack 后返回错误时，访问日志曾被降到 `Trace` 或静默。现在保留实际状态码（未提交或 Hijack 前未写头时记 `0`），并按 `ERROR` 级别记录错误值。
+- **异常收尾的访问日志保留最初的 panic。** 响应已提交后 panic，或 `RecoverHandler` 自身再次 panic 时，访问日志曾丢失根因或记录次生异常。现在访问日志固定记录最初的 panic 值，重新抛出的值不变。
+- **`NoMatchHandler` 接管期间 `WriteString` 同样丢弃默认错误体。** 此前 `ResponseWriter.Write` 会在接管 404/405 期间丢弃标准库默认错误体，`WriteString` 漏掉了同一守卫。现已补齐，避免经 `io.WriteString` 写出默认错误文本。
 
 ## [0.15.0] - 2026-12-09
 
@@ -49,7 +56,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ## [0.13.0] - 2026-12-06
 
-### Added
+### Added`
 
 - **协议头常量补齐到 114 个。** `const.go` 按认证、缓存、条件请求、内容协商、消息体、范围、连接、Cookie、CORS、代理、安全、WebSocket、观测等分组提供 `Header*` 常量，写中间件不用再手抄字符串；值取 Go 规范的响应头形式（`HeaderETag` 为 `Etag`、`HeaderXRealIP` 为 `X-Real-Ip`）。v0.12.1 已有的 5 个常量与值均未变，继续用 `http.Header.Get` / `http.Header.Set` 读写即可。
 
