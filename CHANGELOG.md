@@ -2,6 +2,12 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [Unreleased]
+
+### Added
+
+- **`*mie.Error` 支持内部根因包装（`Wrap` / `Unwrap` / `Is`），访问日志自动输出底层 `cause`。** 处理器可通过 `mie.Status503ServiceUnavailable("服务繁忙").Wrap(err)` 挂载内部错误，直接返回时对外响应只写 `Text` 且 JSON/XML 编解码不序列化内部根因；对内单条 `access` 日志自动剥离错误树中的 `*Error` 壳写入 `cause` 属性，并支持标准库 `errors.Is` 与 `errors.AsType` 穿透。
+
 ## [0.17.1] - 2026-12-17
 
 ### Fixed

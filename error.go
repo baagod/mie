@@ -1,18 +1,48 @@
 package mie
 
 import (
+	"errors"
 	"net/http"
 )
 
 // Error 让 handler 返回指定 HTTP 状态码的错误。
-// Text 会原样写给客户端。
+// Text 会原样写给客户端；err 为内部根因，未导出，不参与编解码序列化。
 type Error struct {
 	Status int
 	Text   string
+	err    error
 }
 
-// Error 实现 error 接口。
+// Error 实现 error 接口，仅返回对外文案 Text。
 func (e *Error) Error() string { return e.Text }
+
+// Unwrap 返回包装的底层错误，供标准库 errors.Is 与 errors.AsType 穿透。
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
+
+// Is 判断目标是否为同状态码与文案的 *Error；目标自身含根因时，要求根因也匹配。
+func (e *Error) Is(target error) bool {
+	t, ok := target.(*Error)
+	if !ok || e == nil || t == nil {
+		return false
+	}
+	return e.Status == t.Status && e.Text == t.Text && (t.err == nil || errors.Is(e.err, t.err))
+}
+
+// Wrap 挂载底层根因并返回新 *Error；不修改原实例，原实例已有根因时会被替换。
+func (e *Error) Wrap(err error) *Error {
+	if e == nil {
+		return nil
+	}
+	if err = nilErr(err); err == nil || err == e {
+		return e
+	}
+	return &Error{Status: e.Status, Text: e.Text, err: err}
+}
 
 // NewError 构造 Error；省略 text 时用 http.StatusText(code)。
 func NewError(code int, text ...string) *Error {

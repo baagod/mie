@@ -160,7 +160,8 @@ r := mie.New(mie.Config{
 })
 ```
 
-* 错误返回 `*mie.Error`（如 `mie.Status401Unauthorized("密码不对")`、`mie.NewError(422, "invalid")`）按对应状态码写出，其余错误默认 `500`；默认错误体为 `text/plain; charset=utf-8` + `nosniff`，自定义 JSON 错误体可在 `Config.ErrorHandler` 中写出后返回 `nil`。
+* 错误返回 `*mie.Error`（如 `mie.Status401Unauthorized("密码不对")`、`mie.NewError(422, "invalid")`）按对应状态码写出，其余错误默认 `500`。默认错误体为 `text/plain; charset=utf-8` + `nosniff`，自定义 JSON 错误体可在 `Config.ErrorHandler` 中写出后返回 `nil`。
+* 需要保留内部根因时调用 `.Wrap(err)`（如 `mie.Status503ServiceUnavailable("服务繁忙").Wrap(err)`）：直接返回时响应体只写 `Text`，访问日志自动记录底层 `cause`，且支持 `errors.Is` 与 `errors.AsType` 穿透。
 * 内置不可关闭的 panic 恢复（走 `Config.RecoverHandler`），404/405 接管走 `Config.NoMatchHandler`。详见 [Handler 契约](docs/design-handler.md) 与 [错误处理设计](docs/design-error.md)。
 
 ## 生产默认配置

@@ -1,6 +1,7 @@
 package mie
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -56,9 +57,45 @@ func (c *Ctx) logAccess(err error, asError bool) {
 
 	if err != nil {
 		attrs = append(attrs, slog.Any("error", err))
+		if cause, ok := unwrapCause(err); ok {
+			attrs = append(attrs, slog.Any("cause", cause))
+		}
 	}
 
 	c.app.config.Logger.LogAttrs(c, level, "access", attrs...)
+}
+
+// unwrapCause 递归剥离错误树中所有带根因的 *Error 壳，返回最底层根因；
+// 第二个返回值表示树中至少剥离过一层 *Error。
+func unwrapCause(err error) (error, bool) {
+	switch e := err.(type) {
+	case *Error:
+		if e != nil && e.err != nil {
+			c, _ := unwrapCause(e.err)
+			return c, true
+		}
+	case interface{ Unwrap() []error }:
+		subs := e.Unwrap()
+		var out []error
+		for i, sub := range subs {
+			c, hit := unwrapCause(sub)
+			if hit && out == nil {
+				out = make([]error, len(subs))
+				copy(out, subs[:i])
+			}
+			if out != nil {
+				out[i] = c
+			}
+		}
+		if out != nil {
+			return errors.Join(out...), true
+		}
+	case interface{ Unwrap() error }:
+		if c, ok := unwrapCause(e.Unwrap()); ok {
+			return c, true
+		}
+	}
+	return err, false
 }
 
 // emit 采集调用方 PC 并写入 slog.Handler，避免 AddSource 指到本文件。
