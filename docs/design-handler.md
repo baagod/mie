@@ -57,7 +57,7 @@
 
 ### 3.3 参数解析
 
-- 只有 `form` 字段才解析参数：先查 URL（对齐 `url.ParseQuery` 语义的零 map `kvBag`，含分号或非法转义 400），命中不读 body；未命中才解析 body。
+- 只有 `form` 字段才解析参数：先查 URL（零 map `kvBag`，含未转义分号、非法转义或超出参数上限时遇错即停并 400），命中不读 body；未命中才解析 body。
 - urlencoded 复用 `c.Body()` 缓存的字节解析，不再把 body 读掉，解析后 `c.Body()` 仍能读回原文；multipart 走 `ParseMultipartForm`，缺 boundary、part 损坏都 400。
 - 纯 `header`/`path` 的 IN 不解析 URL/form 参数。但 `Bind` 在非 GET/HEAD 且 `ContentLength != 0` 时仍会先走 body 解码（`struct{}` 除外）：有解码器时 body 会被读取，失败 400。
 - 解析结果按请求缓存在 `bind.FormCache`，`Bind` 与 `Ctx.Form` 共用；URL 最多解析一次，urlencoded body 字节由 `Ctx.Body` 缓存。

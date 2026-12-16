@@ -50,11 +50,11 @@
 
 ### kvBag 双模式与池化边界
 
-`internal/bind/form.go` 的 `FormCache` 持有两个 `kvBag`（分别承载 URL query 与 urlencoded 表单体）以及随 `Ctx` 池化的查询缓冲 `vals []string`。`kvBag.parse` 在循环外预扫 `;` 与 `%`/`+`，无转义字符时整段跳过 `url.QueryUnescape`。64 对以内追加到扁平 `[]kv`，第 65 对由 `kvBag.promote` 一次性迁入 `url.Values`。
+`internal/bind/form.go` 的 `FormCache` 持有两个 `kvBag`（分别承载 URL query 与 urlencoded 表单体）以及随 `Ctx` 池化的查询缓冲 `vals []string`。`kvBag.parse` 在循环外预扫 `;`（出现即直接报错）与 `%`/`+`，无转义字符时整段跳过 `url.QueryUnescape`，任一非法转义立即清空并中止。64 对以内追加到扁平 `[]kv`，第 65 对由 `kvBag.promote` 一次性迁入 `url.Values`。
 
-`kvBag.lookup` 在扁平模式下复用池化 `vals []string`，升级后直接查 `b.m[name]`。中间件预解析的 `r.PostForm` 与 `multipart/form-data` 文本字段由 `parseForm` 直接挂到 `b.m`。`kvBag.reset` 与 `FormCache.Reset` 在 `cap > 64` 时直接丢弃缓冲，否则归零切片并用 `clear` 清空引用（`kvBag.reset` 与 `FormCache.Reset` 均清各自底层数组的整段容量 `[:cap]`），由 `internal/bind/form_test.go` 的 `TestFormCacheResetValsClearsTailAndDropsOversized` 锁定。
+`kvBag.lookup` 在扁平模式下复用池化 `vals []string`，升级后直接查 `b.m[name]`。中间件预解析的 `r.PostForm` 与 `multipart/form-data` 文本字段由 `parseForm` 直接挂到 `b.m`。`kvBag.reset` 与 `FormCache.Reset` 在 `cap > 72`（`maxPoolableCap`，兼容 Go 1.27 `growslice` 在 33~64 对时扩出的 `cap = 71`）时丢弃缓冲，否则归零切片并用 `clear` 清空引用（`kvBag.reset` 与 `FormCache.Reset` 均清各自底层数组的整段容量 `[:cap]`），由 `internal/bind/form_test.go` 的 `TestFormCacheResetValsClearsTailAndDropsOversized` 锁定。
 
-这一设计的代价有三项：64 对以内 `lookup` 的线性扫描复杂度为 $O(F \times N)$（$F$ 为表单字段数，$N \le 64$），第 65 对触发一次迁移拷贝，每个池化 `Ctx` 常驻至多两组（`q` 与 `f`）各 64 个 `kv` 与 64 个 `string` 槽位的底层数组。
+这一设计的代价有三项：64 对以内 `lookup` 的线性扫描复杂度为 $O(F \times N)$（$F$ 为表单字段数，$N \le 64$），第 65 对触发一次迁移拷贝，每个池化 `Ctx` 常驻至多两组（`q` 与 `f`）各 72 个 `kv` 与 72 个 `string` 槽位的底层数组（受 `maxPoolableCap = 72` 封顶，Go 1.27 实际扩到 71 槽位）。
 
 ### 字段预分类与延迟分配写入
 
