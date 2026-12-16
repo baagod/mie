@@ -27,7 +27,7 @@
 - **协商命中 `ownMedia` 天然免查 `Codecs.lookup`**：经 Go 1.27.5 `net/http/internal/sniff.go` 核实，`http.DetectContentType` 返回的所有 `application/*` 均不含 `+json`/`+xml` 且与 8 种 `Codecs` 零交集，因此 `media == ownMedia` 在数学上必然表外，可直接跳过查表。
 - **零逃逸边界（`-gcflags="-m"` 实证）**：
   - `sendAny` 不可在主路径无条件 `out = v`，必须隔离在 `!isRaw` 与冷路径 `codec.Encode` 内，否则精确 `string`/`[]byte` 会退化为堆装箱；
-  - `write(v any)` 的 `default` 必须用静态 `panic` 字符串，写成 `fmt.Sprintf("%T", v)` 会把整个参数 `v` 染成堆逃逸。
+  - `write(p any)` 的 `default` 必须用静态 `panic` 字符串，写成 `fmt.Sprintf("%T", p)` 会把整个参数 `p` 染成堆逃逸。
 - **移除全局共享响应头切片（以 32 B / 2 allocs 换绝对隔离）**：`http.Header` 是 `map[string][]string`，共享全局切片或池化 `Ctx` 内联数组都会在第三方中间件就地改元素或 `ResponseRecorder` 跨请求读取时引发污染。改用规范常量键 + 原地 `[]string{value}`，消灭全部全局可变状态。
 
 ## 4. 应用上下文（`TypedRouter[C]`）

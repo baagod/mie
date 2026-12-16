@@ -533,7 +533,6 @@ func TestPanicClearsMiddlewareSetCleanedHeaders(t *testing.T) {
 	}
 }
 
-
 // 416 Requested Range Not Satisfiable 合法携带 Content-Range: bytes */<总长>，writeError 不得误删。
 func TestWriteErrorPreserves416ContentRange(t *testing.T) {
 	r := New()
