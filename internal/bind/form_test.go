@@ -230,6 +230,45 @@ func TestFormCacheQueryErrorSkipsBody(t *testing.T) {
 	}
 }
 
+// 锁定：parseForm 解析失败（坏 urlencoded 或坏 multipart）不会反向毒化同一请求中合法的 query 读取。
+func TestFormCacheFormErrorDoesNotPoisonQuery(t *testing.T) {
+	t.Run("bad urlencoded body after missing query key", func(t *testing.T) {
+		var calls int
+		req := httptest.NewRequest(http.MethodPost, "/?page=2", nil)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		c := FormCache{Body: func() ([]byte, error) {
+			calls++
+			return []byte("bad=%zz"), nil
+		}}
+
+		if got, err := c.Get[string](req, "missing"); err == nil || got != "" {
+			t.Fatalf("Get(missing) = %q/%v, want empty/error", got, err)
+		}
+		if got, err := c.Get[int](req, "page"); err != nil || got != 2 {
+			t.Fatalf("Get(page) after bad form = %d/%v, want 2/nil", got, err)
+		}
+		if got, err := c.Get[string](req, "missing"); err == nil || got != "" {
+			t.Fatalf("repeat Get(missing) = %q/%v, want empty/cached error", got, err)
+		}
+		if calls != 1 {
+			t.Fatalf("Body calls = %d, want 1", calls)
+		}
+	})
+
+	t.Run("bad multipart body before any query read", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/?page=2", strings.NewReader("broken"))
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=xyz")
+		var c FormCache
+
+		if fh, err := c.Get[*multipart.FileHeader](req, "avatar"); err == nil || fh != nil {
+			t.Fatalf("Get(avatar) = %v/%v, want nil/error", fh, err)
+		}
+		if got, err := c.Get[int](req, "page"); err != nil || got != 2 {
+			t.Fatalf("Get(page) after bad multipart = %d/%v, want 2/nil", got, err)
+		}
+	})
+}
+
 // 锁定：kvBag.parse 遇分号或非法 % 转义立即清空并中止，不留半截参数。
 func TestFormCacheParseFailFast(t *testing.T) {
 	for _, raw := range []string{"page=2&bad=%zz", "page=2&bad=1;x=2", "bad=%zz&page=2", "%zz=1&page=2&b=%yy"} {
@@ -324,8 +363,8 @@ func TestKVBagOverflowAndReset(t *testing.T) {
 			t.Fatalf("expected overflow into map at maxPoolablePairs+1, got m=%v kv=%v", c.q.m != nil, c.q.kv)
 		}
 		reset := c.Reset()
-		if reset.q.m != nil || reset.qDone || reset.fDone || len(reset.q.kv) != 0 {
-			t.Fatalf("expected clean reset, got q=%+v qDone=%v fDone=%v", reset.q, reset.qDone, reset.fDone)
+		if reset.q.m != nil || reset.q.done || reset.f.done || reset.q.err != nil || reset.f.err != nil || len(reset.q.kv) != 0 {
+			t.Fatalf("expected clean reset, got q=%+v f=%+v", reset.q, reset.f)
 		}
 	}
 
@@ -341,7 +380,7 @@ func TestKVBagOverflowAndReset(t *testing.T) {
 		}
 	}
 
-	// Reset 必须同时清零 fDone，确保复用缓存后能重新解析新请求的表单体。
+	// Reset 必须同时清零 f.done，确保复用缓存后能重新解析新请求的表单体。
 	{
 		newReq := func(body string) *http.Request {
 			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
@@ -349,12 +388,12 @@ func TestKVBagOverflowAndReset(t *testing.T) {
 			return req
 		}
 		var c FormCache
-		if got, err := c.Get[string](newReq("k=first"), "k"); err != nil || got != "first" || !c.fDone {
-			t.Fatalf("first form Get = %q/%v fDone=%v, want first/nil/true", got, err, c.fDone)
+		if got, err := c.Get[string](newReq("k=first"), "k"); err != nil || got != "first" || !c.f.done {
+			t.Fatalf("first form Get = %q/%v f.done=%v, want first/nil/true", got, err, c.f.done)
 		}
 		c = c.Reset()
-		if c.fDone {
-			t.Fatal("expected fDone=false after Reset")
+		if c.f.done {
+			t.Fatal("expected f.done=false after Reset")
 		}
 		if got, err := c.Get[string](newReq("k=second"), "k"); err != nil || got != "second" {
 			t.Fatalf("second form Get after Reset = %q/%v, want second/nil", got, err)

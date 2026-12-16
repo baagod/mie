@@ -24,8 +24,10 @@ type kv struct{ k, v string }
 
 // kvBag 表示一组惰性解析的键值对：小请求走扁平 []kv，大请求或外部 map 走 url.Values。
 type kvBag struct {
-	kv []kv
-	m  url.Values
+	kv   []kv
+	m    url.Values
+	err  error
+	done bool
 }
 
 // parse 对齐 net/url.ParseQuery 的校验规则（参数上限、禁止未转义分号与非法 % 转义），
@@ -77,21 +79,16 @@ func (b *kvBag) parse(raw string) (err error) {
 		} else if len(b.kv) < maxPoolablePairs {
 			b.kv = append(b.kv, kv{k, v})
 		} else {
-			b.promote(k, v)
+			m := make(url.Values, maxPoolablePairs)
+			for _, p := range b.kv {
+				m[p.k] = append(m[p.k], p.v)
+			}
+			m[k] = append(m[k], v)
+			b.m, b.kv = m, nil
 		}
 	}
 
 	return
-}
-
-// promote 在扁平切片触及 maxPoolablePairs 上限时升级为 url.Values，并写入触发溢出的第 65 对。
-func (b *kvBag) promote(k, v string) {
-	m := make(url.Values, maxPoolablePairs)
-	for _, p := range b.kv {
-		m[p.k] = append(m[p.k], p.v)
-	}
-	m[k] = append(m[k], v)
-	b.m, b.kv = m, nil
 }
 
 // lookup 统一查询扁平切片或回退 map；结果写入复用缓冲 buf，单值与多值均零分配。
@@ -123,12 +120,10 @@ func (b *kvBag) reset() kvBag {
 
 // FormCache 缓存一次请求的 query 与表单体，默认用扁平切片替代 url.Values map。
 type FormCache struct {
-	Body         func() ([]byte, error)
-	q, f         kvBag
-	vals         []string // 复用查询缓冲，跨请求随 Ctx 池化（cap <= maxPoolableCap）
-	ct           string
-	err          error
-	qDone, fDone bool
+	Body func() ([]byte, error)
+	q, f kvBag
+	vals []string // 复用查询缓冲，跨请求随 Ctx 池化（cap <= maxPoolableCap）
+	ct   string
 }
 
 // Reset 清空本次请求状态，保留小容量切片供 Ctx 池复用。
@@ -177,25 +172,25 @@ func (c *FormCache) Get[T any](r *http.Request, name string) (v T, err error) {
 
 // parseQuery 解析 URL 参数并缓存，返回解析错误；已解析过时直接返回缓存的错误。
 func (c *FormCache) parseQuery(r *http.Request) error {
-	if !c.qDone {
-		if c.qDone = true; r.URL.RawQuery != "" && c.err == nil {
-			c.err = c.q.parse(r.URL.RawQuery)
+	if !c.q.done {
+		if c.q.done = true; r.URL.RawQuery != "" {
+			c.q.err = c.q.parse(r.URL.RawQuery)
 		}
 	}
-	return c.err
+	return c.q.err
 }
 
 // parseForm 解析 body 并缓存表单值；query 由调用方按需通过 parseQuery 取。
 // x-www-form-urlencoded 先复用中间件已解析的 r.PostForm；没有时再看 Body 回调的缓存字节，
 // 避免与 Ctx.Body 争抢一次性流。multipart 仍走 ParseMultipartForm 落盘，不整块读入内存。
 func (c *FormCache) parseForm(r *http.Request) error {
-	if c.fDone || c.err != nil {
-		return c.err
+	if c.f.done {
+		return c.f.err
 	}
 
 	// 经 Ctx.Bind 调用时已由 c.form.Type(c.ContentType(true)) 注入；
 	// 此处仅作脱离 Ctx 直接调 bind.Decode 时的兜底。
-	if c.fDone = true; c.ct == "" {
+	if c.f.done = true; c.ct == "" {
 		switch ct := r.Header.Get("Content-Type"); ct {
 		case "":
 		case "application/x-www-form-urlencoded", "multipart/form-data":
@@ -209,7 +204,7 @@ func (c *FormCache) parseForm(r *http.Request) error {
 
 	switch c.ct {
 	case "multipart/form-data":
-		c.err = r.ParseMultipartForm(multipartMemory)
+		c.f.err = r.ParseMultipartForm(multipartMemory)
 		c.f.m = r.PostForm
 	case "application/x-www-form-urlencoded":
 		switch {
@@ -217,15 +212,15 @@ func (c *FormCache) parseForm(r *http.Request) error {
 			c.f.m = r.PostForm
 		case r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch:
 		case c.Body == nil:
-			c.err = r.ParseForm()
+			c.f.err = r.ParseForm()
 			c.f.m = r.PostForm
 		default:
 			var b []byte
-			if b, c.err = c.Body(); c.err == nil && len(b) > 0 {
-				c.err = c.f.parse(string(b))
+			if b, c.f.err = c.Body(); c.f.err == nil && len(b) > 0 {
+				c.f.err = c.f.parse(string(b))
 			}
 		}
 	}
 
-	return c.err
+	return c.f.err
 }
