@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 type typedApp struct {
@@ -501,4 +502,43 @@ func TestTypedWithContextRequiresFactory(t *testing.T) {
 	mustPanicWith(t, "mie: WithContext requires a non-nil factory", func() {
 		app.WithContext[typedAdmin](nil)
 	})
+}
+
+func TestTypedRouterHandlePanicsOnEmptyMethod(t *testing.T) {
+	app := New().WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
+	mustPanicWith(t, "mie: Handle requires a non-empty method", func() {
+		app.Handle("", "/users", func(a *typedApp, _ struct{}) error { return nil })
+	})
+}
+
+func TestTypedRouterStatic(t *testing.T) {
+	fsys := fstest.MapFS{
+		"app.js":          {Data: []byte("typed")},
+		"assets/icon.txt": {Data: []byte("icon")},
+	}
+
+	r := New()
+	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c, User: "alice"} })
+	app.Use(func(a *typedApp, _ struct{}) error {
+		a.W.Header().Set("X-User", a.User)
+		return a.Next()
+	})
+	app.Static("/static", fsys).Static("/favicon.ico", fsys, "assets/icon.txt")
+
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/static/app.js", "typed"},
+		{"/favicon.ico", "icon"},
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != tc.body {
+			t.Fatalf("GET %s: status=%d body=%q, want 200 %q", tc.path, rec.Code, rec.Body.String(), tc.body)
+		}
+		if got := rec.Header().Get("X-User"); got != "alice" {
+			t.Fatalf("GET %s: X-User=%q, want alice", tc.path, got)
+		}
+	}
 }

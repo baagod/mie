@@ -1,6 +1,7 @@
 package mie
 
 import (
+	"io/fs"
 	"net/http"
 	"reflect"
 )
@@ -83,6 +84,12 @@ func (r *TypedRouter[C]) Delete[IN, OUT any](pattern string, h TypedHandler[C, I
 // Handle 注册任意方法：五个动词之外的（PROPFIND 这类）走这里
 func (r *TypedRouter[C]) Handle[IN, OUT any](method, pattern string, h TypedHandler[C, IN, OUT]) *TypedRouter[C] {
 	r.r.Handle(method, pattern, typedHandler(r.key, r.factory, h))
+	return r
+}
+
+// Static 挂静态目录或单个文件，规则同 Router.Static。
+func (r *TypedRouter[C]) Static(pattern string, fsys fs.FS, file ...string) *TypedRouter[C] {
+	r.r.Static(pattern, fsys, file...)
 	return r
 }
 

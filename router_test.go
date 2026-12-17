@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func routerOK(*Ctx, struct{}) error { return nil }
@@ -214,7 +215,7 @@ func TestNilHandlerPanicsAtRegistration(t *testing.T) {
 		want string
 	}{
 		{"router-use", func(a *App) { a.Use[struct{}, error](nil) }, "Use requires a non-nil middleware"},
-		{"router-route", func(a *App) { a.Get[struct{}, string]("/nil", nil) }, "HandlerFunc must not be nil"},
+		{"router-route", func(a *App) { a.Get[struct{}, string]("/nil", nil) }, "Handle requires a non-empty method and a non-nil HandlerFunc"},
 		{"typed-route", func(a *App) {
 			a.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} }).
 				Get[struct{}, string]("/nil", nil)
@@ -385,5 +386,176 @@ func TestUsePanicsOnInvalidInput(t *testing.T) {
 			}()
 			tc.fn()
 		})
+	}
+}
+
+func TestHandlePanicsOnEmptyMethod(t *testing.T) {
+	mustPanicWith(t, "mie: Handle requires a non-empty method", func() {
+		New().Handle("", "/users", routerOK)
+	})
+}
+
+func TestRouterStaticDirectory(t *testing.T) {
+	fsys := fstest.MapFS{
+		"app.js":        {Data: []byte("console.log('mie')")},
+		"sub/hello.txt": {Data: []byte("hello")},
+	}
+
+	r := New()
+	r.Static("/static", fsys)
+	r.Group("/api").Static("assets", fsys)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		status int
+		body   string
+	}{
+		{http.MethodGet, "/static/app.js", http.StatusOK, "console.log('mie')"},
+		{http.MethodHead, "/static/app.js", http.StatusOK, ""},
+		{http.MethodGet, "/static/sub/hello.txt", http.StatusOK, "hello"},
+		{http.MethodPost, "/static/app.js", http.StatusMethodNotAllowed, ""},
+		{http.MethodGet, "/static", http.StatusTemporaryRedirect, ""},
+		{http.MethodGet, "/api/assets/app.js", http.StatusOK, "console.log('mie')"},
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != tc.status {
+			t.Fatalf("%s %s: status = %d, want %d", tc.method, tc.path, rec.Code, tc.status)
+		}
+		if tc.body != "" && rec.Body.String() != tc.body {
+			t.Fatalf("%s %s: body = %q, want %q", tc.method, tc.path, rec.Body.String(), tc.body)
+		}
+	}
+}
+
+func TestRouterStaticRoot(t *testing.T) {
+	fsys := fstest.MapFS{
+		"index.html": {Data: []byte("<h1>mie</h1>")},
+		"app.js":     {Data: []byte("ok")},
+	}
+
+	for _, pattern := range []string{"/", ""} {
+		r := New()
+		r.Static(pattern, fsys)
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app.js", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
+			t.Fatalf("pattern=%q GET /app.js: status=%d body=%q", pattern, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestRouterStaticSingleFileAndMiddleware(t *testing.T) {
+	fsys := fstest.MapFS{
+		"assets/icon.txt": {Data: []byte("icon")},
+		"robots.txt":      {Data: []byte("User-agent: *")},
+	}
+
+	r := New()
+	r.Use(func(c *Ctx, _ struct{}) error {
+		c.W.Header().Set("X-Static", "yes")
+		return c.Next()
+	})
+	r.Static("/favicon.ico", fsys, "assets/icon.txt")
+	r.Group("/api").Static("robots.txt", fsys, "robots.txt")
+
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/favicon.ico", "icon"},
+		{"/api/robots.txt", "User-agent: *"},
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != tc.body {
+			t.Fatalf("GET %s: status=%d body=%q, want 200 %q", tc.path, rec.Code, rec.Body.String(), tc.body)
+		}
+		if got := rec.Header().Get("X-Static"); got != "yes" {
+			t.Fatalf("GET %s: X-Static=%q, want yes", tc.path, got)
+		}
+	}
+}
+
+func TestRouterStaticPanics(t *testing.T) {
+	fsys := fstest.MapFS{"a.txt": {Data: []byte("a")}}
+
+	mustPanicWith(t, "mie: Static requires a non-nil fs.FS", func() {
+		New().Static("/static", nil)
+	})
+	mustPanicWith(t, "mie: Static requires a non-nil fs.FS and at most one non-empty file", func() {
+		New().Static("/static", fsys, "a.txt", "b.txt")
+	})
+	mustPanicWith(t, "mie: Static requires a non-nil fs.FS and at most one non-empty file", func() {
+		New().Static("/a", fsys, "")
+	})
+	mustPanicWith(t, "mie: Static directory pattern must not contain wildcards", func() {
+		New().Group("/tenants/{id}").Static("/static", fsys)
+	})
+	mustPanicWith(t, "mie: Static directory pattern must not contain wildcards", func() {
+		New().Static("/{$}", fsys)
+	})
+}
+
+func TestRouterStaticEdgeCases(t *testing.T) {
+	fsys := fstest.MapFS{
+		"app.js":          {Data: []byte("js")},
+		"assets/icon.txt": {Data: []byte("icon")},
+	}
+
+	// 1. 非根 Group 下空 pattern：GET /api/app.js 200，GET /api 307 -> /api/。
+	r := New()
+	r.Group("/api").Static("", fsys)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/app.js", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "js" {
+		t.Fatalf("GET /api/app.js: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api", nil))
+	if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/api/" {
+		t.Fatalf("GET /api: status=%d location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// 2. 目录模式下缺失文件返回 FileServerFS 的 404，不触发 NoMatchHandler。
+	noMatchCalled := false
+	r2 := New(Config{NoMatchHandler: func(*Ctx) error {
+		noMatchCalled = true
+		return nil
+	}})
+	r2.Static("/static", fsys)
+	rec = httptest.NewRecorder()
+	r2.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/missing.js", nil))
+	if rec.Code != http.StatusNotFound || noMatchCalled {
+		t.Fatalf("GET /static/missing.js: status=%d noMatchCalled=%v", rec.Code, noMatchCalled)
+	}
+
+	// 3. 单文件模式方法约束：HEAD 200 空体，POST 405。
+	r3 := New()
+	r3.Static("/favicon.ico", fsys, "assets/icon.txt")
+	rec = httptest.NewRecorder()
+	r3.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/favicon.ico", nil))
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Fatalf("HEAD /favicon.ico: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	r3.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/favicon.ico", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /favicon.ico: status=%d, want 405", rec.Code)
+	}
+
+	// 4. 同层 r.Use 锁定非 struct{} IN 时 Static 应 panic，派生 Group 后可正常挂载。
+	r4 := New()
+	r4.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
+	mustPanicWith(t, "does not match middleware input", func() {
+		r4.Static("/static", fsys)
+	})
+	r4.Group("/pub").Static("/static", fsys)
+	rec = httptest.NewRecorder()
+	r4.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/pub/static/app.js", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "js" {
+		t.Fatalf("GET /pub/static/app.js: status=%d body=%q", rec.Code, rec.Body.String())
 	}
 }

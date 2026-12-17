@@ -2,6 +2,7 @@ package mie
 
 import (
 	"cmp"
+	"io/fs"
 	"net/http"
 	"path"
 	"reflect"
@@ -103,10 +104,10 @@ func (r *Router) Delete[IN, OUT any](pattern string, h HandlerFunc[IN, OUT]) *Ro
 	return r.Handle(http.MethodDelete, pattern, h)
 }
 
-// Handle 校验中间件输入与 IN 的绑定声明，然后把链注册到 ServeMux。
+// Handle 校验非空方法、中间件输入与 IN 的绑定声明，然后把链注册到 ServeMux。
 func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, OUT]) *Router {
-	if h == nil {
-		panic("mie: HandlerFunc must not be nil")
+	if method == "" || h == nil {
+		panic("mie: Handle requires a non-empty method and a non-nil HandlerFunc")
 	}
 
 	in := reflect.TypeFor[IN]()
@@ -132,6 +133,41 @@ func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, O
 	}))
 
 	return r
+}
+
+// Static 挂静态目录（不传 file）或单个文件（传 1 个 file）。
+// 目录模式透传 http.FileServerFS，仅传公开资源目录（如 embed.FS 或独立静态子目录），勿传工作区根目录。
+func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
+	if fsys == nil || len(file) > 1 || (len(file) == 1 && file[0] == "") {
+		panic("mie: Static requires a non-nil fs.FS and at most one non-empty file")
+	}
+
+	if len(file) == 1 {
+		name := file[0]
+		return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
+			http.ServeFileFS(c.W, c.R, fsys, name)
+			return
+		})
+	}
+
+	if !strings.HasSuffix(pattern, "/") {
+		pattern += "/"
+	}
+
+	p := r.join(pattern)
+	if strings.ContainsAny(p, "{}") {
+		panic("mie: Static directory pattern must not contain wildcards: " + p)
+	}
+
+	h := http.FileServerFS(fsys)
+	if p != "/" {
+		h = http.StripPrefix(p, h)
+	}
+
+	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
+		h.ServeHTTP(c.W, c.R)
+		return
+	})
 }
 
 // mieCtxCarrier 判定 C 是否指针嵌入了 *Ctx：值嵌入时方法只提升给 *C，值 C 拿不到 mieCtx。
