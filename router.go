@@ -171,12 +171,15 @@ func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
 
 	h := http.FileServerFS(fsys)
 	// 不用 http.StripPrefix：它要求 RawPath 也字面匹配前缀，会把 /v1%2E0/ 这类等价编码误判 404。
-	// ServeMux 注册时会解码模式字面段，裁剪 u.Path 用解码后的 prefix；RawPath 仍按原始 p 计段数，避免 /a%2Fb/ 多切一段。
-	prefix := p
-	if u, err := url.PathUnescape(p); err == nil {
-		prefix = u
+	// ServeMux 注册时逐段解码模式字面段（单段非法转义仅保留该段原文），裁剪 u.Path 用解码后的 prefix；
+	// RawPath 仍按原始 p 计段数，避免 /a%2Fb/ 多切一段。
+	segs := strings.Split(p, "/")
+	for i, seg := range segs {
+		if u, err := url.PathUnescape(seg); err == nil {
+			segs[i] = u
+		}
 	}
-	slashes := strings.Count(p, "/")
+	prefix, slashes := strings.Join(segs, "/"), len(segs)-1
 
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
 		req := c.R

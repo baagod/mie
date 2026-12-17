@@ -566,10 +566,11 @@ func TestRouterStaticEdgeCases(t *testing.T) {
 
 func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 	fsys := fstest.MapFS{
-		"index.html":     {Data: []byte("root")},
-		"home.html":      {Data: []byte("<h1>home</h1>")},
-		"app.js":         {Data: []byte("console.log(1)")},
-		"sub/index.html": {Data: []byte("sub")},
+		"index.html":              {Data: []byte("root")},
+		"home.html":               {Data: []byte("<h1>home</h1>")},
+		"app.js":                  {Data: []byte("console.log(1)")},
+		"sub/index.html":          {Data: []byte("sub")},
+		"valid.seg/bad%zz/app.js": {Data: []byte("shadow")},
 	}
 
 	r := New()
@@ -587,6 +588,7 @@ func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 	r.Static("/v1.0", fsys)
 	r.Static("/v2%2E0", fsys)
 	r.Static("/a%2Fb", fsys)
+	r.Static("/valid%2Eseg/bad%zz", fsys)
 
 	for _, target := range []string{"/docs/index.html", "/index.html"} {
 		rec := httptest.NewRecorder()
@@ -596,7 +598,10 @@ func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 		}
 	}
 
-	for _, target := range []string{"/v1.0/app.js", "/v1%2E0/app.js", "/v2.0/app.js", "/v2%2E0/app.js", "/a%2Fb/app.js"} {
+	for _, target := range []string{
+		"/v1.0/app.js", "/v1%2E0/app.js", "/v2.0/app.js", "/v2%2E0/app.js",
+		"/a%2Fb/app.js", "/valid%2Eseg/bad%25zz/app.js", "/valid.seg/bad%25zz/app.js",
+	} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		if rec.Code != http.StatusOK || rec.Body.String() != "console.log(1)" {
@@ -604,7 +609,7 @@ func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 		}
 	}
 
-	for _, target := range []string{"/v1%2E0/", "/v2%2E0/", "/a%2Fb/"} {
+	for _, target := range []string{"/v1%2E0/", "/v2%2E0/", "/a%2Fb/", "/valid%2Eseg/bad%25zz/"} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		if rec.Code != http.StatusOK || rec.Body.String() != "root" {
