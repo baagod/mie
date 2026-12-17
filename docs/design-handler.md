@@ -190,7 +190,7 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 
 - handler error、bind error 都交给 `Config.ErrorHandler`，最终由 `writeError` 写响应（唯一错误出口）。
 - bind 错误：来源绑定失败 400；解码器返回的 `*Error` 原样返回，其余解码失败 400；不支持的 `Content-Type` 415；`http.MaxBytesReader` 超限由 `Ctx.Body()` 映射 413；其它读取错误（连接中断等）500。
-- panic 走 `Config.RecoverHandler`；响应未提交时，进入钩子前按头名清除表示层、缓存、Cookie 与重定向等 17 个响应头——不区分设置方，中间件预设的同名头也会清掉；其余头（如 CORS、`Vary`、追踪与安全头）及原状态码保留。
+- panic 走 `Config.RecoverHandler`；响应未提交时，进入钩子前按头名清除表示层、缓存、Cookie 与重定向等 16 个响应头——不区分设置方，中间件预设的同名头也会清掉；其余头（如 CORS、`Vary`、追踪与安全头）及原状态码保留。
 - 404/405 被钩子接管后，响应头归钩子：`http.Error` 预置的 `text/plain; charset=utf-8` 与 `nosniff` 会保留。`NoMatchHandler` 想用 `c.Send` 写 JSON，要先 `c.Type(mie.MIMEJSON)`，否则 `Send` 按 `text/plain` 找不到编码器，转 500（在其后触发 panic 进入 `RecoverHandler` 时，`Content-Type` 已由上条清理）。
 - 响应已提交（状态或 body 已写出）后再返回错误属于 handler 违约：状态码与 `Content-Type` 不再改变，也不再把错误文本写进响应体；只记 warning 日志，访问日志记 Error。
 - 204 / 205 / 304 错误响应没有 body：只写状态码，不设置 `text/plain` 与 `nosniff`。
@@ -212,9 +212,10 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 - **启动期校验**：`mie.New` 中一次性规范化 `Header` 并解析所有 IP/CIDR 为只读 `netip.Prefix`。头名非法、`Proxies` 为空、或任意 IP/CIDR 非法（含带网卡 zone 或 `"*"`）直接 panic；全放开只允许显式写 `0.0.0.0/0` 与 `::/0`。
 - **单值头（如 `X-Real-IP`、`CF-Connecting-IP`）**：严格要求仅一条头且为单个合法 IP，多行或含逗号一律拒绝并回退 `peer`。
 - **`X-Forwarded-For`**：从右往左剥离落在 `Proxies` 中的可信代理；遇到非法项或空段立即停止并回退 `peer`（绝不跳过）；整条链均在可信网段内时返回最左侧合法 IP。
+- **`Forwarded`（RFC 7239）**：与 `X-Forwarded-For` 相同采用从右往左引号感知剥离（免疫左侧未闭合引号破坏，成功解析路径零堆分配，不含最终 `ip.String()`），仅提取并校验 `for=` 参数（未加引号仅限纯 IPv4，加引号支持 `IPv4`、`[IPv6]` 及其可选数字端口或混淆端口 `obfport`；数字端口按 Go `netip.ParseAddrPort` 语义，0..65535、允许前导零）；遇到 `unknown`、混淆标识、缺失或重复 `for`、未闭合引号时立即 fail-closed 回退 `peer`（设计见 [design-forwarded.md](design-forwarded.md)）。
 - **规则匹配与回落**：先校验直连 `peer` 是否命中当前规则的 `Proxies`；命中但头缺失时继续尝试下一条规则，头存在但值非法时直接回退 `peer`。
 - **地址规范化**：统一 `.Unmap()`（IPv4-mapped IPv6 转 IPv4）、兼容 `host:port`、拒绝带网卡 zone 的 IPv6；结果按请求懒缓存在 `Ctx` 中，单次请求内重复调用 `c.IP()` 只解析一次。
-- **多层代理**：经多跳代理（如 CDN → 本机 Nginx → mie）走 `X-Forwarded-For` 时，须将整条可信代理链的网段放入同一条 `ProxyRule.Proxies`。
+- **多层代理**：经多跳代理（如 CDN → 本机 Nginx → mie）走 `X-Forwarded-For` 或 `Forwarded` 时，须将整条可信代理链的网段放入同一条 `ProxyRule.Proxies`。
 
 ## 7. 延后
 

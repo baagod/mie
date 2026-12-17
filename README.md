@@ -175,7 +175,7 @@ r := mie.New(mie.Config{
 
 ## 文档与项目
 
-* **设计文档**：[Handler 契约](docs/design-handler.md) · [绑定层设计](docs/design-bind.md) · [错误处理设计](docs/design-error.md) · [设计决策](docs/decisions.md) · [基准记录](docs/benchmark.md)
+* **设计文档**：[Handler 契约](docs/design-handler.md) · [绑定层设计](docs/design-bind.md) · [错误处理设计](docs/design-error.md) · [Forwarded 解析设计](docs/design-forwarded.md) · [设计决策](docs/decisions.md) · [基准记录](docs/benchmark.md)
 * **变更记录**：[CHANGELOG](CHANGELOG.md)
 * **运行测试**：`go test -race -shuffle=on -count=1 ./...`
 * **许可证**：[MIT](LICENSE)
