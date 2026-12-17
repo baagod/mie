@@ -13,6 +13,10 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 - **`OUT` 为 `*mie.Error` 或自定义错误接口时直接走错误通道。** 以前 `ctxHandler` 仅对精确内置 `error` 接口走错误通道，处理器返回值写成 `*mie.Error`、定义类型 `type MyErr error` 或自定义错误接口（如 `interface { error; Code() int }`）时会落入 `Send` 按数据编码（可编码时 200，编码失败则 500）；现在注册期按静态类型将内置 `error`、自定义错误接口与 `*mie.Error` 统一归入错误通道并由 `nilErr` 归一类型化 nil，用户自定义实现了 `error` 的具体结构体仍按普通数据编码。
 - **Cookie 头超过 3000 个分号分段时，带 cookie 绑定的请求返回 400。** 以前超出 `maxCookies` 的 Cookie 头会被整头静默忽略，业务读不到 Cookie 却继续执行；现在 `bindCookie` 在预扫时直接返回错误，经 `Ctx.bindErr` 映射为 400。仅绑定 `form`、`header`、`path` 或 body 的请求不受影响。计数按分号分段（含空段与尾随分号，对齐 `net/http`），空片段、尾随分号与无 `=` 片段仍按既有 RFC 6265 规则忽略。
 
+### Fixed
+
+- **`Ctx.Body(true)` 在复用池缓冲且中途读错时同样克隆脱离。** 以前预热后的小请求复用 `c.body.buf` 读取到一半报错时，`c.body.pooled` 保持 `false`，导致 `c.Body(true)` 返回的部分字节仍指向池缓冲并在后续请求中被覆写；现在只要未扩容仍共享 `c.body.buf` 即标记 `pooled = true`（命中 `MaxBytesError` 置空 `b` 时同步复位），保留读错返回已读字节的同时保证 `Body(true)` 始终脱离池缓冲。
+
 ## [0.18.0] - 2026-12-17
 
 **破坏性变更：移除 15 个已废弃或过时的导出 HTTP 头常量。** 已删除 `HeaderPragma`、`HeaderAcceptCharset`、`HeaderXPermittedCrossDomainPolicies`、`HeaderXUrlScheme`、`HeaderXForwardedSsl`、`HeaderXForwardedProtocol`、`HeaderDPR`、`HeaderWidth`、`HeaderContentDPR`、`HeaderViewportWidth`、`HeaderXDownloadOptions`、`HeaderXDNSPrefetchControl`、`HeaderReportTo`、`HeaderXPingback` 与 `HeaderXRequestedWith`。引用了这些常量的调用方需改用对应的字符串字面量或现代替代头（例如以 `HeaderCacheControl` 替代 `HeaderPragma`）。
