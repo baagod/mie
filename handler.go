@@ -26,6 +26,9 @@ func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 		pool = &sync.Pool{New: func() any { return new(IN) }}
 	}
 
+	out := reflect.TypeFor[OUT]()
+	isErr := out == reflect.TypeFor[*Error]() || (out.Kind() == reflect.Interface && out.Implements(reflect.TypeFor[error]()))
+
 	return func(c *Ctx) error {
 		var in IN
 		if pool != nil {
@@ -44,7 +47,7 @@ func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 			in = tmp
 		}
 
-		if xtype.Is[OUT, error]() {
+		if isErr {
 			err, _ := any(h(c, in)).(error)
 			return nilErr(err) // 值交回链前 typed nil 先归零
 		}

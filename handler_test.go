@@ -389,7 +389,7 @@ func errorHandlerProbe() (func(*Ctx, error) error, func() error) {
 	}, func() error { return got }
 }
 
-// 中间件经 ctxHandler() 包装，同样走 Send：typed nil 也不能漏到 ErrorHandler。
+// 中间件经 ctxHandler() 包装，同样走错误通道分流：typed nil 也不能漏到 ErrorHandler。
 func TestTypedNilMiddlewareErrorNeverReachesErrorHandler(t *testing.T) {
 	handler, got := errorHandlerProbe()
 	r := New(Config{ErrorHandler: handler})
@@ -406,24 +406,183 @@ func TestTypedNilMiddlewareErrorNeverReachesErrorHandler(t *testing.T) {
 	}
 }
 
+type customErrData struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
+}
+
+func (e customErrData) Error() string { return e.Msg }
+
+type customAppErrInterface interface {
+	error
+	ErrCode() int
+}
+
+type customAppErrImpl struct {
+	code int
+	msg  string
+}
+
+func (e *customAppErrImpl) Error() string { return e.msg }
+func (e *customAppErrImpl) ErrCode() int  { return e.code }
+
+type definedErrorInterface error
+
+type customAppErrAlias = customAppErrInterface
+
+type singleErrInterface interface {
+	Error() string
+}
+
+type singleErrImpl struct {
+	msg string
+}
+
+func (e *singleErrImpl) Error() string { return e.msg }
+
 func TestConcreteErrorTypeIsData(t *testing.T) {
 	r := New()
-	r.Get("/errdata", func(c *Ctx, _ struct{}) *Error {
-		return Status400BadRequest()
+	r.Get("/val", func(c *Ctx, _ struct{}) customErrData {
+		return customErrData{Code: 4001, Msg: "data-val"}
+	})
+	r.Get("/ptr", func(c *Ctx, _ struct{}) *customErrData {
+		return &customErrData{Code: 4002, Msg: "data-ptr"}
 	})
 
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/errdata", nil))
+	for _, tc := range []struct {
+		path string
+		code int
+		msg  string
+	}{
+		{"/val", 4001, "data-val"},
+		{"/ptr", 4002, "data-ptr"},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if w.Code != http.StatusOK || w.Header().Get(HeaderContentType) != MIMEJSON {
+			t.Fatalf("%s: status=%d content-type=%q, want 200 %s", tc.path, w.Code, w.Header().Get(HeaderContentType), MIMEJSON)
+		}
+		var got customErrData
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s: decode body %q: %v", tc.path, w.Body.String(), err)
+		}
+		if got.Code != tc.code || got.Msg != tc.msg {
+			t.Fatalf("%s: got %+v, want {%d %s}", tc.path, got, tc.code, tc.msg)
+		}
+	}
+}
 
+func TestErrorChannelOUTTypes(t *testing.T) {
+	var caught error
+	r := New(Config{
+		Logger: slog.New(slog.DiscardHandler),
+		ErrorHandler: func(_ *Ctx, err error) error {
+			caught = err
+			return err
+		},
+	})
+
+	r.Get("/fw-err", func(c *Ctx, _ struct{}) *Error { return Status400BadRequest("bad input") })
+	r.Get("/fw-nil", func(c *Ctx, _ struct{}) *Error { return nil })
+	r.Get("/iface-err", func(c *Ctx, _ struct{}) customAppErrInterface { return &customAppErrImpl{code: 42, msg: "app fail"} })
+	r.Get("/iface-nil", func(c *Ctx, _ struct{}) customAppErrInterface { return nil })
+	r.Get("/iface-typed-nil", func(c *Ctx, _ struct{}) customAppErrInterface { return (*customAppErrImpl)(nil) })
+	r.Get("/def-err", func(c *Ctx, _ struct{}) definedErrorInterface { return Status403Forbidden("denied") })
+	r.Get("/def-typed-nil", func(c *Ctx, _ struct{}) definedErrorInterface { return (*Error)(nil) })
+	r.Get("/alias-err", func(c *Ctx, _ struct{}) customAppErrAlias { return &customAppErrImpl{code: 43, msg: "alias fail"} })
+	r.Get("/single-err", func(c *Ctx, _ struct{}) singleErrInterface { return &singleErrImpl{msg: "single fail"} })
+	r.Get("/single-typed-nil", func(c *Ctx, _ struct{}) singleErrInterface { return (*singleErrImpl)(nil) })
+
+	for _, tc := range []struct {
+		path       string
+		wantCode   int
+		wantBody   string
+		wantCaught bool
+	}{
+		{"/fw-err", http.StatusBadRequest, "bad input", true},
+		{"/fw-nil", http.StatusOK, "", false},
+		{"/iface-err", http.StatusInternalServerError, "app fail", true},
+		{"/iface-nil", http.StatusOK, "", false},
+		{"/iface-typed-nil", http.StatusOK, "", false},
+		{"/def-err", http.StatusForbidden, "denied", true},
+		{"/def-typed-nil", http.StatusOK, "", false},
+		{"/alias-err", http.StatusInternalServerError, "alias fail", true},
+		{"/single-err", http.StatusInternalServerError, "single fail", true},
+		{"/single-typed-nil", http.StatusOK, "", false},
+	} {
+		caught = nil
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if (caught != nil) != tc.wantCaught {
+			t.Fatalf("%s: caught=%#v, wantCaught=%v", tc.path, caught, tc.wantCaught)
+		}
+		if w.Code != tc.wantCode || strings.TrimSpace(w.Body.String()) != tc.wantBody {
+			t.Fatalf("%s: status=%d body=%q, want %d %q", tc.path, w.Code, w.Body.String(), tc.wantCode, tc.wantBody)
+		}
+	}
+}
+
+func TestStarErrorMiddlewareNilContinues(t *testing.T) {
+	r := New(Config{Logger: slog.New(slog.DiscardHandler)})
+	r.Use(func(c *Ctx, _ struct{}) *Error {
+		_ = c.Next()
+		return nil
+	})
+	r.Get("/mw-star-nil", func(c *Ctx, _ struct{}) string { return "ran" })
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mw-star-nil", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "ran" {
+		t.Fatalf("status=%d body=%q, want 200 ran", rec.Code, rec.Body.String())
+	}
+}
+
+func TestErrorValueIsDataWhenOUTIsAny(t *testing.T) {
+	var caught bool
+	r := New(Config{ErrorHandler: func(_ *Ctx, err error) error {
+		caught = true
+		return err
+	}})
+	r.Get("/any-error", func(c *Ctx, _ struct{}) any { return Status400BadRequest("bad input") })
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/any-error", nil))
+	if caught {
+		t.Fatal("ErrorHandler was called for an OUT=any error value")
+	}
 	if w.Code != http.StatusOK || w.Header().Get(HeaderContentType) != MIMEJSON {
-		t.Fatalf("status=%d content-type=%q, want 200 %s", w.Code, w.Header().Get(HeaderContentType), MIMEJSON)
+		t.Fatalf("status=%d content-type=%q body=%q, want 200 %s", w.Code, w.Header().Get(HeaderContentType), w.Body.String(), MIMEJSON)
 	}
 	var got Error
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode body %q: %v", w.Body.String(), err)
 	}
-	if got.Status != Status400BadRequest().Status || got.Text == "" {
-		t.Fatalf("body=%q, want encoded *Error", w.Body.String())
+	if got.Status != http.StatusBadRequest || got.Text != "bad input" {
+		t.Fatalf("got %+v, want Status=400 Text=%q", got, "bad input")
+	}
+}
+
+func TestTypedRouterCustomErrorInterface(t *testing.T) {
+	var caught error
+	r := New(Config{
+		Logger: slog.New(slog.DiscardHandler),
+		ErrorHandler: func(_ *Ctx, err error) error {
+			caught = err
+			return err
+		},
+	})
+	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
+	app.Get("/typed-iface", func(a *typedApp, _ struct{}) customAppErrInterface {
+		return &customAppErrImpl{code: 9, msg: "typed fail"}
+	})
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/typed-iface", nil))
+	if caught == nil || caught.Error() != "typed fail" {
+		t.Fatalf("ErrorHandler got %#v, want typed fail", caught)
+	}
+	if w.Code != http.StatusInternalServerError || w.Body.String() != "typed fail" {
+		t.Fatalf("status=%d body=%q, want 500 typed fail", w.Code, w.Body.String())
 	}
 }
 
