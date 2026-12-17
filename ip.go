@@ -429,10 +429,6 @@ func parseForwardedForValue(val string) (addr netip.Addr, ok bool) {
 	}
 
 	s := val[1 : len(val)-1]
-	if s != strings.TrimSpace(s) || strings.IndexAny(s, `\"`) >= 0 {
-		return
-	}
-
 	wantV6 := s[0] == '['
 	host, port, hasPort := "", "", false
 	if wantV6 {
@@ -451,7 +447,7 @@ func parseForwardedForValue(val string) (addr netip.Addr, ok bool) {
 
 	var a netip.Addr
 	switch {
-	case hasPort && (port == "" || port[0] != '_'):
+	case hasPort && port != "" && port[0] != '_':
 		ap, err := netip.ParseAddrPort(s)
 		if err != nil {
 			return
@@ -476,7 +472,7 @@ func parseForwardedForValue(val string) (addr netip.Addr, ok bool) {
 
 // validObfPort 按 RFC 7239 第 6 节校验混淆端口：obfport = "_" 1*(ALPHA / DIGIT / "." / "_" / "-")。
 func validObfPort(s string) bool {
-	if len(s) < 2 {
+	if len(s) < 2 || s[0] != '_' {
 		return false
 	}
 	for i := 1; i < len(s); i++ {
