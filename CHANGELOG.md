@@ -18,7 +18,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Fixed
 
-- **响应未提交时 panic，不再把半截表示层、缓存、Cookie 与重定向头带进错误响应。** 以前处理器或中间件预先设置的旧 `Content-Length`、`Content-Encoding`、`Set-Cookie`、`Cache-Control` 等会原样跟着错误响应发出，可能让客户端按旧长度截断、把纯文本错误体当压缩或附件处理，或让缓存把错误响应当成功响应缓存。现在进入 `RecoverHandler` 前按头名清掉 17 个响应头（不区分设置方，中间件预设的同名头也会清），保留其余头（如 CORS、`Vary`、追踪与安全头）及原状态码；响应已提交时行为不变。
+- **响应未提交时 panic，不再把半截表示层、缓存、Cookie 与重定向头带进错误响应。** 以前处理器或中间件预先设置的旧 `Content-Length`、`Content-Encoding`、`Set-Cookie`、`Cache-Control` 等会原样跟着错误响应发出，可能让客户端按旧长度截断、把纯文本错误体当压缩或附件处理，或让缓存把错误响应当成功响应缓存。现在进入 `RecoverHandler` 前按头名清掉 16 个响应头（不区分设置方，中间件预设的同名头也会清），保留其余头（如 CORS、`Vary`、追踪与安全头）及原状态码；响应已提交时行为不变。
 - **写错误体前清除冲突的旧响应头，416 保留 `Content-Range`。** 以前 `writeError` 只覆盖 `Content-Type`，调用方预设的旧 `Content-Length`、`Content-Encoding`、`Content-Disposition`、`Content-Range` 会留在纯文本错误响应上：旧长度导致帧错位（205 不会被 `net/http` 自动删除），后三者让客户端误解压、当附件下载或误判为部分内容。现在写状态码前统一删 `Content-Length`，204、205、304 随即返回；其余错误在写错误体前再删 `Content-Encoding`、`Content-Disposition` 与 `Content-Range`，但 416 保留 `Content-Range` 以告知资源总长。
 
 ## [0.17.0] - 2026-12-16
