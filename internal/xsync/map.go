@@ -7,13 +7,13 @@ type Map[K comparable, V any] struct {
 }
 
 func (m *Map[K, V]) Load(k K) (v V, ok bool) {
-	if a, b := m.m.Load(k); b {
-		v, ok = a.(V)
-	}
+	a, ok := m.m.Load(k)
+	v, _ = a.(V)
 	return
 }
 
-func (m *Map[K, V]) LoadOrStore(k K, v V) (V, bool) {
-	actual, loaded := m.m.LoadOrStore(k, v)
-	return actual.(V), loaded
+func (m *Map[K, V]) LoadOrStore(k K, v V) (actual V, loaded bool) {
+	a, loaded := m.m.LoadOrStore(k, v)
+	actual, _ = a.(V)
+	return
 }
