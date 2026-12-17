@@ -568,6 +568,15 @@ func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 	}
 
 	r := New()
+	r.Use(func(c *Ctx, _ struct{}) error {
+		wantPath, wantRaw := c.R.URL.Path, c.R.URL.RawPath
+		err := c.Next()
+		if c.R.URL.Path != wantPath || c.R.URL.RawPath != wantRaw {
+			t.Errorf("Static mutated c.R.URL: got (%q, %q), want (%q, %q)",
+				c.R.URL.Path, c.R.URL.RawPath, wantPath, wantRaw)
+		}
+		return err
+	})
 	r.Static("/docs/index.html", fsys, "home.html")
 	r.Static("/index.html", fsys, "home.html")
 	r.Static("/v1.0", fsys)
