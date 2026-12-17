@@ -11,11 +11,10 @@ import (
 // field 是 struct IN 的一个取值项；同一字段声明多个来源时在对应切片各存一项。
 type field struct {
 	index  []int     // 匿名嵌入剩余索引路径；顶层字段为 nil（零切片分配）
-	name   string    // 仅用于错误文案
-	key    string    // tag 值
+	key    string    // tag 值（同时用于错误文案）
 	kind   fieldKind // 预判字段类型，热路径直达写入
 	bits   uint8     // 数值位宽（int/uint/float）
-	index0 int32     // 首层字段下标（填进对齐空洞，结构体总大小仍为 64B）
+	index0 int32     // 首层字段下标（填进对齐空洞，结构体总大小 48B）
 }
 
 // set 非空时写入字段并包装错误来源；空切片跳过，不分配中间 nil 嵌入指针。
@@ -58,6 +57,8 @@ func (f *field) set(out reflect.Value, tag string, ss []string) (err error) {
 			v.SetFloat(n)
 			return
 		}
+	case kindDuration:
+		err = setDuration(v, ss[0])
 	case kindStringSlice:
 		p, _ := reflect.TypeAssert[*[]string](v.Addr())
 		*p = slices.Clone(ss)
@@ -88,7 +89,7 @@ func (f *field) setFile(out reflect.Value, files []*multipart.FileHeader) (err e
 	return
 }
 
-// err 标注失败的来源与 IN 字段。
+// err 标注失败的来源与参数键名。
 func (f *field) err(tag string, err error) error {
-	return fmt.Errorf("bind: %s.%s: %w", tag, f.name, err)
+	return fmt.Errorf("bind: %s.%s: %w", tag, f.key, err)
 }

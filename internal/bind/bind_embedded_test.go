@@ -516,7 +516,7 @@ func TestEmbeddedFieldParseError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/?page=abc", nil)
 	var got in
 	err := Decode(req, &got, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "bind: form.Page:") {
-		t.Fatalf("err = %v, want bind: form.Page:", err)
+	if err == nil || !strings.Contains(err.Error(), "bind: form.page:") {
+		t.Fatalf("err = %v, want bind: form.page:", err)
 	}
 }

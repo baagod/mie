@@ -206,8 +206,8 @@ func TestDecodeCookie(t *testing.T) {
 
 		var v in
 		err := Decode(r, &v, nil, nil)
-		if err == nil || !strings.Contains(err.Error(), "bind: cookie.N") {
-			t.Fatalf("err = %v, want bind: cookie.N", err)
+		if err == nil || !strings.Contains(err.Error(), "bind: cookie.n") {
+			t.Fatalf("err = %v, want bind: cookie.n", err)
 		}
 	})
 
@@ -576,8 +576,8 @@ func TestBindTextUnmarshalerError(t *testing.T) {
 
 	var v in
 	err := Decode[in](httptest.NewRequest(http.MethodGet, "/?at=nope", nil), &v, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "bind: form.At:") {
-		t.Fatalf("err = %v, want wrapped as bind: form.At", err)
+	if err == nil || !strings.Contains(err.Error(), "bind: form.at:") {
+		t.Fatalf("err = %v, want wrapped as bind: form.at", err)
 	}
 }
 
@@ -781,8 +781,8 @@ func TestDecodePath(t *testing.T) {
 	req.SetPathValue("id", "abc")
 	var bad in
 	err := Decode[in](req, &bad, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "bind: path.ID:") {
-		t.Fatalf("bad = %v, want bind: path.ID:", err)
+	if err == nil || !strings.Contains(err.Error(), "bind: path.id:") {
+		t.Fatalf("bad = %v, want bind: path.id:", err)
 	}
 	if bad.ID != 0 {
 		t.Fatalf("bad ID = %d, want zero", bad.ID)
@@ -842,12 +842,12 @@ func TestDecodeFieldKindFastPaths(t *testing.T) {
 		query string
 		field string
 	}{
-		{"invalid bool", "flag=yes", "Flag"},
-		{"int8 overflow", "i8=128", "I8"},
-		{"uint8 negative", "u8=-1", "U8"},
-		{"uint8 overflow", "u8=256", "U8"},
-		{"float32 overflow", "f32=3.5e38", "F32"},
-		{"float64 overflow", "f64=1e400", "F64"},
+		{"invalid bool", "flag=yes", "flag"},
+		{"int8 overflow", "i8=128", "i8"},
+		{"uint8 negative", "u8=-1", "u8"},
+		{"uint8 overflow", "u8=256", "u8"},
+		{"float32 overflow", "f32=3.5e38", "f32"},
+		{"float64 overflow", "f64=1e400", "f64"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/?"+tc.query, nil)
@@ -887,4 +887,100 @@ func TestBindTextUnmarshalerWithNamedPointerField(t *testing.T) {
 	if v.Val.Inner == nil || *v.Val.Inner != "HELLO" {
 		t.Fatalf("Val.Inner = %v, want HELLO", v.Val.Inner)
 	}
+}
+
+func TestBindDuration(t *testing.T) {
+	if k, bits := classifyField(reflect.TypeFor[time.Duration]()); k != kindDuration || bits != 0 {
+		t.Fatalf("classifyField(time.Duration) = (%v, %d), want (kindDuration, 0)", k, bits)
+	}
+	if k, _ := classifyField(reflect.TypeFor[[]*time.Duration]()); k != kindInvalid {
+		t.Fatalf("classifyField([]*time.Duration) = %v, want kindInvalid", k)
+	}
+
+	type in struct {
+		Timeout time.Duration    `form:"timeout"`
+		Header  time.Duration    `header:"x-timeout"`
+		Opt     *time.Duration   `form:"opt"`
+		Missing *time.Duration   `form:"missing"`
+		List    []time.Duration  `form:"d"`
+		Pair    [2]time.Duration `form:"p"`
+	}
+
+	t.Run("valid fast and general paths", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/?timeout=1h30m&opt=500ms&d=5s&d=0&d=-2s&p=10ms&p=20ms&p=30ms", nil)
+		req.Header.Set("X-Timeout", "250ms")
+		var got in
+		if err := Decode(req, &got, nil, nil); err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		if got.Timeout != 90*time.Minute {
+			t.Fatalf("Timeout = %v, want 1h30m", got.Timeout)
+		}
+		if got.Header != 250*time.Millisecond {
+			t.Fatalf("Header = %v, want 250ms", got.Header)
+		}
+		if got.Opt == nil || *got.Opt != 500*time.Millisecond {
+			t.Fatalf("Opt = %v, want 500ms", got.Opt)
+		}
+		if got.Missing != nil {
+			t.Fatalf("Missing = %v, want nil", got.Missing)
+		}
+		wantList := []time.Duration{5 * time.Second, 0, -2 * time.Second}
+		if !slices.Equal(got.List, wantList) {
+			t.Fatalf("List = %v, want %v", got.List, wantList)
+		}
+		wantPair := [2]time.Duration{10 * time.Millisecond, 20 * time.Millisecond}
+		if got.Pair != wantPair {
+			t.Fatalf("Pair = %v, want %v", got.Pair, wantPair)
+		}
+	})
+
+	t.Run("invalid values preserve field and report key", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			url     string
+			header  string
+			wantErr string
+		}{
+			{"bare number rejected", "/?timeout=5000", "", "bind: form.timeout:"},
+			{"invalid syntax", "/?timeout=nope", "", "bind: form.timeout:"},
+			{"header canonical key", "/", "bad", "bind: header.X-Timeout:"},
+			{"pointer invalid", "/?opt=bad", "", "bind: form.opt:"},
+			{"slice element invalid", "/?d=1s&d=5000", "", "bind: form.d:"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+				if tc.header != "" {
+					req.Header.Set("X-Timeout", tc.header)
+				}
+				got := in{Timeout: time.Second, Header: time.Second}
+				err := Decode(req, &got, nil, nil)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				if got.Timeout != time.Second || got.Header != time.Second || got.Opt != nil {
+					t.Fatalf("invalid input mutated fields: %+v", got)
+				}
+			})
+		}
+	})
+
+	t.Run("parse helper and named duration types", func(t *testing.T) {
+		d, err := parse[time.Duration]([]string{"2m30s"})
+		if err != nil || d != 150*time.Second {
+			t.Fatalf("parse[time.Duration] = (%v, %v), want (2m30s, nil)", d, err)
+		}
+		if _, err := parse[time.Duration]([]string{"100"}); err == nil {
+			t.Fatal("parse[time.Duration](100) = nil, want error")
+		}
+
+		type rawDur time.Duration
+		type rawIn struct {
+			D rawDur `form:"d"`
+		}
+		var raw rawIn
+		if err := Decode(httptest.NewRequest(http.MethodGet, "/?d=42", nil), &raw, nil, nil); err != nil || raw.D != 42 {
+			t.Fatalf("named duration without TextUnmarshaler = (%v, %v), want (42, nil)", raw.D, err)
+		}
+	})
 }

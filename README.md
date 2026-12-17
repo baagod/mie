@@ -111,7 +111,7 @@ type UpdateIn struct {
 }
 ```
 
-支持标量、`encoding.TextUnmarshaler`（如 `time.Time`、`netip.Addr`）及其指针/切片/数组；只要结构体直接或经匿名值嵌入含有零值为 nil、且实现 `TextUnmarshaler` 的匿名指针或接口字段，整个类型就在注册期被拒绝，即使外层自行重写了 `UnmarshalText`；自定义包装请改用具名字段。上传文件用 `*multipart.FileHeader` / `[]*multipart.FileHeader`（仅认 `form`）。非法字段类型、多层指针 `**T` 或同层匿名嵌入撞名在注册期直接 `panic`。细节见 [绑定层设计](docs/design-bind.md)。
+支持标量、`time.Duration`、`encoding.TextUnmarshaler`（如 `time.Time`、`netip.Addr`）及其指针/切片/数组；只要结构体直接或经匿名值嵌入含有零值为 nil、且实现 `TextUnmarshaler` 的匿名指针或接口字段，整个类型就在注册期被拒绝，即使外层自行重写了 `UnmarshalText`；自定义包装请改用具名字段。上传文件用 `*multipart.FileHeader` / `[]*multipart.FileHeader`（仅认 `form`）。非法字段类型、多层指针 `**T` 或同层匿名嵌入撞名在注册期直接 `panic`。细节见 [绑定层设计](docs/design-bind.md)。
 
 ## 路由、中间件与强类型上下文
 

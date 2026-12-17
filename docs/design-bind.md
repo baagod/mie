@@ -11,7 +11,7 @@
 | `internal/bind/plan.go` | 注册期 | 零 map BFS 扫描结构体、校验冲突并缓存只读 `*Plan` | `Plan`、`PlanFor`、`scan` |
 | `internal/bind/bind.go` | 请求期 | 按固定信任顺序四步直发，内聚 Cookie 扫描与限流 | `Decode`、`bindForm`、`bindCookie`、`bindHeader`、`bindPath` |
 | `internal/bind/form.go` | 请求期 | 池化缓存 query 与表单参数，64 对双模式自动升级 | `FormCache`、`kvBag`、`Reset`、`Type`、`Get` |
-| `internal/bind/field.go` | 请求期 | 64 B `field` 顶层直达写入与文件缺失安全清零 | `field`、`(*field).set`、`(*field).setFile` |
+| `internal/bind/field.go` | 请求期 | 48 B `field` 顶层直达写入与文件缺失安全清零 | `field`、`(*field).set`、`(*field).setFile` |
 | `internal/bind/parse.go` | 注册期与请求期 | 单一类型分类表、标量校验与通用反射转换 | `Deref`、`setValues`、`setScalar`、`classifyField`、`parseText` |
 
 ## 外部参考与取舍
@@ -24,7 +24,7 @@
 | 池化 `vals` 与 `IndexByte` 切分 | `danielgtaylor/huma/v2`、Go 1.27 `net/url` | 循环外预扫 `;` 与 `%`/`+`，无转义整段跳过 `url.QueryUnescape` |
 | RFC 6265 Cookie 扫描 | Go 标准库 `net/http` | `strings.IndexByte` 切分，剥外层双引号并校验字节；按分号分段计（含空段与尾随分号，对齐 `net/http`），超过 3000 段直接报错 |
 | 零 map 按层 BFS | Go 结构体字段提升与遮蔽语义 | 单队列 `q` 三合一加 `seen` 线性查重，同层重复类型入队封顶 2 次防 $2^N$ 膨胀 |
-| `index0 int32` 首层内联 | Go 标准库 `encoding/json/v2`（`reindex`） | 塞入 `field` 末尾 6 B 对齐空洞保持 64 B，顶层字段 `index == nil` 免切片分配 |
+| `index0 int32` 首层内联 | Go 标准库 `encoding/json/v2`（`reindex`） | 塞入 `field` 末尾对齐空洞保持 48 B，顶层字段 `index == nil` 免切片分配 |
 
 ## 注册期规划与匿名嵌入
 
@@ -60,9 +60,9 @@
 
 `internal/bind/parse.go` 的 `classifyField` 在注册期单趟完成位置参数合法性校验与热路径类型位宽预判，不支持的类型返回零值 `kindInvalid`。`[]string` 特例仅在剥壳前匹配一次，阻止 `[][]string` 等嵌套切片漏过。`hasNilableTextEmbedding` 再拦住直接或经匿名值嵌入包含零值为 nil、实现 `TextUnmarshaler` 的匿名指针或接口字段的类型：判断只看嵌入是否存在，即使外层自行重写了 `UnmarshalText` 也一律在注册期拒绝；自定义包装请把嵌入改成具名字段。普通指针字段仍由 `setValues` 按需分配后调用；值嵌入没有 nil 入口，继续允许，但其中如果还包含上述 nil 嵌入字段也会整体拒绝。
 
-`internal/bind/field.go` 的 `(*field).set` 使用指针接收者避免复制 64 B `field`。空切片直接返回，保证未传参时不分配中间 `nil` 嵌入指针；顶层字段（`f.index == nil`）经 `out.Field(int(f.index0))` 后循环 0 次直达，6 类常见具体类型按 `f.kind` 直达写入。`(*field).setFile` 在文件缺失时从 `out.Field(int(f.index0))` 沿 `f.index` 逐层推进，遇 `nil` 嵌入指针直接早退，其余复用 `deref` 解引用并清零叶字段，防止 JSON 或 XML body 伪造 `*multipart.FileHeader`，同时避免中间 `nil` 指针分配与 `FieldByIndexErr` 的错误对象分配。
+`internal/bind/field.go` 的 `(*field).set` 使用指针接收者避免复制 48 B `field`。空切片直接返回，保证未传参时不分配中间 `nil` 嵌入指针；顶层字段（`f.index == nil`）经 `out.Field(int(f.index0))` 后循环 0 次直达，7 类常见具体类型按 `f.kind` 直达写入。`(*field).setFile` 在文件缺失时从 `out.Field(int(f.index0))` 沿 `f.index` 逐层推进，遇 `nil` 嵌入指针直接早退，其余复用 `deref` 解引用并清零叶字段，防止 JSON 或 XML body 伪造 `*multipart.FileHeader`，同时避免中间 `nil` 指针分配与 `FieldByIndexErr` 的错误对象分配。
 
-代价在于 `field` 增加 `kind` 与 `bits` 两字节元数据，5 类标量 `strconv` 解析分支在 `(*field).set` 与冷路径 `setScalar` 中各维护一份。指针、数组、命名切片与 `encoding.TextUnmarshaler` 统一回落 `setValues`，其中 `reflect.Slice` 分支保留带 `v.CanAddr()` 守卫的 `[]string` 零装箱快路径。
+代价在于 `field` 增加 `kind` 与 `bits` 两字节元数据，4 类 `strconv` 标量解析分支（`bool`/`int`/`uint`/`float`）在 `(*field).set` 与冷路径 `setScalar` 中各维护一份，`string` 走 `SetString`，`time.Duration` 复用 `setDuration`。指针、数组、命名切片与 `encoding.TextUnmarshaler` 统一回落 `setValues`，其中 `reflect.Slice` 分支保留带 `v.CanAddr()` 守卫的 `[]string` 零装箱快路径。
 
 ### 裸媒体快路径与 Cookie 扫描
 

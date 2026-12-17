@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"time"
 )
 
 // fieldKind 标记 scan 期预判的具体字段形态，用于 (*field).set 热路径直达写入，绕开通用反射分发。
@@ -20,24 +21,16 @@ const (
 	kindInt
 	kindUint
 	kindFloat
+	kindDuration
 	kindStringSlice
 )
 
 var (
+	durationType    = reflect.TypeFor[time.Duration]()
 	fileHeaderType  = reflect.TypeFor[*multipart.FileHeader]()
 	fileHeadersType = reflect.TypeFor[[]*multipart.FileHeader]()
 	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
-
-// parse 把一组参数值解析成 T：标量取第一个，切片/数组写入全部，指针按需分配。
-// 失败返回零值：数组是逐元素写入的，半截结果不能交给丢弃 err 的调用方。
-func parse[T any](s []string) (v T, err error) {
-	if err = setValues(reflect.ValueOf(&v).Elem(), s); err != nil {
-		var zero T
-		return zero, err
-	}
-	return
-}
 
 // Deref 解引用非 nil 的 *IN 返回可寻址的 T；若 IN 是 *T 且为 nil，先分配内层对象再解引用。
 func Deref[IN any](in *IN) reflect.Value {
@@ -53,6 +46,28 @@ func deref(v reflect.Value) reflect.Value {
 		v = v.Elem()
 	}
 	return v
+}
+
+// parse 把一组参数值解析成 T：标量取第一个，切片/数组写入全部，指针按需分配。
+// 失败返回零值：数组是逐元素写入的，半截结果不能交给丢弃 err 的调用方。
+func parse[T any](s []string) (v T, err error) {
+	if err = setValues(reflect.ValueOf(&v).Elem(), s); err != nil {
+		var zero T
+		return zero, err
+	}
+	return
+}
+
+// parseText 尝试把 s 交给 v 实现的 encoding.TextUnmarshaler 解析；ok 报告是否已接管。
+func parseText(v reflect.Value, s string) (ok bool, err error) {
+	// 仅命名类型或匿名结构体（可经嵌入提升方法）可能实现 TextUnmarshaler；需写回原值，必须可寻址。
+	if (v.Type().PkgPath() != "" || v.Kind() == reflect.Struct) && v.CanAddr() {
+		// 按 *T 断言对齐标准库，避免中间装箱；需写回原值的类型应使用指针接收者。
+		if u, ok := reflect.TypeAssert[encoding.TextUnmarshaler](v.Addr()); ok {
+			return true, u.UnmarshalText([]byte(s))
+		}
+	}
+	return
 }
 
 // setFiles 把文件列表写入 v：文件切片整体替换并复制 slice，
@@ -145,6 +160,9 @@ func setScalar(v reflect.Value, s string) (err error) {
 			v.SetBool(b)
 		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if v.Type() == durationType {
+			return setDuration(v, s)
+		}
 		var n int64
 		if n, err = strconv.ParseInt(s, 10, v.Type().Bits()); err == nil {
 			v.SetInt(n)
@@ -164,6 +182,15 @@ func setScalar(v reflect.Value, s string) (err error) {
 	}
 
 	return
+}
+
+// setDuration 解析时长字符串并写入 v；失败时不修改目标字段。
+func setDuration(v reflect.Value, s string) error {
+	d, err := time.ParseDuration(s)
+	if err == nil {
+		v.SetInt(int64(d))
+	}
+	return err
 }
 
 // classifyField 在 scan 阶段一次性完成位置参数合法性校验与热路径预分类，返回 (fieldKind, 位宽)；
@@ -203,7 +230,11 @@ func classifyField(t reflect.Type) (kind fieldKind, bits uint8) {
 	case reflect.Bool:
 		kind = kindBool
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		kind, bits = kindInt, uint8(t.Bits())
+		if t == durationType {
+			kind = kindDuration
+		} else {
+			kind, bits = kindInt, uint8(t.Bits())
+		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		kind, bits = kindUint, uint8(t.Bits())
 	case reflect.Float32, reflect.Float64:
@@ -247,16 +278,4 @@ func hasNilableTextEmbedding(t reflect.Type) (ok bool) {
 // fileKind 判断字段是否承载上传文件：单文件或文件切片。
 func fileKind(t reflect.Type) bool {
 	return t == fileHeaderType || t == fileHeadersType
-}
-
-// parseText 尝试把 s 交给 v 实现的 encoding.TextUnmarshaler 解析；ok 报告是否已接管。
-func parseText(v reflect.Value, s string) (ok bool, err error) {
-	// 仅命名类型或匿名结构体（可经嵌入提升方法）可能实现 TextUnmarshaler；需写回原值，必须可寻址。
-	if (v.Type().PkgPath() != "" || v.Kind() == reflect.Struct) && v.CanAddr() {
-		// 按 *T 断言对齐标准库，避免中间装箱；需写回原值的类型应使用指针接收者。
-		if u, ok := reflect.TypeAssert[encoding.TextUnmarshaler](v.Addr()); ok {
-			return true, u.UnmarshalText([]byte(s))
-		}
-	}
-	return
 }

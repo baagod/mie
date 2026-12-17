@@ -81,7 +81,6 @@ func TestScanMatchesNaiveOracle(t *testing.T) {
 
 	type oracleRec struct {
 		bucket int
-		name   string
 		key    string
 		path   []int
 	}
@@ -148,7 +147,7 @@ func TestScanMatchesNaiveOracle(t *testing.T) {
 						path := append(slices.Clone(n.index), i)
 						for b, k := range keys {
 							if k != "" {
-								recs = append(recs, oracleRec{bucket: b, name: sf.Name, key: k, path: path})
+								recs = append(recs, oracleRec{bucket: b, key: k, path: path})
 							}
 						}
 						continue
@@ -214,11 +213,11 @@ func TestScanMatchesNaiveOracle(t *testing.T) {
 			}
 			for i, f := range gotBucket {
 				if cap(f.index) != len(f.index) {
-					t.Fatalf("case %d: field %s index cap=%d != len=%d (aliasing risk)", c, f.name, cap(f.index), len(f.index))
+					t.Fatalf("case %d: field %s index cap=%d != len=%d (aliasing risk)", c, f.key, cap(f.index), len(f.index))
 				}
-				gr := oracleRec{bucket: b, name: f.name, key: f.key, path: append([]int{int(f.index0)}, f.index...)}
+				gr := oracleRec{bucket: b, key: f.key, path: append([]int{int(f.index0)}, f.index...)}
 				wr := wantBucket[i]
-				if gr.name != wr.name || gr.key != wr.key || !slices.Equal(gr.path, wr.path) {
+				if gr.key != wr.key || !slices.Equal(gr.path, wr.path) {
 					t.Fatalf("case %d bucket %d field %d: got %+v, want %+v (order matters)", c, b, i, gr, wr)
 				}
 			}
@@ -290,7 +289,7 @@ func TestPlanDeepSiblingEmbeddedIndexIsolation(t *testing.T) {
 	}
 	for _, f := range p.fields[0] {
 		if cap(f.index) != len(f.index) {
-			t.Fatalf("field %s index cap = %d, want len %d (clipped)", f.name, cap(f.index), len(f.index))
+			t.Fatalf("field %s index cap = %d, want len %d (clipped)", f.key, cap(f.index), len(f.index))
 		}
 	}
 }

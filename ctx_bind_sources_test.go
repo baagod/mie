@@ -456,8 +456,8 @@ func TestBindSliceConversionError(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/e?id=1&id=x", nil))
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bind: form.IDs") {
-		t.Fatalf("status/body = %d/%q, want 400 with bind: form.IDs", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bind: form.id") {
+		t.Fatalf("status/body = %d/%q, want 400 with bind: form.id", rec.Code, rec.Body.String())
 	}
 }
 

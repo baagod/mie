@@ -6,10 +6,12 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Added
 
+- **位置参数绑定与 `Ctx.Form` 原生支持 `time.Duration`。** 以前位置参数绑定中的 `time.Duration` 因未实现 `encoding.TextUnmarshaler` 落入 `int64` 解析分支，传入 `"5s"` 返回 400、传入纯数字反而按纳秒解析；现在 `classifyField` 为 `time.Duration` 分配独立热路径 `kindDuration` 按 `time.ParseDuration` 解析，指针、切片、数组及 `Ctx.Form[time.Duration]` 同步走 `time.ParseDuration`。位置参数绑定对非法 duration（包括纯数字，`"0"` 除外）返回 400；`Ctx.Form[time.Duration]` 解析失败返回零值。
 - **`TrustedProxies` 支持标准 `Forwarded`（RFC 7239）请求头解析。** 以前在 `TrustedProxies` 中配置 `HeaderForwarded` 会落入单值裸 IP 分支，导致合法 `Forwarded: for=...` 解析失败并静默回退到代理 IP；现在 `resolveIP` 新增从右向左引号感知的解析路径（成功解析路径零堆分配，不含最终 `ip.String()`，免疫左侧未闭合引号破坏），按 RFC 7239 第 6 节校验 `for` 节点语法（未加引号仅限纯 IPv4，加引号支持 `IPv4`、`[IPv6]` 及其可选数字端口或混淆端口 `obfport`；数字端口按 Go `netip.ParseAddrPort` 语义，0..65535、允许前导零），遇到 `unknown`、混淆标识、缺失或重复 `for` 或未闭合引号时立即 fail-closed 回退 `peer`。
 
 ### Changed
 
+- **位置参数绑定错误文案改报 HTTP 参数键名。** 以前绑定失败返回 `bind: <tag>.<Go字段名>: <err>`（例如 `bind: form.Page:`），对外排错无法直接对应请求里的参数名；现在统一改报 tag 里的参数键名 `f.key`（例如 `bind: form.page:`、`bind: header.X-Timeout:`），同时移除仅用于报错文案的 `field.name`，单个 `field` 元数据由 64 B 缩减至 48 B。
 - **`OUT` 为 `*mie.Error` 或自定义错误接口时直接走错误通道。** 以前 `ctxHandler` 仅对精确内置 `error` 接口走错误通道，处理器返回值写成 `*mie.Error`、定义类型 `type MyErr error` 或自定义错误接口（如 `interface { error; Code() int }`）时会落入 `Send` 按数据编码（可编码时 200，编码失败则 500）；现在注册期按静态类型将内置 `error`、自定义错误接口与 `*mie.Error` 统一归入错误通道并由 `nilErr` 归一类型化 nil，用户自定义实现了 `error` 的具体结构体仍按普通数据编码。
 - **Cookie 头超过 3000 个分号分段时，带 cookie 绑定的请求返回 400。** 以前超出 `maxCookies` 的 Cookie 头会被整头静默忽略，业务读不到 Cookie 却继续执行；现在 `bindCookie` 在预扫时直接返回错误，经 `Ctx.bindErr` 映射为 400。仅绑定 `form`、`header`、`path` 或 body 的请求不受影响。计数按分号分段（含空段与尾随分号，对齐 `net/http`），空片段、尾随分号与无 `=` 片段仍按既有 RFC 6265 规则忽略。
 

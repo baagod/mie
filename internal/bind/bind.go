@@ -46,7 +46,7 @@ func Decode[IN any](r *http.Request, in *IN, cache *FormCache, p *Plan) (err err
 	return p.bindPath(r, v)
 }
 
-// bindPath 绑定路由路径参数；索引取址避免复制 64B field，单值用栈上 [1]string 零分配。
+// bindPath 绑定路由路径参数；索引取址避免复制 48B field，单值用栈上 [1]string 零分配。
 func (p *Plan) bindPath(r *http.Request, out reflect.Value) (err error) {
 	fields := p.fields[3]
 	for i := range fields {

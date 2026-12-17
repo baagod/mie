@@ -163,7 +163,7 @@ func scan(t reflect.Type) (p *Plan) {
 
 					// 栈上构造公共模板：首层下标直存 index0，顶层字段免分配 []int 切片；
 					// 匿名嵌入字段改用根路径首下标填 index0，并仅存剩余路径（node.index 已 Clip，append 不会踩踏）。
-					f := field{index0: int32(i), name: sf.Name, key: keys[0]}
+					f := field{index0: int32(i), key: keys[0]}
 					if len(node.index) > 0 {
 						f.index0, f.index = int32(node.index[0]), slices.Clip(append(node.index[1:], i))
 					}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type bindSources struct {
@@ -333,7 +334,7 @@ func TestBindConversionErrorGoesThroughErrorHandler(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
 	}
-	if got := rec.Body.String(); !strings.Contains(got, "bind: form.Page") {
+	if got := rec.Body.String(); !strings.Contains(got, "bind: form.page") {
 		t.Fatalf("body = %q, want 来源与字段名", got)
 	}
 
@@ -686,5 +687,66 @@ func TestBindNilDestinationReturns400OnBodyOnlyRoute(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}
+	})
+}
+
+func TestBindDuration(t *testing.T) {
+	t.Run("Ctx.Form", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/form?timeout=2s&bad=100",
+			strings.NewReader("timeout=300ms&formOnly=250ms"))
+		req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
+		c := newTestCtx(httptest.NewRecorder(), req)
+
+		if got := c.Form[time.Duration]("timeout"); got != 2*time.Second {
+			t.Fatalf("query 优先: Form[time.Duration] = %s, want 2s", got)
+		}
+		if got := c.Form[time.Duration]("bad"); got != 0 {
+			t.Fatalf("非法纯数字: Form[time.Duration] = %s, want 0", got)
+		}
+		if got := c.Form[time.Duration]("formOnly"); got != 250*time.Millisecond {
+			t.Fatalf("仅 form: Form[time.Duration] = %s, want 250ms", got)
+		}
+	})
+
+	t.Run("Ctx.Bind", func(t *testing.T) {
+		type durationIn struct {
+			Timeout time.Duration `form:"timeout"`
+		}
+
+		t.Run("success", func(t *testing.T) {
+			var got durationIn
+			r := New()
+			r.Get("/d", func(_ *Ctx, in durationIn) error {
+				got = in
+				return nil
+			})
+
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/d?timeout=5s", nil))
+			if rec.Code != http.StatusOK || got.Timeout != 5*time.Second {
+				t.Fatalf("status/Timeout = %d/%s, want 200/5s", rec.Code, got.Timeout)
+			}
+		})
+
+		t.Run("invalid", func(t *testing.T) {
+			called := false
+			r := New()
+			r.Get("/d", func(_ *Ctx, _ durationIn) error {
+				called = true
+				return nil
+			})
+
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/d?timeout=5000", nil))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (body %q)", rec.Code, rec.Body.String())
+			}
+			if got := rec.Body.String(); !strings.Contains(got, "bind: form.timeout:") {
+				t.Fatalf("body = %q, want bind: form.timeout:", got)
+			}
+			if called {
+				t.Fatal("invalid duration still called handler")
+			}
+		})
 	})
 }
