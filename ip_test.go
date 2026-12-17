@@ -702,8 +702,10 @@ func TestResolveIPForwarded(t *testing.T) {
 }
 
 func TestParseForwardedForValueTruncatedQuote(t *testing.T) {
-	if _, ok := parseForwardedForValue(`"`); ok {
-		t.Fatal(`parseForwardedForValue("\"") accepted a single quote`)
+	for _, in := range []string{"", `"`} {
+		if _, ok := parseForwardedForValue(in); ok {
+			t.Fatalf("parseForwardedForValue(%q) unexpectedly accepted", in)
+		}
 	}
 }
 

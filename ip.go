@@ -7,7 +7,7 @@
 //   - 整份代码只干两件事：
 //     1) 启动时（compileProxyRules）：把“哪些人是自家门卫（CIDR 网段）”提前翻译成机器好查的格式；
 //     2) 来请求时（resolveIP）：先核对递快递的人是不是自家门卫，不是就别信快递单；
-//        是的话，再去读快递单（X-Forwarded-For 从右往左撕掉自家门卫的签名，单值头直接核验）。
+//        是的话，再去读快递单（X-Forwarded-For 与 Forwarded 从右往左撕掉自家门卫的签名，单值头直接核验）。
 // ============================================================================
 
 package mie
@@ -28,7 +28,7 @@ var errIPv6Zone = errors.New("IPv6 zone is not allowed")
 // ProxyRule 就是一条“门卫规则”：
 // 如果递快递的人（直连对端）在 Proxies 名单里，就去读 Header 里的真实用户 IP。
 type ProxyRule struct {
-	// Header：要读哪个请求头，比如 "X-Forwarded-For"、"X-Real-IP"、"CF-Connecting-IP"。
+	// Header：要读哪个请求头，比如 "X-Forwarded-For"、"Forwarded"、"X-Real-IP"、"CF-Connecting-IP"。
 	// 启动时会在内部副本上把大小写统一（例如 "x-real-ip" -> "X-Real-Ip"）。
 	Header string
 
@@ -412,59 +412,66 @@ func parseForwardedFor(elem string) (netip.Addr, bool) {
 
 // parseForwardedForValue 按 RFC 7239 第 6 节解析 for 参数值。
 // 未加引号仅接受纯 IPv4；加引号接受 IPv4、[IPv6] 及其可选数字端口或混淆端口（obfport）。
-func parseForwardedForValue(val string) (netip.Addr, bool) {
+func parseForwardedForValue(val string) (addr netip.Addr, ok bool) {
+	if val == "" {
+		return
+	}
+
 	if val[0] != '"' {
-		addr, err := netip.ParseAddr(val)
-		return addr, err == nil && addr.Is4()
+		if a, err := netip.ParseAddr(val); err == nil && a.Is4() {
+			return a, true
+		}
+		return
 	}
-	if len(val) < 2 || val[len(val)-1] != '"' {
-		return netip.Addr{}, false
+
+	if len(val) < 3 || val[len(val)-1] != '"' {
+		return
 	}
+
 	s := val[1 : len(val)-1]
-	if s == "" || s != strings.TrimSpace(s) || strings.IndexAny(s, `\"`) >= 0 {
-		return netip.Addr{}, false
+	if s != strings.TrimSpace(s) || strings.IndexAny(s, `\"`) >= 0 {
+		return
 	}
 
-	// RFC 7239 规定 IPv6 节点必须带方括号，可选端口或混淆端口（如 "[2001:db8::1]:_p"）。
-	if s[0] == '[' {
-		host, rest, ok := strings.Cut(s[1:], "]")
-		if !ok {
-			return netip.Addr{}, false
+	wantV6 := s[0] == '['
+	host, port, hasPort := "", "", false
+	if wantV6 {
+		h, rest, closed := strings.Cut(s[1:], "]")
+		if !closed {
+			return
 		}
-		if rest != "" {
-			if rest[0] != ':' {
-				return netip.Addr{}, false
-			}
-			if port := rest[1:]; port == "" || port[0] != '_' {
-				ap, err := netip.ParseAddrPort(s)
-				if err != nil || ap.Addr().Zone() != "" {
-					return netip.Addr{}, false
-				}
-				return ap.Addr().Unmap(), true
-			} else if !validObfPort(port) {
-				return netip.Addr{}, false
+		if host = h; rest != "" {
+			if port, hasPort = strings.CutPrefix(rest, ":"); !hasPort {
+				return
 			}
 		}
-		addr, err := netip.ParseAddr(host)
-		if err != nil || !addr.Is6() || addr.Zone() != "" {
-			return netip.Addr{}, false
-		}
-		return addr.Unmap(), true
+	} else {
+		host, port, hasPort = strings.Cut(s, ":")
 	}
 
-	// 其余合法带引号形式仅限 IPv4 及可选数字/混淆端口；拒绝不带方括号的裸 IPv6（含 ::ffff:IPv4）。
-	host, port, hasPort := strings.Cut(s, ":")
-	if hasPort {
-		if port == "" || port[0] != '_' {
-			ap, err := netip.ParseAddrPort(s)
-			return ap.Addr(), err == nil && ap.Addr().Is4()
+	var a netip.Addr
+	switch {
+	case hasPort && (port == "" || port[0] != '_'):
+		ap, err := netip.ParseAddrPort(s)
+		if err != nil {
+			return
 		}
-		if !validObfPort(port) {
-			return netip.Addr{}, false
+		a = ap.Addr()
+	case !hasPort || validObfPort(port):
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			return
 		}
+		a = ip
+	default:
+		return
 	}
-	addr, err := netip.ParseAddr(host)
-	return addr, err == nil && addr.Is4()
+
+	if a.Is6() != wantV6 || a.Zone() != "" {
+		return
+	}
+
+	return a.Unmap(), true
 }
 
 // validObfPort 按 RFC 7239 第 6 节校验混淆端口：obfport = "_" 1*(ALPHA / DIGIT / "." / "_" / "-")。
