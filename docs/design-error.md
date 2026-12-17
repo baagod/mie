@@ -6,7 +6,7 @@
 
 | 文件 | 职责 | 入口符号 |
 | :--- | :--- | :--- |
-| `error.go` | 定义 `*Error`、60 余个 `Status*` 构造器、`Wrap`/`Unwrap`/`Is` 与递归剥壳 | `Error`、`NewError`、`(*Error).Wrap`、`unwrapCause` |
+| `error.go` | 定义 `*Error`、58 个 `Status*` 构造器、`Wrap`/`Unwrap`/`Is` 与递归剥壳 | `Error`、`NewError`、`(*Error).Wrap`、`unwrapCause` |
 | `send.go` | 请求收尾、499 取消判定、冲突头清理与唯一错误响应写出 | `Ctx.finish`、`Ctx.writeError` |
 | `ctx.go` | 绑定错误状态码映射与未提交 panic 16 个响应头清理 | `Ctx.bindErr`、`Ctx.handlePanic` |
 | `logger.go` | 访问日志分级并在出错时剥离 `*Error` 壳写入 `cause` | `Ctx.logAccess` |

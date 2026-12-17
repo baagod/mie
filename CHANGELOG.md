@@ -2,24 +2,24 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
-## [Unreleased]
+## [0.19.0] - 2026-12-17
 
 ### Added
 
-- **`ResponseWriter` 实现 `Unwrap() http.ResponseWriter`，能力转发穿透外层标准中间件。** 新增 `(*ResponseWriter).Unwrap()` 供 `http.ResponseController` 及自定义扩展接口穿透；`Hijack`、`SetReadDeadline`、`SetWriteDeadline`、`EnableFullDuplex` 改由 `http.NewResponseController(w.w)` 转发（内联零逃逸），`FlushError` 同样沿 `Unwrap` 链查找底层 `Flusher` 且在不支持时不提前提交响应头，解决 `App` 外层套只实现 `Unwrap()` 的中间件（如 `otelhttp`）时能力断链的问题；底层不支持时随 `http.ResponseController` 返回包装后的 `http.ErrNotSupported`，调用方应使用 `errors.Is` 判断；`Hijack` 后 `FlushError` 返回 `http.ErrHijacked`（`Flush` 忽略该错误），不再转发底层 writer（此前在真实 `net/http` 下会触发空指针 panic）。
-- **位置参数绑定与 `Ctx.Form` 原生支持 `time.Duration`。** 以前位置参数绑定中的 `time.Duration` 因未实现 `encoding.TextUnmarshaler` 落入 `int64` 解析分支，传入 `"5s"` 返回 400、传入纯数字反而按纳秒解析；现在 `classifyField` 为 `time.Duration` 分配独立热路径 `kindDuration` 按 `time.ParseDuration` 解析，指针、切片、数组及 `Ctx.Form[time.Duration]` 同步走 `time.ParseDuration`。位置参数绑定对非法 duration（包括纯数字，`"0"` 除外）返回 400；`Ctx.Form[time.Duration]` 解析失败返回零值。
-- **`TrustedProxies` 支持标准 `Forwarded`（RFC 7239）请求头解析。** 以前在 `TrustedProxies` 中配置 `HeaderForwarded` 会落入单值裸 IP 分支，导致合法 `Forwarded: for=...` 解析失败并静默回退到代理 IP；现在 `resolveIP` 新增从右向左引号感知的解析路径（成功解析路径零堆分配，不含最终 `ip.String()`，免疫左侧未闭合引号破坏），按 RFC 7239 第 6 节校验 `for` 节点语法（未加引号仅限纯 IPv4，加引号支持 `IPv4`、`[IPv6]` 及其可选数字端口或混淆端口 `obfport`；数字端口按 Go `netip.ParseAddrPort` 语义，0..65535、允许前导零），遇到 `unknown`、混淆标识、缺失或重复 `for` 或未闭合引号时立即 fail-closed 回退 `peer`。
+- **`ResponseWriter` 实现 `Unwrap() http.ResponseWriter`，能力转发穿透外层标准中间件。** 新增 `(*ResponseWriter).Unwrap()` 供 `http.ResponseController` 及自定义扩展接口解包穿透，解决 `App` 外层套只实现 `Unwrap()` 的中间件（如 `otelhttp`）时能力断链的问题。`Hijack`、`SetReadDeadline`、`SetWriteDeadline` 与 `EnableFullDuplex` 改由 `http.ResponseController` 转发；`FlushError` 同样沿 `Unwrap` 链查找底层 `Flusher`，不支持时不提前提交响应头。底层不支持时统一返回包装后的 `http.ErrNotSupported`，调用方应使用 `errors.Is` 判断。`Hijack` 后调用 `FlushError` 直接返回 `http.ErrHijacked`（`Flush` 忽略该错误），不再转发底层 writer，避免在真实 `net/http` 下触发空指针 panic。
+- **位置参数绑定与 `Ctx.Form` 原生支持 `time.Duration`。** 此前 `time.Duration` 因未实现 `encoding.TextUnmarshaler` 落入 `int64` 分支，传入 `"5s"` 返回 400，传入纯数字反而按纳秒解析。现在位置参数绑定（含指针、切片、数组）与 `Ctx.Form[time.Duration]` 统一按 `time.ParseDuration` 解析。位置参数绑定对非法值（包括除 `"0"` 外的纯数字）返回 400，`Ctx.Form[time.Duration]` 解析失败返回零值。
+- **`TrustedProxies` 支持标准 `Forwarded`（RFC 7239）请求头解析。** 此前在 `TrustedProxies` 中配置 `HeaderForwarded` 会落入单值裸 IP 分支，合法的 `Forwarded: for=...` 会解析失败并静默回退到直连对端。现在配置 `HeaderForwarded` 后采用从右向左、引号感知的解析路径，成功路径零堆分配（不含最终 `ip.String()`），且不受左侧未闭合引号干扰。`for` 节点按 RFC 7239 第 6 节校验：未加引号仅限纯 IPv4，加引号支持 IPv4、`[IPv6]` 及可选数字端口或混淆端口 `obfport`（数字端口遵循 `netip.ParseAddrPort` 语义，范围 `0..65535`，允许前导零）。遇到 `unknown`、混淆节点标识、缺失或重复 `for`、或未闭合引号时立即 fail-closed 回退到直连对端。
 
 ### Changed
 
-- **位置参数绑定错误文案改报 HTTP 参数键名。** 以前绑定失败返回 `bind: <tag>.<Go字段名>: <err>`（例如 `bind: form.Page:`），对外排错无法直接对应请求里的参数名；现在统一改报 tag 里的参数键名 `f.key`（例如 `bind: form.page:`、`bind: header.X-Timeout:`），同时移除仅用于报错文案的 `field.name`，单个 `field` 元数据由 64 B 缩减至 48 B。
-- **`OUT` 为 `*mie.Error` 或自定义错误接口时直接走错误通道。** 以前 `ctxHandler` 仅对精确内置 `error` 接口走错误通道，处理器返回值写成 `*mie.Error`、定义类型 `type MyErr error` 或自定义错误接口（如 `interface { error; Code() int }`）时会落入 `Send` 按数据编码（可编码时 200，编码失败则 500）；现在注册期按静态类型将内置 `error`、自定义错误接口与 `*mie.Error` 统一归入错误通道并由 `nilErr` 归一类型化 nil，用户自定义实现了 `error` 的具体结构体仍按普通数据编码。
-- **Cookie 头超过 3000 个分号分段时，带 cookie 绑定的请求返回 400。** 以前超出 `maxCookies` 的 Cookie 头会被整头静默忽略，业务读不到 Cookie 却继续执行；现在 `bindCookie` 在预扫时直接返回错误，经 `Ctx.bindErr` 映射为 400。仅绑定 `form`、`header`、`path` 或 body 的请求不受影响。计数按分号分段（含空段与尾随分号，对齐 `net/http`），空片段、尾随分号与无 `=` 片段仍按既有 RFC 6265 规则忽略。
+- **位置参数绑定错误文案改报 HTTP 参数键名。** 此前绑定失败返回 `bind: <tag>.<Go字段名>: <err>`（例如 `bind: form.Page:`），对外排错无法直接对应请求参数名。现在统一改报 tag 中的参数键名（例如 `bind: form.page:`、`bind: header.X-Timeout:`），同时移除仅用于报错文案的字段名存储，单条字段元数据从 64 B 降到 48 B。
+- **`OUT` 为 `*mie.Error` 或自定义错误接口时直接走错误通道。** 此前只有返回值精确为内置 `error` 接口时才走错误通道，写成 `*mie.Error`、定义类型 `type MyErr error` 或自定义错误接口（如 `interface { error; Code() int }`）会落入数据编码（可编码返回 200，编码失败返回 500）。现在注册期按静态类型将内置 `error`、自定义错误接口与 `*mie.Error` 统一归入错误通道，并将类型化 `nil` 归一为无错误；用户自定义实现了 `error` 的具体结构体仍按普通数据编码。
+- **Cookie 头超过 3000 个分号分段时，带 `cookie` 绑定的请求返回 400。** 此前超出上限的 Cookie 头会被整头静默忽略，业务读不到 Cookie 却继续执行。现在解析前预扫超限直接返回 400，仅绑定 `form`、`header`、`path` 或 body 的请求不受影响。计数按分号分段（含空段与尾随分号，对齐 `net/http`），空片段、尾随分号与无 `=` 片段仍按 RFC 6265 规则忽略。
 
 ### Fixed
 
-- **`Ctx.Body(true)` 在复用池缓冲且中途读错时同样克隆脱离。** 以前预热后的小请求复用 `c.body.buf` 读取到一半报错时，`c.body.pooled` 保持 `false`，导致 `c.Body(true)` 返回的部分字节仍指向池缓冲并在后续请求中被覆写；现在只要未扩容仍共享 `c.body.buf` 即标记 `pooled = true`（命中 `MaxBytesError` 置空 `b` 时同步复位），保留读错返回已读字节的同时保证 `Body(true)` 始终脱离池缓冲。
-- **数组绑定中途失败不再留下半截脏值。** 以前数组字段先清零再逐元素写入，后续元素解析失败会保留前面已写的值；现在先解析到临时数组、全部成功后再整体写回，失败时原字段保持不变（与标量、指针、切片一致）。
+- **`Ctx.Body(true)` 在复用池化缓冲且中途读错时同样克隆脱离。** 此前预热后的小请求复用 `Ctx` 池化缓冲读取到一半报错时，池化标记保持 `false`，导致 `c.Body(true)` 返回的部分字节仍指向池缓冲并在后续请求中被覆写。现在只要未扩容仍共享池缓冲即置位池化标记（命中 `http.MaxBytesError` 清空切片时同步复位），在保留已读字节的同时确保 `Body(true)` 始终脱离池缓冲。
+- **数组绑定中途失败不再留下半截脏值。** 此前数组字段先清零再逐元素写入，后续元素解析失败会保留前面已写的值。现在先解析到临时数组，全部成功后再整体写回，失败时原字段保持不变（与标量、指针、切片一致）。
 
 ## [0.18.0] - 2026-12-17
 
