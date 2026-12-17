@@ -947,18 +947,20 @@ func TestBindDuration(t *testing.T) {
 			{"header canonical key", "/", "bad", "bind: header.X-Timeout:"},
 			{"pointer invalid", "/?opt=bad", "", "bind: form.opt:"},
 			{"slice element invalid", "/?d=1s&d=5000", "", "bind: form.d:"},
+			{"array element invalid", "/?p=1s&p=5000", "", "bind: form.p:"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				req := httptest.NewRequest(http.MethodGet, tc.url, nil)
 				if tc.header != "" {
 					req.Header.Set("X-Timeout", tc.header)
 				}
-				got := in{Timeout: time.Second, Header: time.Second}
+				got := in{Timeout: time.Second, Header: time.Second, Pair: [2]time.Duration{time.Minute, time.Minute}}
 				err := Decode(req, &got, nil, nil)
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tc.wantErr)
 				}
-				if got.Timeout != time.Second || got.Header != time.Second || got.Opt != nil {
+				wantPair := [2]time.Duration{time.Minute, time.Minute}
+				if got.Timeout != time.Second || got.Header != time.Second || got.Opt != nil || got.Pair != wantPair {
 					t.Fatalf("invalid input mutated fields: %+v", got)
 				}
 			})

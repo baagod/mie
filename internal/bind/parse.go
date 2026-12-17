@@ -49,7 +49,7 @@ func deref(v reflect.Value) reflect.Value {
 }
 
 // parse 把一组参数值解析成 T：标量取第一个，切片/数组写入全部，指针按需分配。
-// 失败返回零值：数组是逐元素写入的，半截结果不能交给丢弃 err 的调用方。
+// 失败返回零值：自定义解析器可能已半写，不能把半截结果交给丢弃 err 的调用方。
 func parse[T any](s []string) (v T, err error) {
 	if err = setValues(reflect.ValueOf(&v).Elem(), s); err != nil {
 		var zero T
@@ -129,13 +129,14 @@ func setValues(v reflect.Value, s []string) (err error) {
 		}
 		v.Set(ss)
 	case reflect.Array:
-		// 先清零：来源值不足时尾部保持零，也清掉前一个来源写的残留。
-		v.SetZero()
+		// 先解析到临时数组，全部成功后再整体写回：失败时原字段保持不变。
+		tmp := reflect.New(v.Type()).Elem()
 		for i := range min(len(s), v.Len()) {
-			if err = setScalar(v.Index(i), s[i]); err != nil {
+			if err = setScalar(tmp.Index(i), s[i]); err != nil {
 				return
 			}
 		}
+		v.Set(tmp)
 	default:
 		return setScalar(v, s[0])
 	}
