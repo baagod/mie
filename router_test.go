@@ -580,6 +580,8 @@ func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 	r.Static("/docs/index.html", fsys, "home.html")
 	r.Static("/index.html", fsys, "home.html")
 	r.Static("/v1.0", fsys)
+	r.Static("/v2%2E0", fsys)
+	r.Static("/a%2Fb", fsys)
 
 	for _, target := range []string{"/docs/index.html", "/index.html"} {
 		rec := httptest.NewRecorder()
@@ -589,7 +591,7 @@ func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 		}
 	}
 
-	for _, target := range []string{"/v1.0/app.js", "/v1%2E0/app.js"} {
+	for _, target := range []string{"/v1.0/app.js", "/v1%2E0/app.js", "/v2.0/app.js", "/v2%2E0/app.js", "/a%2Fb/app.js"} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		if rec.Code != http.StatusOK || rec.Body.String() != "console.log(1)" {
@@ -597,9 +599,11 @@ func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 		}
 	}
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1%2E0/sub%2Findex.html", nil))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("GET /v1%%2E0/sub%%2Findex.html: status=%d, want 404", rec.Code)
+	for _, target := range []string{"/v1%2E0/sub%2Findex.html", "/a%2Fb/sub%2Findex.html"} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s: status=%d, want 404", target, rec.Code)
+		}
 	}
 }
