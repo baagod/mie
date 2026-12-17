@@ -146,7 +146,9 @@ func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
 		name := file[0]
 		return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
 			req := c.R
+			// ServeFileFS 会把 */index.html 301 重定向到 ./，单文件模式只改副本路径以跳过重定向。
 			if strings.HasSuffix(req.URL.Path, "/index.html") {
+				// 浅拷贝 Request 和 URL（两者都是指针），避免改脏原 c.R 影响访问日志与外层中间件。
 				r2, u := *req, *req.URL
 				u.Path, u.RawPath = "/", ""
 				r2.URL, req = &u, &r2
@@ -156,6 +158,7 @@ func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
 		})
 	}
 
+	// 目录模式需以 "/" 结尾才能在 ServeMux 中匹配整棵子树；前缀含通配符无法按字面剥离。
 	if !strings.HasSuffix(pattern, "/") {
 		pattern += "/"
 	}
@@ -166,13 +169,17 @@ func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
 	}
 
 	h := http.FileServerFS(fsys)
+	// 不用 http.StripPrefix：它要求 RawPath 也字面匹配前缀，会把 /v1%2E0/ 这类等价编码误判 404。
 	slashes := strings.Count(p, "/")
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
 		req := c.R
 		if p != "/" {
+			// 浅拷贝 Request 和 URL 指向新副本，保证不修改原始 c.R。
 			r2, u := *req, *req.URL
 			u.Path = "/" + strings.TrimPrefix(u.Path, p)
 			if u.RawPath != "" {
+				// 按前缀里 "/" 的个数逐段裁 RawPath（如 "/v1%2E0/app.js" 切 2 次得 "app.js"），
+				// 保留后缀里的 %2F 供 FileServerFS 重定向防护检测；非空时补回前导 "/" 以与 u.Path 对齐。
 				for range slashes {
 					_, u.RawPath, _ = strings.Cut(u.RawPath, "/")
 				}
