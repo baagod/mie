@@ -359,8 +359,12 @@ func TestUsePanicsOnInvalidInput(t *testing.T) {
 			New().Use(func(c *Ctx, _ badCookie) error { return c.Next() })
 		}},
 		{"diamond field collision", func() {
-			type a struct{ ID int `form:"id"` }
-			type b struct{ ID int `form:"id"` }
+			type a struct {
+				ID int `form:"id"`
+			}
+			type b struct {
+				ID int `form:"id"`
+			}
 			type dup struct {
 				a
 				b
