@@ -2,6 +2,7 @@ package mie
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -151,20 +152,24 @@ func TestResponseControllerCapabilities(t *testing.T) {
 func TestWriterUnsupportedCapabilities(t *testing.T) {
 	c := newTestCtx(&plainWriter{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/", nil))
 
-	if _, _, err := c.W.Hijack(); err != http.ErrNotSupported {
+	if _, _, err := c.W.Hijack(); !errors.Is(err, http.ErrNotSupported) {
 		t.Fatalf("Hijack error = %v, want ErrNotSupported", err)
 	}
-	if err := c.W.SetReadDeadline(time.Now()); err != http.ErrNotSupported {
+	if err := c.W.SetReadDeadline(time.Now()); !errors.Is(err, http.ErrNotSupported) {
 		t.Fatalf("SetReadDeadline error = %v", err)
 	}
-	if err := c.W.SetWriteDeadline(time.Now()); err != http.ErrNotSupported {
+	if err := c.W.SetWriteDeadline(time.Now()); !errors.Is(err, http.ErrNotSupported) {
 		t.Fatalf("SetWriteDeadline error = %v", err)
 	}
-	if err := c.W.EnableFullDuplex(); err != http.ErrNotSupported {
+	if err := c.W.EnableFullDuplex(); !errors.Is(err, http.ErrNotSupported) {
 		t.Fatalf("EnableFullDuplex error = %v", err)
 	}
-	if err := c.W.FlushError(); err != http.ErrNotSupported {
+	err := c.W.FlushError()
+	if !errors.Is(err, http.ErrNotSupported) {
 		t.Fatalf("FlushError = %v, want ErrNotSupported", err)
+	}
+	if err == http.ErrNotSupported {
+		t.Fatal("FlushError must wrap ErrNotSupported, not return it bare")
 	}
 	c.W.Flush()
 }
@@ -406,17 +411,17 @@ func TestWriterWriteHeaderAfterHijack(t *testing.T) {
 	}
 }
 
-func TestWriterFlushAfterHijackForwards(t *testing.T) {
+func TestWriterFlushAfterHijackReturnsErrHijacked(t *testing.T) {
 	c, cw := newCapabilityCtx()
 	if _, _, err := c.W.Hijack(); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := c.W.FlushError(); err != nil {
-		t.Fatalf("FlushError() = %v, want nil", err)
+	if err := c.W.FlushError(); err != http.ErrHijacked {
+		t.Fatalf("FlushError() = %v, want http.ErrHijacked", err)
 	}
-	if !cw.flushed {
-		t.Fatal("underlying Flush must still be called after Hijack")
+	if cw.flushed {
+		t.Fatal("underlying Flush must not be called after Hijack")
 	}
 }
 
@@ -482,5 +487,211 @@ func TestWriteStringDiscardsDuringMuxTakeover(t *testing.T) {
 	}
 	if c.W.written || rec.Body.Len() != 0 {
 		t.Fatalf("discarded WriteString leaked: written=%v body=%q", c.W.written, rec.Body.String())
+	}
+}
+
+type unwrapOnlyWriter struct {
+	w http.ResponseWriter
+}
+
+func (u *unwrapOnlyWriter) Header() http.Header         { return u.w.Header() }
+func (u *unwrapOnlyWriter) Write(p []byte) (int, error) { return u.w.Write(p) }
+func (u *unwrapOnlyWriter) WriteHeader(code int)        { u.w.WriteHeader(code) }
+func (u *unwrapOnlyWriter) Unwrap() http.ResponseWriter { return u.w }
+
+type flushErrWriter struct {
+	*httptest.ResponseRecorder
+	err error
+}
+
+func (f *flushErrWriter) FlushError() error { return f.err }
+
+type flushingUnwrapWriter struct {
+	*unwrapOnlyWriter
+	flushed bool
+}
+
+func (w *flushingUnwrapWriter) Flush() { w.flushed = true }
+
+func TestWriterUnwrapForwardsThroughMiddleware(t *testing.T) {
+	cw := &capabilityWriter{ResponseRecorder: httptest.NewRecorder()}
+	outer := &unwrapOnlyWriter{w: cw}
+	c := newTestCtx(outer, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if c.W.Unwrap() != outer {
+		t.Fatal("Unwrap() did not return underlying ResponseWriter")
+	}
+
+	c.W.SetStatus(http.StatusCreated)
+	if err := c.W.SetReadDeadline(time.Now()); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
+	if err := c.W.SetWriteDeadline(time.Now()); err != nil {
+		t.Fatalf("SetWriteDeadline: %v", err)
+	}
+	if err := c.W.EnableFullDuplex(); err != nil {
+		t.Fatalf("EnableFullDuplex: %v", err)
+	}
+	if err := c.W.FlushError(); err != nil {
+		t.Fatalf("FlushError: %v", err)
+	}
+	if cw.Code != http.StatusCreated || !cw.flushed {
+		t.Fatalf("Code/flushed = %d/%v, want 201/true", cw.Code, cw.flushed)
+	}
+	if !cw.readDeadline || !cw.writeDeadline || !cw.fullDuplex {
+		t.Fatalf("Unwrap path flags: read=%v write=%v duplex=%v, want all true", cw.readDeadline, cw.writeDeadline, cw.fullDuplex)
+	}
+
+	// Hijack 穿透外层 Unwrap 包装器并正确标记 hijacked 状态
+	cw2 := &capabilityWriter{ResponseRecorder: httptest.NewRecorder()}
+	c2 := newTestCtx(&unwrapOnlyWriter{w: cw2}, httptest.NewRequest(http.MethodGet, "/", nil))
+	if _, _, err := c2.W.Hijack(); err != nil {
+		t.Fatalf("Hijack: %v", err)
+	}
+	if !cw2.hijacked || c2.W.StatusCode() != 0 {
+		t.Fatalf("hijacked/StatusCode = %v/%d, want true/0", cw2.hijacked, c2.W.StatusCode())
+	}
+
+	// 不支持 Flush 时 FlushError 不得提前提交响应头，且 nil Unwrap 安全返回 ErrNotSupported
+	plain := &plainWriter{httptest.NewRecorder()}
+	c3 := newTestCtx(&unwrapOnlyWriter{w: plain}, httptest.NewRequest(http.MethodGet, "/", nil))
+	if err := c3.W.FlushError(); !errors.Is(err, http.ErrNotSupported) {
+		t.Fatalf("FlushError on plain = %v, want ErrNotSupported", err)
+	}
+	c3.W.SetStatus(http.StatusAccepted)
+	if c3.W.StatusCode() != http.StatusAccepted {
+		t.Fatalf("FlushError on unsupported writer committed prematurely: status = %d", c3.W.StatusCode())
+	}
+
+	c4 := newTestCtx(&unwrapOnlyWriter{w: nil}, httptest.NewRequest(http.MethodGet, "/", nil))
+	if err := c4.W.FlushError(); !errors.Is(err, http.ErrNotSupported) {
+		t.Fatalf("FlushError on nil Unwrap = %v, want ErrNotSupported", err)
+	}
+
+	// 穿透外层 Unwrap 包装器调用底层 FlushError() error：先提交预设状态码再透传错误
+	wantErr := errors.New("flush failed")
+	fw := &flushErrWriter{ResponseRecorder: httptest.NewRecorder(), err: wantErr}
+	c5 := newTestCtx(&unwrapOnlyWriter{w: fw}, httptest.NewRequest(http.MethodGet, "/", nil))
+	c5.W.SetStatus(http.StatusAccepted)
+	if err := c5.W.FlushError(); !errors.Is(err, wantErr) {
+		t.Fatalf("FlushError = %v, want %v", err, wantErr)
+	}
+	if fw.Code != http.StatusAccepted {
+		t.Fatalf("FlushError wire status = %d, want 202", fw.Code)
+	}
+}
+
+func TestWriterFlushPrefersOuterFlusherOverUnwrap(t *testing.T) {
+	cw := &capabilityWriter{ResponseRecorder: httptest.NewRecorder()}
+	outer := &flushingUnwrapWriter{unwrapOnlyWriter: &unwrapOnlyWriter{w: cw}}
+	c := newTestCtx(outer, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	c.W.SetStatus(http.StatusCreated)
+	if err := c.W.FlushError(); err != nil {
+		t.Fatalf("FlushError: %v", err)
+	}
+	if !outer.flushed || cw.flushed {
+		t.Fatalf("outer.flushed/cw.flushed = %v/%v, want true/false", outer.flushed, cw.flushed)
+	}
+	if cw.Code != http.StatusCreated {
+		t.Fatalf("wire status = %d, want 201", cw.Code)
+	}
+}
+
+func TestWriterFlushAfterHijackThroughUnwrapRealServer(t *testing.T) {
+	errCh := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := newTestCtx(&unwrapOnlyWriter{w: w}, r)
+		conn, _, err := c.W.Hijack()
+		if err != nil {
+			errCh <- fmt.Errorf("Hijack: %w", err)
+			return
+		}
+		defer conn.Close()
+
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					errCh <- fmt.Errorf("FlushError panicked: %v", r)
+				}
+			}()
+			errCh <- c.W.FlushError()
+		}()
+	}))
+	defer srv.Close()
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(srv.URL)
+	if err == nil {
+		resp.Body.Close()
+	}
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, http.ErrHijacked) {
+			t.Fatalf("FlushError after Hijack = %v, want http.ErrHijacked", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not report FlushError result")
+	}
+}
+
+func TestWriterHijackHTTP2NotSupported(t *testing.T) {
+	type result struct {
+		err      error
+		hijacked bool
+		status   int
+		proto    int
+	}
+	resCh := make(chan result, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := newTestCtx(w, r)
+		c.W.SetStatus(http.StatusCreated)
+		_, _, err := c.W.Hijack()
+		resCh <- result{err: err, hijacked: c.W.hijacked, status: c.W.StatusCode(), proto: r.ProtoMajor}
+		_, _ = c.W.WriteString("h2")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	tr, ok := srv.Client().Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("httptest client transport = %T, want *http.Transport", srv.Client().Transport)
+	}
+	tr = tr.Clone()
+	tr.ForceAttemptHTTP2 = true
+	client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+
+	resp, err := client.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+
+	var res result
+	select {
+	case res = <-resCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not report Hijack result")
+	}
+	if !errors.Is(res.err, http.ErrNotSupported) {
+		t.Fatalf("Hijack error = %v, want http.ErrNotSupported", res.err)
+	}
+	if res.hijacked {
+		t.Fatal("failed Hijack must not mark the writer hijacked")
+	}
+	if res.status != http.StatusCreated {
+		t.Fatalf("StatusCode = %d, want 201", res.status)
+	}
+	if res.proto != 2 || resp.ProtoMajor != 2 {
+		t.Fatalf("protocol = request HTTP/%d, response %s; want HTTP/2", res.proto, resp.Proto)
+	}
+	if resp.StatusCode != http.StatusCreated || string(body) != "h2" {
+		t.Fatalf("response = %d %q, want 201 %q", resp.StatusCode, body, "h2")
 	}
 }

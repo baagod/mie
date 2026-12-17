@@ -122,61 +122,62 @@ func (w *ResponseWriter) ReadFrom(src io.Reader) (int64, error) {
 	return io.Copy(struct{ io.Writer }{w}, src)
 }
 
-// Flush 忽略底层错误；要拿到错误请用 FlushError。
-func (w *ResponseWriter) Flush() {
-	_ = w.FlushError()
-}
-
 // FlushError 先提交最终头再 Flush，供 http.ResponseController 使用；
-// Hijack 后仍转发（连接已归调用方，Flush 与否由它决定）。
+// 穿透外层 Unwrap 包装器寻找底层 Flusher，不支持时不提前提交头；
+// Hijack 后返回 http.ErrHijacked，不再碰底层连接（连接已归调用方）。
 func (w *ResponseWriter) FlushError() error {
-	switch f := w.w.(type) {
-	case interface{ FlushError() error }:
-		w.commit()
-		return f.FlushError()
-	case http.Flusher:
-		w.commit()
-		f.Flush()
-		return nil
-	default:
-		return http.ErrNotSupported
+	if w.hijacked {
+		return http.ErrHijacked
+	}
+	for rw := w.w; ; {
+		switch f := rw.(type) {
+		case interface{ FlushError() error }:
+			w.commit()
+			return f.FlushError()
+		case http.Flusher:
+			w.commit()
+			f.Flush()
+			return nil
+		case interface{ Unwrap() http.ResponseWriter }:
+			rw = f.Unwrap()
+		default:
+			return fmt.Errorf("%w", http.ErrNotSupported)
+		}
 	}
 }
 
 // Hijack 把连接交给调用方（WebSocket、CONNECT 隧道等），此后响应不再有 HTTP 语义。
 // 返回的 rw 可能含 net/http 已读入的缓冲字节：必须从 rw 读，直接读 conn 会丢数据。
 func (w *ResponseWriter) Hijack() (conn net.Conn, rw *bufio.ReadWriter, err error) {
-	if h, ok := w.w.(http.Hijacker); ok {
-		if conn, rw, err = h.Hijack(); err == nil {
-			w.hijacked = true
-		}
-		return
+	if conn, rw, err = http.NewResponseController(w.w).Hijack(); err == nil {
+		w.hijacked = true
 	}
-	return nil, nil, http.ErrNotSupported
+	return
 }
 
 // SetReadDeadline 转发底层连接的读超时。
 func (w *ResponseWriter) SetReadDeadline(t time.Time) error {
-	if d, ok := w.w.(interface{ SetReadDeadline(time.Time) error }); ok {
-		return d.SetReadDeadline(t)
-	}
-	return http.ErrNotSupported
+	return http.NewResponseController(w.w).SetReadDeadline(t)
 }
 
 // SetWriteDeadline 转发底层连接的写超时。
 func (w *ResponseWriter) SetWriteDeadline(t time.Time) error {
-	if d, ok := w.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		return d.SetWriteDeadline(t)
-	}
-	return http.ErrNotSupported
+	return http.NewResponseController(w.w).SetWriteDeadline(t)
 }
 
 // EnableFullDuplex 允许 HTTP/1 连接上同时读写（例如边读请求体边写响应）。
 func (w *ResponseWriter) EnableFullDuplex() error {
-	if d, ok := w.w.(interface{ EnableFullDuplex() error }); ok {
-		return d.EnableFullDuplex()
-	}
-	return http.ErrNotSupported
+	return http.NewResponseController(w.w).EnableFullDuplex()
+}
+
+// Flush 忽略底层错误；要拿到错误请用 FlushError。
+func (w *ResponseWriter) Flush() {
+	_ = w.FlushError()
+}
+
+// Unwrap 返回底层 http.ResponseWriter，供 http.ResponseController 及扩展接口穿透。
+func (w *ResponseWriter) Unwrap() http.ResponseWriter {
+	return w.w
 }
 
 // commit 保证写 body/Flush 前先出最终头（0 或 1xx 补 200）；Hijack 后不再写头。
