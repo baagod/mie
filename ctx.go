@@ -26,7 +26,7 @@ type boundSlot struct {
 }
 
 // reqBody 缓存 Body 读取结果（字节与错误同存，保证重复调用一致）：未读时 b 与 err 均为 nil；
-// buf 跨请求复用（上限 preallocBody+1），pooled 表示读取成功且已写回 buf，读错时 b 也可能指向 buf，不可留存。
+// buf 跨请求复用（上限 preallocBody+1），pooled 表示 b 与 buf 共享底层数组，需留存时由 Body(true) 克隆脱离。
 type reqBody struct {
 	b, buf []byte
 	err    error
@@ -202,8 +202,7 @@ func (c *Ctx) BindBody[IN any](in *IN) (err error) {
 }
 
 // Body 返回请求体：首次调用读取并缓存，后续调用返回同一份结果（包括读取错误）。
-// 默认可能复用内部缓冲，仅本次请求内有效；读取成功且需跨请求留存时传 clone=true（池化缓冲才复制，独立分配的大包不重复拷贝）。
-// 读取失败时返回的部分字节不保证独立，请勿留存。
+// 默认可能复用内部缓冲，仅本次请求内有效；需跨请求留存时传 clone=true（池化缓冲才复制，独立分配的大包不重复拷贝）。
 func (c *Ctx) Body(clone ...bool) (b []byte, err error) {
 	b, err = c.readBody()
 	if c.body.pooled && len(clone) > 0 && clone[0] {
@@ -246,9 +245,12 @@ func (c *Ctx) readBody() (b []byte, err error) {
 			}
 		}
 
-		// 仅读取成功且未超上限时回写（防解压中间件把小包撑大后常驻池中）。
+		// 仅读取成功且未超上限时回写（防解压中间件把小包撑大后常驻池中）；
+		// 若复用自 c.body.buf 且未扩容，即便中途读错也仍共享底层数组，标记 pooled 以便 Body(true) 克隆脱离。
 		if err == nil && cap(b) <= preallocBody+1 {
 			c.body.buf = b[:0]
+			c.body.pooled = true
+		} else if cap(b) == cap(c.body.buf) {
 			c.body.pooled = true
 		}
 	} else {
@@ -259,6 +261,7 @@ func (c *Ctx) readBody() (b []byte, err error) {
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			b, err = nil, Status413RequestEntityTooLarge("mie: request body too large")
+			c.body.pooled = false
 		}
 	}
 

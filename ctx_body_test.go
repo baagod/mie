@@ -942,6 +942,129 @@ func TestBodyCloneNonPooledAndError(t *testing.T) {
 	}
 }
 
+// 锁定：预热后的池化缓冲在定长小请求中途读错时，Body() 仍返回已读部分字节，
+// Body(true) 必须克隆脱离池缓冲不被下个请求覆写；已扩容、独立分配或 413 置空时不做多余拷贝。
+func TestBodyCloneDetachesOnPooledReadError(t *testing.T) {
+	app := New()
+	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello world")), app)
+
+	warm, err := c.Body()
+	if err != nil || string(warm) != "hello world" {
+		t.Fatalf("warmup Body() = (%q, %v)", warm, err)
+	}
+	poolPtr := &warm[0]
+	poolCap := cap(warm)
+
+	// 1) 复用池缓冲且未扩容，中途读错：Body() 返回池内半截字节，Body(true) 必须克隆脱离。
+	req := httptest.NewRequest(http.MethodPost, "/", &errAfterReader{data: []byte("part"), err: io.ErrUnexpectedEOF})
+	req.ContentLength = 8
+	c.release()
+	c.reset(httptest.NewRecorder(), req, app)
+
+	bPool, err := c.Body()
+	if !errors.Is(err, io.ErrUnexpectedEOF) || string(bPool) != "part" || &bPool[0] != poolPtr {
+		t.Fatalf("Body() on pooled error = (%q, %v) ptr=%p/%p", bPool, err, &bPool[0], poolPtr)
+	}
+
+	bCloned, err := c.Body(true)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || string(bCloned) != "part" {
+		t.Fatalf("Body(true) on pooled error = (%q, %v)", bCloned, err)
+	}
+	if &bCloned[0] == poolPtr {
+		t.Fatalf("Body(true) on pooled error still aliases pooled buffer %p", poolPtr)
+	}
+
+	// 同请求再次调 Body(true) 复用已脱离副本，不重复拷贝。
+	bCloned2, err := c.Body(true)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || &bCloned2[0] != &bCloned[0] {
+		t.Fatalf("second Body(true) ptr=%p/%p err=%v", &bCloned2[0], &bCloned[0], err)
+	}
+
+	// 下个请求复用池缓冲后，之前克隆的半截字节不被覆写。
+	c.release()
+	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("next req")), app)
+	bNext, err := c.Body()
+	if err != nil || string(bNext) != "next req" || &bNext[0] != poolPtr {
+		t.Fatalf("next Body() = (%q, %v) ptr=%p/%p", bNext, err, &bNext[0], poolPtr)
+	}
+	if string(bCloned) != "part" {
+		t.Fatalf("cloned partial body corrupted after next request: got %q, want %q", bCloned, "part")
+	}
+
+	// 1b) 预热池后首次调用即 Body(true)：同样在复用池缓冲且未扩容时克隆脱离，下个请求不影响。
+	reqFirst := httptest.NewRequest(http.MethodPost, "/", &errAfterReader{data: []byte("part"), err: io.ErrUnexpectedEOF})
+	reqFirst.ContentLength = 8
+	c.release()
+	c.reset(httptest.NewRecorder(), reqFirst, app)
+
+	bFirst, err := c.Body(true)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || string(bFirst) != "part" {
+		t.Fatalf("first Body(true) on pooled error = (%q, %v)", bFirst, err)
+	}
+	if &bFirst[0] == poolPtr {
+		t.Fatalf("first Body(true) on pooled error still aliases pooled buffer %p", poolPtr)
+	}
+
+	c.release()
+	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("later req")), app)
+	bNextFirst, err := c.Body()
+	if err != nil || string(bNextFirst) != "later req" || &bNextFirst[0] != poolPtr {
+		t.Fatalf("next Body() after first Body(true) = (%q, %v) ptr=%p/%p", bNextFirst, err, &bNextFirst[0], poolPtr)
+	}
+	if string(bFirst) != "part" {
+		t.Fatalf("first Body(true) partial body corrupted after next request: got %q, want %q", bFirst, "part")
+	}
+
+	// 2) 复用池缓冲但在读错前已触发 append 扩容：底层数组已脱离，Body(true) 不重复拷贝。
+	over := strings.Repeat("a", poolCap+8)
+	reqGrow := httptest.NewRequest(http.MethodPost, "/", &errAfterReader{data: []byte(over), err: io.ErrUnexpectedEOF})
+	reqGrow.ContentLength = 4
+	c.release()
+	c.reset(httptest.NewRecorder(), reqGrow, app)
+
+	bGrow1, err := c.Body()
+	if !errors.Is(err, io.ErrUnexpectedEOF) || len(bGrow1) != poolCap || cap(bGrow1) <= poolCap {
+		t.Fatalf("grown error Body() len=%d cap=%d err=%v, want len=%d cap>%d", len(bGrow1), cap(bGrow1), err, poolCap, poolCap)
+	}
+	bGrow2, err := c.Body(true)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || &bGrow2[0] != &bGrow1[0] {
+		t.Fatalf("grown error Body(true) redundantly copied: ptr=%p/%p err=%v", &bGrow2[0], &bGrow1[0], err)
+	}
+
+	// 3) 独立分配的新缓冲（need > poolCap）中途读错：Body(true) 不重复拷贝。
+	reqFresh := httptest.NewRequest(http.MethodPost, "/", &errAfterReader{data: []byte("fresh"), err: io.ErrUnexpectedEOF})
+	reqFresh.ContentLength = int64(poolCap + 32)
+	c.release()
+	c.reset(httptest.NewRecorder(), reqFresh, app)
+
+	bFresh1, err := c.Body()
+	if !errors.Is(err, io.ErrUnexpectedEOF) || string(bFresh1) != "fresh" {
+		t.Fatalf("fresh error Body() = (%q, %v)", bFresh1, err)
+	}
+	bFresh2, err := c.Body(true)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || &bFresh2[0] != &bFresh1[0] {
+		t.Fatalf("fresh error Body(true) redundantly copied: ptr=%p/%p err=%v", &bFresh2[0], &bFresh1[0], err)
+	}
+
+	// 4) 复用池缓冲时命中 MaxBytesError：先调 Body() 验证返回 (nil, 413) 且 pooled 已在 readBody 内复位，
+	// 再验证 Body(true) 结果一致。
+	reqMax := httptest.NewRequest(http.MethodPost, "/", http.MaxBytesReader(nil, io.NopCloser(strings.NewReader("0123456789")), 4))
+	reqMax.ContentLength = 8
+	c.release()
+	c.reset(httptest.NewRecorder(), reqMax, app)
+
+	bMax, err := c.Body()
+	if e, ok := errors.AsType[*Error](err); !ok || e.Status != http.StatusRequestEntityTooLarge || bMax != nil {
+		t.Fatalf("MaxBytesError Body() = (%v, %v), want (nil, 413)", bMax, err)
+	}
+	if c.body.pooled {
+		t.Fatalf("c.body.pooled = true after MaxBytesError, want false")
+	}
+	if bMax2, err2 := c.Body(true); !errors.Is(err2, err) || bMax2 != nil {
+		t.Fatalf("MaxBytesError Body(true) = (%v, %v), want (nil, %v)", bMax2, err2, err)
+	}
+}
+
 // 锁定：显式传 nil 目标时，GET 与空 body 的 POST 也返回 400，而不是静默成功。
 func TestBindBodyNilReturns400(t *testing.T) {
 	type in struct {
