@@ -145,7 +145,13 @@ func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
 	if len(file) == 1 {
 		name := file[0]
 		return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
-			http.ServeFileFS(c.W, c.R, fsys, name)
+			req := c.R
+			if strings.HasSuffix(req.URL.Path, "/index.html") {
+				r2, u := *req, *req.URL
+				u.Path, u.RawPath = "/", ""
+				r2.URL, req = &u, &r2
+			}
+			http.ServeFileFS(c.W, req, fsys, name)
 			return
 		})
 	}
@@ -160,12 +166,23 @@ func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
 	}
 
 	h := http.FileServerFS(fsys)
-	if p != "/" {
-		h = http.StripPrefix(p, h)
-	}
-
+	slashes := strings.Count(p, "/")
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
-		h.ServeHTTP(c.W, c.R)
+		req := c.R
+		if p != "/" {
+			r2, u := *req, *req.URL
+			u.Path = "/" + strings.TrimPrefix(u.Path, p)
+			if u.RawPath != "" {
+				for range slashes {
+					_, u.RawPath, _ = strings.Cut(u.RawPath, "/")
+				}
+				if u.RawPath != "" {
+					u.RawPath = "/" + u.RawPath
+				}
+			}
+			r2.URL, req = &u, &r2
+		}
+		h.ServeHTTP(c.W, req)
 		return
 	})
 }
