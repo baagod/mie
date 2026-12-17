@@ -2,6 +2,15 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.20.0] - 2026-12-18
+
+**破坏性变更：默认不再内置 XML 编解码器，改为通过 `Config.Codecs.XML` 显式配置。** `New()` 现在只补齐内置 JSON（`encoding/json/v2`），不再自动注入 `xml.Marshal` 与 `xml.Unmarshal`，同时移除了主包对 `encoding/xml` 的默认依赖。未配置 `Config.Codecs.XML` 时，`Accept: application/xml` 返回 406（浏览器默认 `Accept` 中的 `application/xhtml+xml` 与 `application/xml;q=0.9` 不再触发 `xml.Marshal` 500，改由 `*/*` 落回 JSON），`Content-Type: application/xml` 在读 body 前返回 415，返回 `*mie.XML[T]` 的路由或中间件在注册期 panic。迁移：需要 XML 编解码的服务在 `mie.New(mie.Config{Codecs: mie.Codecs{XML: mie.Codec{Encode: xml.Marshal, Decode: xml.Unmarshal}}})` 中显式传入标准库函数或自定义实现，`Encode` 与 `Decode` 可按需单独配置。
+
+### Fixed
+
+- **`Router.Use` 在注册期拦截非法输入类型 `IN`，不再留到请求期返回 400。** 此前 `Router.Use` 只校验 `IN` 类型一致性，未调用 `bind.PlanFor(in)`。父层挂载带非法字段类型、多层指针、非法 cookie 名或菱形字段冲突的中间件并由 `Group` 派生子组时，注册期不会报错，直到请求期才被静默转为 HTTP 400。现在 `Router.Use`（含 `TypedRouter.Use`）对非 `struct{}` 的 `IN` 在赋值前执行 `bind.PlanFor(in)`，非法签名在启动期直接 panic。
+- **`Ctx.Form[T]` 解析含 `nil` 匿名指针或接口 `TextUnmarshaler` 嵌入的结构体不再触发空指针 panic。** 此前这类类型仅在注册期由 `classifyField` 拦截，`Ctx.Form[T]` 直接走 `parseText` 时仍会断言 `encoding.TextUnmarshaler` 并在零值上调用提升方法，导致运行时解引用空指针 panic。现在 `parseText` 在调用 `UnmarshalText` 前执行 `hasNilTextEmbed` 检查，遇到此类类型时安全失败并返回零值，与注册期规则保持一致。
+
 ## [0.19.0] - 2026-12-17
 
 ### Added
