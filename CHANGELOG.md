@@ -2,6 +2,16 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [Unreleased]
+
+### Added
+
+- **新增 `Router.Static` 与 `TypedRouter.Static`，支持基于 `fs.FS` 的静态目录与单文件路由。** 签名统一为 `Static(pattern string, fsys fs.FS, file ...string)`，传入 `nil` 文件系统、超过 1 个文件名或空文件名时在注册期 panic。不传 `file` 时进入目录模式：自动补齐末尾 `/`、禁止路径前缀含 `{}` 通配符、透传 `http.FileServerFS`，并按解码前缀裁剪 `URL.Path`、按原始 `/` 段数裁剪 `URL.RawPath`，同时支持编码目录前缀与等价编码请求并保留后缀 `%2F` 防护。传入 1 个 `file` 时进入单文件模式：调用 `http.ServeFileFS`，对 `/index.html` 路径在请求副本上跳过 `301 -> ./` 重定向。两种模式均通过 `Get` 注册（原生支持 `GET`/`HEAD` 与 `405`）、继承当前路由与 `Group` 中间件且不改写原始 `Ctx.R.URL`。
+
+### Changed
+
+- **`Router.Handle` 与 `TypedRouter.Handle` 禁止空 `method`，改为注册期直接 panic。** 此前传入 `method == ""` 会拼接出 `" /path"` 并被 `http.ServeMux` 注册为匹配任意 HTTP 方法的路由。现在与 `h == nil` 在入口合并校验，空方法在注册期立即 panic。
+
 ## [0.20.0] - 2026-12-18
 
 **破坏性变更：默认不再内置 XML 编解码器，改为通过 `Config.Codecs.XML` 显式配置。** `New()` 现在只补齐内置 JSON（`encoding/json/v2`），不再自动注入 `xml.Marshal` 与 `xml.Unmarshal`，同时移除了主包对 `encoding/xml` 的默认依赖。未配置 `Config.Codecs.XML` 时，`Accept: application/xml` 返回 406（浏览器默认 `Accept` 中的 `application/xhtml+xml` 与 `application/xml;q=0.9` 不再触发 `xml.Marshal` 500，改由 `*/*` 落回 JSON），`Content-Type: application/xml` 在读 body 前返回 415，返回 `*mie.XML[T]` 的路由或中间件在注册期 panic。迁移：需要 XML 编解码的服务在 `mie.New(mie.Config{Codecs: mie.Codecs{XML: mie.Codec{Encode: xml.Marshal, Decode: xml.Unmarshal}}})` 中显式传入标准库函数或自定义实现，`Encode` 与 `Decode` 可按需单独配置。
