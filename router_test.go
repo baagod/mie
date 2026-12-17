@@ -394,9 +394,11 @@ func TestUsePanicsOnInvalidInput(t *testing.T) {
 }
 
 func TestHandlePanicsOnEmptyMethod(t *testing.T) {
-	mustPanicWith(t, "mie: Handle requires a non-empty method", func() {
-		New().Handle("", "/users", routerOK)
-	})
+	for _, method := range []string{"", " ", "\t", " GET", "GET "} {
+		mustPanicWith(t, "mie: Handle requires a non-empty method", func() {
+			New().Handle(method, "/users", routerOK)
+		})
+	}
 }
 
 func TestRouterStaticDirectory(t *testing.T) {

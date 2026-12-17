@@ -107,7 +107,7 @@ func (r *Router) Delete[IN, OUT any](pattern string, h HandlerFunc[IN, OUT]) *Ro
 
 // Handle 校验非空方法、中间件输入与 IN 的绑定声明，然后把链注册到 ServeMux。
 func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, OUT]) *Router {
-	if method == "" || h == nil {
+	if method == "" || strings.ContainsAny(method, " \t") || h == nil {
 		panic("mie: Handle requires a non-empty method and a non-nil HandlerFunc")
 	}
 

@@ -506,9 +506,11 @@ func TestTypedWithContextRequiresFactory(t *testing.T) {
 
 func TestTypedRouterHandlePanicsOnEmptyMethod(t *testing.T) {
 	app := New().WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
-	mustPanicWith(t, "mie: Handle requires a non-empty method", func() {
-		app.Handle("", "/users", func(a *typedApp, _ struct{}) error { return nil })
-	})
+	for _, method := range []string{"", " ", "\t", " GET", "GET "} {
+		mustPanicWith(t, "mie: Handle requires a non-empty method", func() {
+			app.Handle(method, "/users", func(a *typedApp, _ struct{}) error { return nil })
+		})
+	}
 }
 
 func TestTypedRouterStatic(t *testing.T) {
