@@ -566,9 +566,10 @@ func TestRouterStaticEdgeCases(t *testing.T) {
 
 func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 	fsys := fstest.MapFS{
-		"home.html":      &fstest.MapFile{Data: []byte("<h1>home</h1>")},
-		"app.js":         &fstest.MapFile{Data: []byte("console.log(1)")},
-		"sub/index.html": &fstest.MapFile{Data: []byte("sub")},
+		"index.html":     {Data: []byte("root")},
+		"home.html":      {Data: []byte("<h1>home</h1>")},
+		"app.js":         {Data: []byte("console.log(1)")},
+		"sub/index.html": {Data: []byte("sub")},
 	}
 
 	r := New()
@@ -600,6 +601,14 @@ func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		if rec.Code != http.StatusOK || rec.Body.String() != "console.log(1)" {
 			t.Fatalf("GET %s: status=%d body=%q, want 200 console.log(1)", target, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, target := range []string{"/v1%2E0/", "/v2%2E0/", "/a%2Fb/"} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "root" {
+			t.Fatalf("GET %s: status=%d body=%q, want 200 root", target, rec.Code, rec.Body.String())
 		}
 	}
 

@@ -186,13 +186,11 @@ func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
 			u.Path = "/" + strings.TrimPrefix(u.Path, prefix)
 			if u.RawPath != "" {
 				// 按前缀里 "/" 的个数逐段裁 RawPath（如 "/v1%2E0/app.js" 切 2 次得 "app.js"），
-				// 保留后缀里的 %2F 供 FileServerFS 重定向防护检测；非空时补回前导 "/" 以与 u.Path 对齐。
+				// 保留后缀里的 %2F 供 FileServerFS 重定向防护检测，并补回前导 "/" 与 u.Path 对齐。
 				for range slashes {
 					_, u.RawPath, _ = strings.Cut(u.RawPath, "/")
 				}
-				if u.RawPath != "" {
-					u.RawPath = "/" + u.RawPath
-				}
+				u.RawPath = "/" + u.RawPath
 			}
 			r2.URL, req = &u, &r2
 		}
