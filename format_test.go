@@ -413,7 +413,7 @@ func TestTextFormatsWriteRaw(t *testing.T) {
 }
 
 func TestFormatForcesMediaType(t *testing.T) {
-	r := New()
+	r := New(Config{Codecs: Codecs{XML: Codec{Encode: xml.Marshal}}})
 	r.Get("/json", func(c *Ctx, _ struct{}) (res *JSON[map[string]string]) {
 		return res.With(map[string]string{"name": "bob"})
 	})
@@ -571,7 +571,7 @@ func TestFormatMetaZeroStatusPreservesExisting(t *testing.T) {
 
 // 锁定：Format 只拆最外层一次，内层 Format 按普通数据编码，不二次拆包、不漏外层头也不覆盖外层媒体。
 func TestFormatUnwrapsOnlyOuterLayer(t *testing.T) {
-	r := New()
+	r := New(Config{Codecs: Codecs{XML: Codec{Encode: xml.Marshal}}})
 	r.Get("/nested-err", func(c *Ctx, _ struct{}) (res *JSON[any]) {
 		var inner *JSON[string]
 		return res.Meta(http.StatusCreated).Header("X-Outer", "1").With(inner.Error(Status404NotFound("nope")))
@@ -604,7 +604,7 @@ func (u *ptrXMLUser) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 
 // 锁定：Format[struct, M] 按值 T 交给编码器，与处理器直接返回 T 的编码语义一致，不误触发指针接收者方法。
 func TestFormatEncodesStructByValue(t *testing.T) {
-	r := New()
+	r := New(Config{Codecs: Codecs{XML: Codec{Encode: xml.Marshal}}})
 	r.Get("/direct", func(c *Ctx, _ struct{}) ptrXMLUser {
 		return ptrXMLUser{Name: "bob"}
 	})

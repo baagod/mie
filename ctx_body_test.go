@@ -2,6 +2,7 @@ package mie
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"io"
 	"net/http"
@@ -474,23 +475,33 @@ func TestBindBodyUnsupportedMediaType(t *testing.T) {
 	}
 }
 
-// XML 也内置解码：application/xml 的 body 默认按 XML 解析。
+// XML 解码默认不开启（返回 415），显式配置 Codecs.XML.Decode 后按 XML 解析。
 
-func TestBindBodyDecodesXMLByDefault(t *testing.T) {
+func TestBindBodyXMLOptIn(t *testing.T) {
 	type in struct {
 		Name string
 	}
 
-	r := New()
-	r.Post("/p", func(c *Ctx, v in) string { return v.Name })
+	plain := New()
+	plain.Post("/p", func(c *Ctx, v in) string { return v.Name })
 
 	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("<in><Name>alice</Name></in>"))
 	req.Header.Set(HeaderContentType, MIMEXML)
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	plain.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("default status = %d, want 415", rec.Code)
+	}
 
-	if rec.Code != http.StatusOK || rec.Body.String() != "alice" {
-		t.Fatalf("status/body = %d/%q, want 200/alice", rec.Code, rec.Body.String())
+	withXML := New(Config{Codecs: Codecs{XML: Codec{Decode: xml.Unmarshal}}})
+	withXML.Post("/p", func(c *Ctx, v in) string { return v.Name })
+
+	req2 := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("<in><Name>alice</Name></in>"))
+	req2.Header.Set(HeaderContentType, MIMEXML)
+	rec2 := httptest.NewRecorder()
+	withXML.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || rec2.Body.String() != "alice" {
+		t.Fatalf("status/body = %d/%q, want 200/alice", rec2.Code, rec2.Body.String())
 	}
 }
 

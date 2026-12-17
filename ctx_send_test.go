@@ -3,6 +3,7 @@ package mie
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/xml"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -225,7 +226,8 @@ func TestSendNegotiatesStructByAccept(t *testing.T) {
 		{"json uppercase", "Application/JSON", http.StatusOK, MIMEJSON},
 		{"json with q", "application/json;q=0.8", http.StatusOK, MIMEJSON},
 		{"json after miss with q", "text/html, application/json;q=0.9", http.StatusOK, MIMEJSON},
-		{"xml", MIMEXML, http.StatusOK, MIMEXML},
+		{"xml unconfigured", MIMEXML, http.StatusNotAcceptable, MIMEText},
+		{"browser default", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", http.StatusOK, MIMEJSON},
 		{"mixed", "text/html, */*", http.StatusOK, MIMEJSON},
 		{"application wildcard", "application/*", http.StatusOK, MIMEJSON},
 		{"text wildcard", "text/*", http.StatusNotAcceptable, MIMEText},
@@ -278,7 +280,7 @@ func TestSendMergesRepeatedAccept(t *testing.T) {
 func TestSendBareValueFollowsOrder(t *testing.T) {
 	type user struct{ Name string }
 
-	ordered := New(Config{Codecs: Codecs{Order: []string{MIMEXML, MIMEJSON}}})
+	ordered := New(Config{Codecs: Codecs{XML: Codec{Encode: xml.Marshal}, Order: []string{MIMEXML, MIMEJSON}}})
 	ordered.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
 
 	plain := New()
@@ -322,7 +324,7 @@ func TestSendBareValueFollowsOrder(t *testing.T) {
 func TestSendStructuredSuffixAccept(t *testing.T) {
 	type user struct{ Name string }
 
-	r := New()
+	r := New(Config{Codecs: Codecs{XML: Codec{Encode: xml.Marshal}}})
 	r.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
 
 	cases := []struct {

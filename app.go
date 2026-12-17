@@ -36,7 +36,7 @@ type Config struct {
 	// Logger 是访问日志与框架日志的落点，默认开 LevelTrace。nil 时写 stderr。
 	Logger *slog.Logger
 
-	// Codecs 声明可提供的格式与优先级；零值只提供内置 JSON、XML。
+	// Codecs 声明可提供的格式与优先级；零值只提供内置 JSON。
 	Codecs Codecs
 
 	// MaxBodyBytes 是非 multipart 请求的 body 上限，超出时读 body 返回 413。

@@ -75,7 +75,7 @@
 
 - 非 GET/HEAD 且有 body 时，按 `Content-Type` 找解码器。`form-urlencoded` 与 `multipart/form-data` 归参数绑定，两者直接跳过。
 - 找不到解码器返回 415 且不读 body；`Content-Type` 缺失、畸形同样 415。
-- 内置解码器只有 `application/json` 与 `application/xml`，其余媒体由应用填 `Decode`。
+- 内置解码器只有 `application/json`，其余媒体由应用填 `Decode`。
 - `+json`/`+xml` 这类结构化后缀（如 `application/vnd.api+json`）回退到同 top-level 的基类型解码器。
 - 键名语义由解码器决定。内置 JSON 走 `encoding/json/v2`：无 tag 字段按 Go 字段名参与，键名大小写敏感；未知键默认忽略，需要严格拒绝时替换 `Config.Codecs.JSON.Decode`。
 - 找到解码器才读 `c.Body()` 解码。body 默认上限 1 MiB（`Config.MaxBodyBytes`，负值关闭；multipart 不适用，见「上传大小」），超限 413；解码失败 400。解码器收到的字节只在本次调用内有效，自定义 `Decode` 不得让 `in` 保留其切片，需要留存时自行拷贝。
@@ -183,7 +183,7 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 #### 媒体表
 
 - `Config.Codecs` 是固定 8 个媒体：JSON、XML、TOML、YAML、Msgpack、Protobuf、CBOR、BSON。填 `Encode` 即能产出，填 `Decode` 即能接收 body，两者独立，零值即不提供。
-- `New` 给 JSON、XML 各补内置编码与解码，其余保持零值。
+- `New` 仅为 JSON 补齐内置编码与解码，其余保持零值（需要 XML 时直接填标准库 `xml.Marshal`/`xml.Unmarshal`）。
 - `Order` 决定通配请求（`type/*`、`*/*`、缺失 `Accept`）的优先级：列出的媒体按给定顺序在前，其余按声明序追加。未实现的媒体即使列在 `Order` 里也不参与协商；引用未知媒体或重复媒体时 `New` panic。
 - string 与 `[]byte` 的天然类型仍优先于 `Order`。其余裸值把非 JSON 格式排到前面后，`Accept: */*` 也会落到该格式（例如结构体命中 XML 编码器后可能编码失败）。
 - `New` 把媒体展开成有序列表，显式格式与 `Accept` 协商共用；`Content-Type` 取协商出的媒体类型。
