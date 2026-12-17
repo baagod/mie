@@ -10,7 +10,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Changed
 
-- **`Router.Handle` 与 `TypedRouter.Handle` 禁止空 `method`，改为注册期直接 panic。** 此前传入 `method == ""` 会拼接出 `" /path"` 并被 `http.ServeMux` 注册为匹配任意 HTTP 方法的路由。现在与 `h == nil` 在入口合并校验，空方法在注册期立即 panic。
+- **`Router.Handle` 与 `TypedRouter.Handle` 禁止空或含空格/Tab 的 `method`，改为注册期直接 panic。** 此前传入空串或含空格/Tab 的方法名会被 `http.ServeMux` 按空白切分，导致注册为匹配任意 HTTP 方法的路由或错误主机前缀。现在与 `h == nil` 在入口合并校验，空或含空格/Tab 的方法在注册期立即 panic。
 
 ## [0.20.0] - 2026-12-18
 
