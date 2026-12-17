@@ -22,7 +22,7 @@
 | 64 对双模式退化 | `gofiber/fiber/v3`（`bindPairs` / `bindMap`） | 第 65 对由 `kvBag.parse` 迁入 `url.Values`，阻断 $O(F \times N)$ 平方级 DoS |
 | 池化容量护栏 | `gofiber/fiber/v3`、`danielgtaylor/huma/v2` | `cap > 72` 直接丢弃不回池，回池前对整段容量 `clear` 防旧引用泄漏 |
 | 池化 `vals` 与 `IndexByte` 切分 | `danielgtaylor/huma/v2`、Go 1.27 `net/url` | 循环外预扫 `;` 与 `%`/`+`，无转义整段跳过 `url.QueryUnescape` |
-| RFC 6265 Cookie 扫描 | Go 标准库 `net/http` | `strings.IndexByte` 切分，剥外层双引号并校验字节，超 3000 条整头忽略 |
+| RFC 6265 Cookie 扫描 | Go 标准库 `net/http` | `strings.IndexByte` 切分，剥外层双引号并校验字节；按分号分段计（含空段与尾随分号，对齐 `net/http`），超过 3000 段直接报错 |
 | 零 map 按层 BFS | Go 结构体字段提升与遮蔽语义 | 单队列 `q` 三合一加 `seen` 线性查重，同层重复类型入队封顶 2 次防 $2^N$ 膨胀 |
 | `index0 int32` 首层内联 | Go 标准库 `encoding/json/v2`（`reindex`） | 塞入 `field` 末尾 6 B 对齐空洞保持 64 B，顶层字段 `index == nil` 免切片分配 |
 
@@ -68,7 +68,7 @@
 
 `ctx.go` 的 `Ctx.ContentType(true)` 用 `switch` 直接匹配 10 个已知裸媒体常量（2 种表单加 8 种内置结构化媒体），跳过总会分配参数 map 的 `mime.ParseMediaType`，且不读取 `c.app.config.Codecs`。带参数、大小写混写或自定义媒体回落 `mime.ParseMediaType`，解析失败置空触发 415，由 `ctx_test.go` 的 `TestContentTypeKnownMediaSkipsParse` 与 `TestContentTypeCodecEntriesAreBareMedia` 锁定。`internal/bind/form.go` 的 `parseForm` 对两种裸表单头做同构兜底，覆盖脱离 `Ctx` 直接调用 `bind.Decode` 的场景。
 
-`internal/bind/bind.go` 的 `(*Plan).bindCookie` 在单行 `Cookie` 头长度小于 `maxCookies`（3000）时跳过 `strings.Count` 预扫（分号数加 1 数学上无法越界）。`parseValue`（RFC 6265 去双引号与字节校验）与 `lookup`（`strings.IndexByte` 切分 `;` 与 `=`）内聚为局部函数，Go 1.27 编译器将两者内联，单值复用栈上 `var one [1]string` 不逃逸。代价是每个带 `cookie` tag 的字段都会扫描一遍 `Cookie` 头（复杂度 $O(C \times K)$，$K \le 3000$），用少量字段的线性扫描换取免建 `map[string][]string`。
+`internal/bind/bind.go` 的 `(*Plan).bindCookie` 在单行 `Cookie` 头长度小于 `maxCookies`（3000）时跳过预扫（分号数加 1 至多等于上限，分号段数不会越界）。`parseValue`（RFC 6265 去双引号与字节校验）与 `lookup`（`strings.IndexByte` 切分 `;` 与 `=`）内聚为局部函数，Go 1.27 编译器将两者内联，单值复用栈上 `var one [1]string` 不逃逸。代价是每个带 `cookie` tag 的字段都会扫描一遍 `Cookie` 头，超限预扫再额外扫描一遍，合计复杂度 $O((C+1) \times H)$，$H$ 为 `Cookie` 头总字节数（`maxCookies` 限制分号段数，不限制字节数，`H` 仅受 `net/http` 的 `MaxHeaderBytes` 约束），用少量字段的线性扫描换取免建 `map[string][]string`。
 
 ## 刻意保留的分配与清零
 

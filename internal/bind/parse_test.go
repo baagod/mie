@@ -232,7 +232,7 @@ func TestDecodeCookie(t *testing.T) {
 			t.Fatalf("Tags = %v, want [x y z]", got.Tags)
 		}
 
-		// 刚好 3000 条 Cookie（含边界）仍应正常解析，超过 3000 条时与 net/http 一致直接忽略
+		// 刚好 3000 个分号分段（含边界）仍应正常解析，超过 3000 段直接报错
 		atLimit := httptest.NewRequest(http.MethodGet, "/", nil)
 		atLimit.Header.Set("Cookie", strings.Repeat("k=v;", maxCookies-1)+"sid=ok")
 		var gotLimit cookieIn
@@ -246,35 +246,64 @@ func TestDecodeCookie(t *testing.T) {
 		huge := httptest.NewRequest(http.MethodGet, "/", nil)
 		huge.Header.Set("Cookie", strings.Repeat("k=v;", maxCookies)+"sid=ok")
 		var gotHuge cookieIn
-		if err := Decode(huge, &gotHuge, nil, nil); err != nil {
-			t.Fatalf("Decode huge err = %v", err)
+		if err := Decode(huge, &gotHuge, nil, nil); err == nil || !strings.Contains(err.Error(), "number of cookies exceeded limit") {
+			t.Fatalf("Decode huge err = %v, want cookie limit error", err)
 		}
 		if gotHuge.SID != "" {
 			t.Fatalf("huge Cookie SID = %q, want empty", gotHuge.SID)
 		}
 
-		// 多行 Cookie 头必须跨行累加计数：两行合计 3000 正常解析，3001 整体忽略。
-		half := maxCookies / 2
-		multiAtLimit := httptest.NewRequest(http.MethodGet, "/", nil)
-		multiAtLimit.Header.Add("Cookie", strings.Repeat("k=v;", half-1)+"k=v")
-		multiAtLimit.Header.Add("Cookie", strings.Repeat("k=v;", half-1)+"sid=ok")
-		var gotMultiLimit cookieIn
-		if err := Decode(multiAtLimit, &gotMultiLimit, nil, nil); err != nil {
-			t.Fatalf("Decode multiAtLimit err = %v", err)
+		// 多行 Cookie 每行都短于 3000 字节时，仍必须进入跨行累加预扫：合计 3000 段正常，超过报错。
+		shortMultiAtLimit := httptest.NewRequest(http.MethodGet, "/", nil)
+		for i := range 4 {
+			line := strings.Repeat("k=;", 749) + "k="
+			if i == 3 {
+				line = strings.Repeat("k=;", 749) + "sid=ok"
+			}
+			shortMultiAtLimit.Header.Add("Cookie", line)
 		}
-		if gotMultiLimit.SID != "ok" {
-			t.Fatalf("multiAtLimit Cookie SID = %q, want ok", gotMultiLimit.SID)
+		var gotShortLimit cookieIn
+		if err := Decode(shortMultiAtLimit, &gotShortLimit, nil, nil); err != nil {
+			t.Fatalf("Decode shortMultiAtLimit err = %v", err)
+		}
+		if gotShortLimit.SID != "ok" {
+			t.Fatalf("shortMultiAtLimit Cookie SID = %q, want ok", gotShortLimit.SID)
 		}
 
-		multiHuge := httptest.NewRequest(http.MethodGet, "/", nil)
-		multiHuge.Header.Add("Cookie", strings.Repeat("k=v;", half)+"k=v")
-		multiHuge.Header.Add("Cookie", strings.Repeat("k=v;", half-1)+"sid=ok")
-		var gotMultiHuge cookieIn
-		if err := Decode(multiHuge, &gotMultiHuge, nil, nil); err != nil {
-			t.Fatalf("Decode multiHuge err = %v", err)
+		shortMultiHuge := httptest.NewRequest(http.MethodGet, "/", nil)
+		for i := range 4 {
+			line := strings.Repeat("k=;", 799) + "k="
+			if i == 3 {
+				line = strings.Repeat("k=;", 799) + "sid=ok"
+			}
+			shortMultiHuge.Header.Add("Cookie", line)
 		}
-		if gotMultiHuge.SID != "" {
-			t.Fatalf("multiHuge Cookie SID = %q, want empty", gotMultiHuge.SID)
+		var gotShortHuge cookieIn
+		if err := Decode(shortMultiHuge, &gotShortHuge, nil, nil); err == nil || !strings.Contains(err.Error(), "number of cookies exceeded limit") {
+			t.Fatalf("Decode shortMultiHuge err = %v, want cookie limit error", err)
+		}
+		if gotShortHuge.SID != "" {
+			t.Fatalf("shortMultiHuge Cookie SID = %q, want empty", gotShortHuge.SID)
+		}
+
+		// 上限按分号分段计（对齐 net/http）：空段、尾随分号与无 = 片段也各占一段。
+		for _, tc := range []struct {
+			name string
+			hdr  string
+		}{
+			{"trailingSemi", strings.Repeat("k=v;", maxCookies-1) + "sid=ok;"},
+			{"emptySlots", strings.Repeat(";", maxCookies)},
+			{"malformedSlots", strings.Repeat("bad;", maxCookies) + "bad"},
+		} {
+			badReq := httptest.NewRequest(http.MethodGet, "/", nil)
+			badReq.Header.Set("Cookie", tc.hdr)
+			var gotBad cookieIn
+			if err := Decode(badReq, &gotBad, nil, nil); err == nil || !strings.Contains(err.Error(), "number of cookies exceeded limit") {
+				t.Fatalf("Decode(%s) err = %v, want cookie limit error", tc.name, err)
+			}
+			if gotBad.SID != "" {
+				t.Fatalf("Decode(%s) SID = %q, want empty", tc.name, gotBad.SID)
+			}
 		}
 
 		// 缺少 "="、反斜杠、孤立双引号与内嵌引号属于 RFC 6265 非法片段/字节，应被过滤且不覆盖原值

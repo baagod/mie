@@ -2,6 +2,12 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [Unreleased]
+
+### Changed
+
+- **Cookie 头超过 3000 个分号分段时，带 cookie 绑定的请求返回 400。** 以前超出 `maxCookies` 的 Cookie 头会被整头静默忽略，业务读不到 Cookie 却继续执行；现在 `bindCookie` 在预扫时直接返回错误，经 `Ctx.bindErr` 映射为 400。仅绑定 `form`、`header`、`path` 或 body 的请求不受影响。计数按分号分段（含空段与尾随分号，对齐 `net/http`），空片段、尾随分号与无 `=` 片段仍按既有 RFC 6265 规则忽略。
+
 ## [0.18.0] - 2026-12-17
 
 **破坏性变更：移除 15 个已废弃或过时的导出 HTTP 头常量。** 已删除 `HeaderPragma`、`HeaderAcceptCharset`、`HeaderXPermittedCrossDomainPolicies`、`HeaderXUrlScheme`、`HeaderXForwardedSsl`、`HeaderXForwardedProtocol`、`HeaderDPR`、`HeaderWidth`、`HeaderContentDPR`、`HeaderViewportWidth`、`HeaderXDownloadOptions`、`HeaderXDNSPrefetchControl`、`HeaderReportTo`、`HeaderXPingback` 与 `HeaderXRequestedWith`。引用了这些常量的调用方需改用对应的字符串字面量或现代替代头（例如以 `HeaderCacheControl` 替代 `HeaderPragma`）。

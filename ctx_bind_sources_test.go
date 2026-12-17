@@ -330,6 +330,43 @@ func TestBindCookieOnlyPOSTLeavesBody(t *testing.T) {
 	}
 }
 
+func TestBindCookieExceedsLimitReturns400(t *testing.T) {
+	type in struct {
+		SID string `cookie:"sid"`
+	}
+
+	r := New()
+	r.Get("/c", func(c *Ctx, v in) string { return v.SID })
+
+	req := httptest.NewRequest(http.MethodGet, "/c", nil)
+	req.Header.Set("Cookie", strings.Repeat("k=v;", 3000)+"sid=ok")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "number of cookies exceeded limit") {
+		t.Fatalf("status/body = %d/%q, want 400 with cookie limit error", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBindCookieExceedsLimitDoesNotAffectOtherSources(t *testing.T) {
+	type in struct {
+		Who string `header:"X-Who"`
+	}
+
+	r := New()
+	r.Get("/h", func(c *Ctx, v in) string { return v.Who })
+
+	req := httptest.NewRequest(http.MethodGet, "/h", nil)
+	req.Header.Set("X-Who", "me")
+	req.Header.Set("Cookie", strings.Repeat("k=v;", 3000)+"sid=ok")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Body.String() != "me" {
+		t.Fatalf("status/body = %d/%q, want 200/%q", rec.Code, rec.Body.String(), "me")
+	}
+}
+
 func TestBindSliceValues(t *testing.T) {
 	type in struct {
 		Tags []string `form:"tag"`

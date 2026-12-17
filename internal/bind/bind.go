@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const maxCookies = 3000 // 对齐 net/http 默认 Cookie 数量上限，防恶意超长头 DoS
+const maxCookies = 3000 // 对齐 net/http 默认 Cookie 数量上限（按分号分段计，含空段），防恶意超长头 DoS
 
 var ErrNil = errors.New("bind: destination must be a non-nil pointer to IN")
 
@@ -72,7 +72,8 @@ func (p *Plan) bindHeader(r *http.Request, out reflect.Value) (err error) {
 	return
 }
 
-// bindCookie 零分配扫描 Cookie 头（IndexByte 切分 ; 与 =），按 RFC 6265 忽略无 = 片段，其余对齐 net/http 校验与 maxCookies 上限。
+// bindCookie 零分配扫描 Cookie 头（IndexByte 切分 ; 与 =），按 RFC 6265 忽略无 = 片段；
+// 分号分段数（对齐 net/http 的 maxCookies 口径，含空段与尾随分号）超过上限直接报错。
 func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 	fields := p.fields[1]
 	if len(fields) == 0 {
@@ -84,14 +85,13 @@ func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 		return
 	}
 
-	// 单行长度 < maxCookies 时，分号数 + 1 数学上不可能超过 maxCookies，直接跳过预扫。
+	// 单行长度 < maxCookies 时，分号数 + 1 至多等于 maxCookies，分号段数不可能越界，直接跳过预扫。
 	if len(lines) > 1 || len(lines[0]) >= maxCookies {
 		var count int
 		for _, line := range lines {
-			count += strings.Count(line, ";") + 1
-		}
-		if count > maxCookies {
-			return
+			if count += strings.Count(line, ";") + 1; count > maxCookies {
+				return errors.New("bind: number of cookies exceeded limit")
+			}
 		}
 	}
 
