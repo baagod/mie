@@ -101,7 +101,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ## [0.13.0] - 2026-12-06
 
-### Added`
+### Added
 
 - **协议头常量补齐到 114 个。** `const.go` 按认证、缓存、条件请求、内容协商、消息体、范围、连接、Cookie、CORS、代理、安全、WebSocket、观测等分组提供 `Header*` 常量，写中间件不用再手抄字符串；值取 Go 规范的响应头形式（`HeaderETag` 为 `Etag`、`HeaderXRealIP` 为 `X-Real-Ip`）。v0.12.1 已有的 5 个常量与值均未变，继续用 `http.Header.Get` / `http.Header.Set` 读写即可。
 
