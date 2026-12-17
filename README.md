@@ -92,10 +92,12 @@ Linux (Intel Xeon 6985P-C / Go 1.27.5 / `GOMAXPROCS=2`)，8 个目标 (`mie`、�
 
 | `IN` | `OUT` | 行为 |
 | ----- | ----- | ----- |
-| `struct{}` | 可编码类型 | 跳过绑定，返回值按内容协商编码 |
-| 带 tag 的 struct / `*struct` | 可编码类型 | 先按来源绑定输入，再编码返回值 |
-| 任意 | `error` | 非 nil 错误交给 `Config.ErrorHandler`，`nil` 仅提交状态码 |
+| `struct{}` | 其他可编码类型 | 跳过绑定，返回值按内容协商编码 |
+| 带 tag 的 struct / `*struct` | 其他可编码类型 | 先按来源绑定输入，再编码返回值 |
+| 任意 | `error` / `*mie.Error` / 实现 `error` 的接口 | 非 nil 错误交给 `Config.ErrorHandler`，`nil` 与指针型错误的类型化 nil 仅提交状态码 |
 | 任意 | `*mie.Result[T]` / `*mie.JSON[T]` 等 | 携带数据、错误与成功态状态码/头，有错走错误通道 |
+
+`*mie.Error` 与实现 `error` 的接口走错误通道；实现了 `error` 的具体类型仍按数据编码（见 [docs/design-handler.md](docs/design-handler.md) §4.1）。
 
 位置来源只认显式 tag，按信任优先级 **从低到高依次覆盖**（`body < form < cookie < header < path`），防止低信任 URL 参数覆盖高信任 Cookie、网关注入头或路由路径：
 
