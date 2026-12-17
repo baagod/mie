@@ -27,7 +27,7 @@ panic 由 `ctx.go` 的 `Ctx.handlePanic` 捕获并交给 `Config.RecoverHandler`
 
 ## `mie.Error` 与内部根因链
 
-`error.go` 中的 `Error` 结构体包含公开字段 `Status int`、`Text string` 与未导出字段 `err error`（40 B）。`Error()` 只返回 `Text`，直接返回 `*Error` 或 `.Wrap(err)` 结果时对外响应仅写出 `Text`，内置 JSON 与 XML 编解码器序列化 `*Error` 时也会忽略未导出 `err`（由 `error_test.go` 的 `TestErrorDoesNotLeakCauseInResponseOrCodecs` 锁定）。若外层再套 `fmt.Errorf` 或 `errors.Join`，响应按标准库 `Error()` 拼接外层前缀或兄弟错误原文，内部 `err` 仍不泄露。
+`error.go` 中的 `Error` 结构体包含公开字段 `Status int`、`Text string` 与未导出字段 `err error`（40 B）。`Error()` 只返回 `Text`，直接返回 `*Error` 或 `.Wrap(err)` 结果时对外响应仅写出 `Text`，内置 JSON 与标准库 XML 编解码器序列化 `*Error` 时也会忽略未导出 `err`（由 `error_test.go` 的 `TestErrorDoesNotLeakCauseInResponseOrCodecs` 锁定）。若外层再套 `fmt.Errorf` 或 `errors.Join`，响应按标准库 `Error()` 拼接外层前缀或兄弟错误原文，内部 `err` 仍不泄露。
 
 `(*Error).Wrap(err)` 采用不可变拷贝语义，分配并返回新的 `*Error` 实例，原接收者保持不变。这一取舍付出单次 40 B 堆分配，换取包级哨兵（如 `var ErrBusy = mie.Status503ServiceUnavailable("服务繁忙")`）在多协程中安全并发调用 `.Wrap(err)` 且杜绝错误链成环（由 `TestErrorWrapEdgeCasesAndConcurrency` 锁定）。接收者已有根因时新入参直接替换旧根因，不做累加，多根因场景由调用方先 `errors.Join` 再传入 `Wrap`；入口经 `nilErr` 清洗，传入 `nil`、typed-nil 指针或接收者自身时直接返回原接收者。
 

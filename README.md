@@ -110,7 +110,7 @@ type UpdateIn struct {
 
 ## 路由、中间件与强类型上下文
 
-底层直接使用标准库 `http.ServeMux`（路径 pattern 语法与 `net/http` 一致），提供 `Get` / `Post ` / `Put` / `Patch` / `Delete ` 及通用 `Handle`。
+底层直接使用标准库 `http.ServeMux`（路径 pattern 语法与 `net/http` 一致），提供 `Get` / `Post` / `Put` / `Patch` / `Delete` 及通用 `Handle`。
 
 ```go
 // 中间件：不调 c.Next() 即短路；声明具体 IN 时自动校验同层路由签名并缓存绑定结果

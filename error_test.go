@@ -236,7 +236,7 @@ func TestErrorDoesNotLeakCauseInResponseOrCodecs(t *testing.T) {
 		t.Fatalf("json output leaked cause: %s", jb)
 	}
 
-	// 3. 内置 XML 编码不包含 e.err
+	// 3. 标准库 XML 编码不包含 e.err
 	xb, err := xml.Marshal(wrapped)
 	if err != nil {
 		t.Fatalf("xml.Marshal failed: %v", err)
