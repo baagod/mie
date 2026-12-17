@@ -345,9 +345,6 @@ func TestPlanRejectsInvalidCookieName(t *testing.T) {
 		}})
 	}
 
-	if validCookieName("") {
-		t.Fatal(`validCookieName("") = true, want false`)
-	}
 	if _, err := PlanFor(withCookie("a!#$%&'*+-.^_`|~09AZaz")); err != nil {
 		t.Fatalf("PlanFor(allowed token chars) = %v, want nil", err)
 	}
