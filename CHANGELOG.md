@@ -6,6 +6,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Added
 
+- **`ResponseWriter` 实现 `Unwrap() http.ResponseWriter`，能力转发穿透外层标准中间件。** 新增 `(*ResponseWriter).Unwrap()` 供 `http.ResponseController` 及自定义扩展接口穿透；`Hijack`、`SetReadDeadline`、`SetWriteDeadline`、`EnableFullDuplex` 改由 `http.NewResponseController(w.w)` 转发（内联零逃逸），`FlushError` 同样沿 `Unwrap` 链查找底层 `Flusher` 且在不支持时不提前提交响应头，解决 `App` 外层套只实现 `Unwrap()` 的中间件（如 `otelhttp`）时能力断链的问题；底层不支持时随 `http.ResponseController` 返回包装后的 `http.ErrNotSupported`，调用方应使用 `errors.Is` 判断；`Hijack` 后 `FlushError` 返回 `http.ErrHijacked`（`Flush` 忽略该错误），不再转发底层 writer（此前在真实 `net/http` 下会触发空指针 panic）。
 - **位置参数绑定与 `Ctx.Form` 原生支持 `time.Duration`。** 以前位置参数绑定中的 `time.Duration` 因未实现 `encoding.TextUnmarshaler` 落入 `int64` 解析分支，传入 `"5s"` 返回 400、传入纯数字反而按纳秒解析；现在 `classifyField` 为 `time.Duration` 分配独立热路径 `kindDuration` 按 `time.ParseDuration` 解析，指针、切片、数组及 `Ctx.Form[time.Duration]` 同步走 `time.ParseDuration`。位置参数绑定对非法 duration（包括纯数字，`"0"` 除外）返回 400；`Ctx.Form[time.Duration]` 解析失败返回零值。
 - **`TrustedProxies` 支持标准 `Forwarded`（RFC 7239）请求头解析。** 以前在 `TrustedProxies` 中配置 `HeaderForwarded` 会落入单值裸 IP 分支，导致合法 `Forwarded: for=...` 解析失败并静默回退到代理 IP；现在 `resolveIP` 新增从右向左引号感知的解析路径（成功解析路径零堆分配，不含最终 `ip.String()`，免疫左侧未闭合引号破坏），按 RFC 7239 第 6 节校验 `for` 节点语法（未加引号仅限纯 IPv4，加引号支持 `IPv4`、`[IPv6]` 及其可选数字端口或混淆端口 `obfport`；数字端口按 Go `netip.ParseAddrPort` 语义，0..65535、允许前导零），遇到 `unknown`、混淆标识、缺失或重复 `for` 或未闭合引号时立即 fail-closed 回退 `peer`。
 
@@ -18,6 +19,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 ### Fixed
 
 - **`Ctx.Body(true)` 在复用池缓冲且中途读错时同样克隆脱离。** 以前预热后的小请求复用 `c.body.buf` 读取到一半报错时，`c.body.pooled` 保持 `false`，导致 `c.Body(true)` 返回的部分字节仍指向池缓冲并在后续请求中被覆写；现在只要未扩容仍共享 `c.body.buf` 即标记 `pooled = true`（命中 `MaxBytesError` 置空 `b` 时同步复位），保留读错返回已读字节的同时保证 `Body(true)` 始终脱离池缓冲。
+- **数组绑定中途失败不再留下半截脏值。** 以前数组字段先清零再逐元素写入，后续元素解析失败会保留前面已写的值；现在先解析到临时数组、全部成功后再整体写回，失败时原字段保持不变（与标量、指针、切片一致）。
 
 ## [0.18.0] - 2026-12-17
 
