@@ -64,7 +64,10 @@ func parseText(v reflect.Value, s string) (ok bool, err error) {
 	if (v.Type().PkgPath() != "" || v.Kind() == reflect.Struct) && v.CanAddr() {
 		// 按 *T 断言对齐标准库，避免中间装箱；需写回原值的类型应使用指针接收者。
 		if u, ok := reflect.TypeAssert[encoding.TextUnmarshaler](v.Addr()); ok {
-			return true, u.UnmarshalText([]byte(s))
+			// 拒绝含 nil 匿名指针/接口 TextUnmarshaler 嵌入的结构体，防零值调用提升方法时解引用空指针。
+			if !hasNilTextEmbed(v.Type()) {
+				return true, u.UnmarshalText([]byte(s))
+			}
 		}
 	}
 	return
@@ -204,7 +207,7 @@ func classifyField(t reflect.Type) (kind fieldKind, bits uint8) {
 
 	// 仅放行 *t 实现 TextUnmarshaler 且不含 nil 嵌入入口的类型。
 	isText := func(t reflect.Type) bool {
-		return reflect.PointerTo(t).Implements(textUnmarshaler) && !hasNilableTextEmbedding(t)
+		return reflect.PointerTo(t).Implements(textUnmarshaler) && !hasNilTextEmbed(t)
 	}
 
 	// 逐层拆开指针并标记 wrapped：包装类型校验合法后统一回落 kindGeneral，不走标量直达分支。
@@ -251,10 +254,10 @@ func classifyField(t reflect.Type) (kind fieldKind, bits uint8) {
 	return
 }
 
-// hasNilableTextEmbedding 报告结构体 t 是否直接或经匿名值嵌入包含零值为 nil、实现 TextUnmarshaler 的匿名指针或接口字段。
+// hasNilTextEmbed 报告结构体 t 是否直接或经匿名值嵌入包含零值为 nil、实现 TextUnmarshaler 的匿名指针或接口字段。
 // 判断只看嵌入字段是否存在，不区分外层是否自行重写了 UnmarshalText：只要存在，注册期就拒绝该类型。
 // 这是有意的保守限制；确需包装请把嵌入改成具名字段。值嵌入没有 nil 入口，返回 false。
-func hasNilableTextEmbedding(t reflect.Type) (ok bool) {
+func hasNilTextEmbed(t reflect.Type) (ok bool) {
 	if t.Kind() != reflect.Struct {
 		return
 	}
@@ -265,7 +268,7 @@ func hasNilableTextEmbedding(t reflect.Type) (ok bool) {
 			case reflect.Pointer, reflect.Interface:
 				ok = f.Type.Implements(textUnmarshaler)
 			case reflect.Struct:
-				ok = hasNilableTextEmbedding(f.Type)
+				ok = hasNilTextEmbed(f.Type)
 			default:
 			}
 			if ok {

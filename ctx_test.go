@@ -3,6 +3,7 @@ package mie
 import (
 	"bytes"
 	"context"
+	"encoding"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -597,5 +598,25 @@ func TestSendIsolatesVarySlice(t *testing.T) {
 	vary := rec2.Header()[HeaderVary]
 	if len(vary) != 1 || vary[0] != HeaderAccept {
 		t.Fatalf("second request Vary = %q, want [Accept]", vary)
+	}
+}
+
+// 锁定：Ctx.Form[T] 遇到含 nil 匿名指针/接口 TextUnmarshaler 嵌入的结构体返回零值，不 panic。
+func TestCtxFormRejectsNilableTextEmbedding(t *testing.T) {
+	type ptrEmbed struct {
+		*time.Time
+	}
+	type ifaceEmbed struct {
+		encoding.TextUnmarshaler
+	}
+
+	c := newTestCtx(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodGet, "/?t=2026-12-17T10:00:00Z", nil))
+
+	if got := c.Form[ptrEmbed]("t"); got != (ptrEmbed{}) {
+		t.Fatalf("Form[ptrEmbed] = %v, want zero", got)
+	}
+	if got := c.Form[ifaceEmbed]("t"); got != (ifaceEmbed{}) {
+		t.Fatalf("Form[ifaceEmbed] = %v, want zero", got)
 	}
 }

@@ -986,3 +986,49 @@ func TestBindDuration(t *testing.T) {
 		}
 	})
 }
+
+// 锁定：parse 拒绝含 nil 匿名指针/接口 TextUnmarshaler 嵌入的结构体，不触发零值空指针解引用 panic。
+func TestParseRejectsNilableTextEmbedding(t *testing.T) {
+	type ptrEmbed struct {
+		*time.Time
+	}
+	type ifaceEmbed struct {
+		encoding.TextUnmarshaler
+	}
+	type nestedPtrEmbed struct {
+		ptrEmbed
+	}
+	type valEmbed struct {
+		time.Time
+	}
+
+	const ts = "2026-12-17T10:00:00Z"
+
+	if got, err := parse[ptrEmbed]([]string{ts}); err == nil || got != (ptrEmbed{}) {
+		t.Fatalf("parse[ptrEmbed] = (%v, %v), want zero + error", got, err)
+	}
+	if got, err := parse[struct{ *time.Time }]([]string{ts}); err == nil || got != (struct{ *time.Time }{}) {
+		t.Fatalf("parse[anon ptrEmbed] = (%v, %v), want zero + error", got, err)
+	}
+	if got, err := parse[ifaceEmbed]([]string{ts}); err == nil || got != (ifaceEmbed{}) {
+		t.Fatalf("parse[ifaceEmbed] = (%v, %v), want zero + error", got, err)
+	}
+	if got, err := parse[nestedPtrEmbed]([]string{ts}); err == nil || got != (nestedPtrEmbed{}) {
+		t.Fatalf("parse[nestedPtrEmbed] = (%v, %v), want zero + error", got, err)
+	}
+	if got, err := parse[*ptrEmbed]([]string{ts}); err == nil || got != nil {
+		t.Fatalf("parse[*ptrEmbed] = (%v, %v), want nil + error", got, err)
+	}
+	if got, err := parse[[]ptrEmbed]([]string{ts}); err == nil || got != nil {
+		t.Fatalf("parse[[]ptrEmbed] = (%v, %v), want nil + error", got, err)
+	}
+	if got, err := parse[[2]ptrEmbed]([]string{ts}); err == nil || got != ([2]ptrEmbed{}) {
+		t.Fatalf("parse[[2]ptrEmbed] = (%v, %v), want zero + error", got, err)
+	}
+
+	// 对照：值嵌入无 nil 入口，正常解析。
+	got, err := parse[valEmbed]([]string{ts})
+	if err != nil || got.Year() != 2026 {
+		t.Fatalf("parse[valEmbed] = (%v, %v), want year 2026 + nil", got, err)
+	}
+}

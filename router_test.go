@@ -331,3 +331,59 @@ func counting(hits *int) HandlerFunc[struct{}, error] {
 		return c.Next()
 	}
 }
+
+// 中间件的 IN 在注册期走 bind.PlanFor 校验：非法字段类型、多层指针、非法 cookie 名、非结构体及 TypedRouter.Use 均直接 panic。
+func TestUsePanicsOnInvalidInput(t *testing.T) {
+	type badField struct {
+		M map[string]string `form:"m"`
+	}
+	type badCookie struct {
+		C string `cookie:"bad name"`
+	}
+	type appCtx struct {
+		*Ctx
+	}
+
+	cases := []struct {
+		name string
+		fn   func()
+	}{
+		{"invalid field type", func() {
+			New().Use(func(c *Ctx, _ badField) error { return c.Next() })
+		}},
+		{"multi-level pointer", func() {
+			New().Use(func(c *Ctx, _ **routerInput) error { return c.Next() })
+		}},
+		{"invalid cookie name", func() {
+			New().Use(func(c *Ctx, _ badCookie) error { return c.Next() })
+		}},
+		{"diamond field collision", func() {
+			type a struct{ ID int `form:"id"` }
+			type b struct{ ID int `form:"id"` }
+			type dup struct {
+				a
+				b
+			}
+			New().Use(func(c *Ctx, _ dup) error { return c.Next() })
+		}},
+		{"typed router middleware", func() {
+			tr := New().WithContext(func(c *Ctx) *appCtx { return &appCtx{Ctx: c} })
+			tr.Use(func(c *appCtx, _ badField) error { return c.Next() })
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				v := recover()
+				if v == nil {
+					t.Fatal("expected panic")
+				}
+				if msg, ok := v.(string); !ok || !strings.HasPrefix(msg, "mie: Use: ") {
+					t.Fatalf("panic = %v, want prefix %q", v, "mie: Use: ")
+				}
+			}()
+			tc.fn()
+		})
+	}
+}

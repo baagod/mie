@@ -61,6 +61,9 @@ func (r *Router) Use[IN, OUT any](m HandlerFunc[IN, OUT]) *Router {
 		if r.in != nil && r.in != in {
 			panic("mie: middleware input " + in.String() + " conflicts with " + r.in.String())
 		}
+		if _, err := bind.PlanFor(in); err != nil {
+			panic("mie: Use: " + err.Error())
+		}
 		r.in = in
 	}
 
