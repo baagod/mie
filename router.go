@@ -49,7 +49,9 @@ type Router struct {
 }
 
 // Use 追加中间件，只影响之后注册的路由；中间件必须调用 c.Next() 推进链。
-// 同层中间件的 IN 必须相同；本层后续路由（含无输入路由）的 IN 必须与之一致，否则 panic。
+// 声明非 struct{} 的 IN 会锁定本层：同层后续带输入中间件及本层直接注册的路由（含 struct{}）
+// 的 IN 必须与之一致，否则 panic；IN 为 struct{} 时不锁定。
+// 若需父层带输入中间件（如鉴权头）与不同输入的业务路由组合，通过 Group 派生子注册面即可。
 func (r *Router) Use[IN, OUT any](m HandlerFunc[IN, OUT]) *Router {
 	if m == nil {
 		panic("mie: Use requires a non-nil middleware")
@@ -68,7 +70,7 @@ func (r *Router) Use[IN, OUT any](m HandlerFunc[IN, OUT]) *Router {
 }
 
 // Group 返回带前缀的子注册面。中间件取当前层的快照：父层之后再 Use 不影响已创建的子组，
-// 子层再 Use 也不影响兄弟。
+// 子层再 Use 也不影响兄弟；子组不继承父层的 IN 约束，可独立声明各自的中间件与路由输入。
 func (r *Router) Group(prefix string) *Router {
 	return r.snapshot(prefix)
 }
