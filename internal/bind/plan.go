@@ -2,6 +2,7 @@ package bind
 
 import (
 	"errors"
+	"net/http"
 	"net/textproto"
 	"reflect"
 	"slices"
@@ -38,7 +39,7 @@ func (p *Plan) HasSources() bool {
 
 // fail 记录结构体声明错误并返回 p，供 scan 统一早退。
 func (p *Plan) fail(t reflect.Type, name, msg string) *Plan {
-	p.err = errors.New("field " + t.String() + "." + name + ": " + msg)
+	p.err = errors.New("bind: field " + t.String() + "." + name + ": " + msg)
 	return p
 }
 
@@ -168,7 +169,7 @@ func scan(t reflect.Type) (p *Plan) {
 					}
 
 					// net/http 只读取合法 token 作为 Cookie 名；非法名会让请求看似成功却始终绑不到值。
-					if keys[1] != "" && !validCookieName(keys[1]) {
+					if keys[1] != "" && (&http.Cookie{Name: keys[1]}).Valid() != nil {
 						return p.fail(t, sf.Name, "invalid cookie name "+strconv.Quote(keys[1]))
 					}
 
@@ -260,19 +261,4 @@ func scan(t reflect.Type) (p *Plan) {
 
 	// 全部层级扫完无误，交出完整的只读施工图。
 	return p
-}
-
-// validCookieName 报告 name 是否为合法的 HTTP token，与 net/http 对 Cookie 名的要求一致。
-func validCookieName(name string) bool {
-	for _, c := range name {
-		if '0' <= c && c <= '9' || 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' {
-			continue
-		}
-		switch c {
-		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
-		default:
-			return false
-		}
-	}
-	return true
 }

@@ -345,12 +345,15 @@ func TestPlanRejectsInvalidCookieName(t *testing.T) {
 		}})
 	}
 
+	if validCookieName("") {
+		t.Fatal(`validCookieName("") = true, want false`)
+	}
 	if _, err := PlanFor(withCookie("a!#$%&'*+-.^_`|~09AZaz")); err != nil {
 		t.Fatalf("PlanFor(allowed token chars) = %v, want nil", err)
 	}
 	for _, name := range []string{"bad name", "bad;name", "bad=name", "会话", `bad\tname`} {
-		if _, err := PlanFor(withCookie(name)); err == nil || !strings.Contains(err.Error(), "invalid cookie name") {
-			t.Errorf("PlanFor(cookie %q) = %v, want invalid cookie name", name, err)
+		if _, err := PlanFor(withCookie(name)); err == nil || !strings.HasPrefix(err.Error(), "bind: field ") || !strings.Contains(err.Error(), "invalid cookie name") {
+			t.Errorf("PlanFor(cookie %q) = %v, want bind: field ... invalid cookie name", name, err)
 		}
 	}
 
