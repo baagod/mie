@@ -232,14 +232,18 @@ func resolveIP(r *http.Request, rules []ProxyRule) string {
 		}
 
 		var ip netip.Addr
-		if rule.Header == HeaderXForwardedFor {
+		switch {
+		case rule.Header == HeaderXForwardedFor:
 			// X-Forwarded-For 是“逗号分隔的多站签名链”，走专门的从右往左剥离逻辑。
 			ip, ok = extractXFF(vals, rule)
-		} else if len(vals) == 1 {
+		case rule.Header == HeaderForwarded:
+			// Forwarded（RFC 7239）同样是从右往左追加的多站链，但带引号与分号参数，走专门解析逻辑。
+			ip, ok = extractForwarded(vals, rule)
+		case len(vals) == 1:
 			// 其他头（X-Real-IP、CF-Connecting-IP 等）按语义只能有唯一一行、唯一一个 IP。
 			// parseClientIP 遇到逗号会解析失败，所以单行里塞多个 IP（"1.1.1.1, 2.2.2.2"）也会被自动拒绝。
 			ip, ok = parseClientIP(vals[0])
-		} else {
+		default:
 			// 单值头居然出现了多行（说明上游代理没覆盖而是追加了，极可能是客户端伪造），直接判非法！
 			ok = false
 		}
@@ -311,6 +315,170 @@ func extractXFF(vals []string, rule *ProxyRule) (netip.Addr, bool) {
 
 	// 走到这里说明所有行都合法，且每一跳都在可信网段里（纯内网调用），返回最左边那台机器的 IP。
 	return last, hasLast
+}
+
+// extractForwarded 按 RFC 7239 从右向左剥离可信代理链，提取首个不可信客户端 IP。
+func extractForwarded(vals []string, rule *ProxyRule) (netip.Addr, bool) {
+	var last netip.Addr
+	var hasLast bool
+
+	for _, line := range slices.Backward(vals) {
+		for {
+			idx, ok := lastUnquotedByte(line, ',')
+			if !ok {
+				return netip.Addr{}, false
+			}
+
+			ip, ok := parseForwardedFor(line[idx+1:])
+			if !ok {
+				return netip.Addr{}, false
+			}
+			if !rule.trusts(ip) {
+				return ip, true
+			}
+			last, hasLast = ip, true
+
+			if idx < 0 {
+				break
+			}
+			line = line[:idx]
+		}
+	}
+
+	return last, hasLast
+}
+
+// lastUnquotedByte 从右向左寻找第一个不在双引号内的分隔符 sep。
+// 遇到未闭合双引号时返回 (-1, false)。
+func lastUnquotedByte(s string, sep byte) (int, bool) {
+	inQuote := false
+	for i := len(s) - 1; i >= 0; i-- {
+		switch s[i] {
+		case '"':
+			bs := 0
+			for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+				bs++
+			}
+			if bs%2 == 0 {
+				inQuote = !inQuote
+			}
+		case sep:
+			if !inQuote {
+				return i, true
+			}
+		}
+	}
+	return -1, !inQuote
+}
+
+// parseForwardedFor 从单个 forwarded-element 中提取唯一的 for 参数并解析为客户端 IP。
+func parseForwardedFor(elem string) (netip.Addr, bool) {
+	var addr netip.Addr
+	var found bool
+
+	rest := elem
+	for {
+		idx, ok := lastUnquotedByte(rest, ';')
+		if !ok {
+			return netip.Addr{}, false
+		}
+
+		part := strings.TrimSpace(rest[idx+1:])
+		if part != "" {
+			name, val, hasEq := strings.Cut(part, "=")
+			if !hasEq || !validHeaderName(name) || val == "" {
+				return netip.Addr{}, false
+			}
+			if len(name) == 3 && strings.EqualFold(name, "for") {
+				if found {
+					return netip.Addr{}, false
+				}
+				parsed, ok := parseForwardedForValue(val)
+				if !ok {
+					return netip.Addr{}, false
+				}
+				addr, found = parsed, true
+			}
+		}
+
+		if idx < 0 {
+			break
+		}
+		rest = rest[:idx]
+	}
+
+	return addr, found
+}
+
+// parseForwardedForValue 按 RFC 7239 第 6 节解析 for 参数值。
+// 未加引号仅接受纯 IPv4；加引号接受 IPv4、[IPv6] 及其可选数字端口或混淆端口（obfport）。
+func parseForwardedForValue(val string) (netip.Addr, bool) {
+	if val[0] != '"' {
+		addr, err := netip.ParseAddr(val)
+		return addr, err == nil && addr.Is4()
+	}
+	if len(val) < 2 || val[len(val)-1] != '"' {
+		return netip.Addr{}, false
+	}
+	s := val[1 : len(val)-1]
+	if s == "" || s != strings.TrimSpace(s) || strings.IndexAny(s, `\"`) >= 0 {
+		return netip.Addr{}, false
+	}
+
+	// RFC 7239 规定 IPv6 节点必须带方括号，可选端口或混淆端口（如 "[2001:db8::1]:_p"）。
+	if s[0] == '[' {
+		host, rest, ok := strings.Cut(s[1:], "]")
+		if !ok {
+			return netip.Addr{}, false
+		}
+		if rest != "" {
+			if rest[0] != ':' {
+				return netip.Addr{}, false
+			}
+			if port := rest[1:]; port == "" || port[0] != '_' {
+				ap, err := netip.ParseAddrPort(s)
+				if err != nil || ap.Addr().Zone() != "" {
+					return netip.Addr{}, false
+				}
+				return ap.Addr().Unmap(), true
+			} else if !validObfPort(port) {
+				return netip.Addr{}, false
+			}
+		}
+		addr, err := netip.ParseAddr(host)
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return netip.Addr{}, false
+		}
+		return addr.Unmap(), true
+	}
+
+	// 其余合法带引号形式仅限 IPv4 及可选数字/混淆端口；拒绝不带方括号的裸 IPv6（含 ::ffff:IPv4）。
+	host, port, hasPort := strings.Cut(s, ":")
+	if hasPort {
+		if port == "" || port[0] != '_' {
+			ap, err := netip.ParseAddrPort(s)
+			return ap.Addr(), err == nil && ap.Addr().Is4()
+		}
+		if !validObfPort(port) {
+			return netip.Addr{}, false
+		}
+	}
+	addr, err := netip.ParseAddr(host)
+	return addr, err == nil && addr.Is4()
+}
+
+// validObfPort 按 RFC 7239 第 6 节校验混淆端口：obfport = "_" 1*(ALPHA / DIGIT / "." / "_" / "-")。
+func validObfPort(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // parseClientIP 把单个 IP 字符串解析成干净统一的 netip.Addr。

@@ -290,6 +290,24 @@ func TestAppIPIntegration(t *testing.T) {
 	if rec3.Body.String() != "203.0.113.99" {
 		t.Fatalf("direct spoof integration: got %q, want 203.0.113.99", rec3.Body.String())
 	}
+
+	// 4. 小写 "forwarded" 规则经 compileProxyRules 规范化后端到端命中 RFC 7239 解析
+	appFwd := New(Config{
+		TrustedProxies: []ProxyRule{
+			{Header: "forwarded", Proxies: []string{"127.0.0.1", "10.0.0.0/8"}},
+		},
+	})
+	appFwd.Get("/ip", func(c *Ctx, _ struct{}) string {
+		return c.IP()
+	})
+	req4 := httptest.NewRequest(http.MethodGet, "/ip", nil)
+	req4.RemoteAddr = "127.0.0.1:54321"
+	req4.Header.Set("Forwarded", `for="1.1.1.1, for="[2001:db8:cafe::17]:_p1";proto=https, for=10.0.0.2`)
+	rec4 := httptest.NewRecorder()
+	appFwd.ServeHTTP(rec4, req4)
+	if rec4.Body.String() != "2001:db8:cafe::17" {
+		t.Fatalf("forwarded integration: got %q, want 2001:db8:cafe::17", rec4.Body.String())
+	}
 }
 
 func BenchmarkIP(b *testing.B) {
@@ -330,6 +348,20 @@ func BenchmarkIP(b *testing.B) {
 			_ = resolveIP(r, rules)
 		}
 	})
+
+	b.Run("Forwarded_3Hops", func(b *testing.B) {
+		rules := compileProxyRules([]ProxyRule{
+			{Header: HeaderForwarded, Proxies: []string{"127.0.0.1", "10.0.0.0/8"}},
+		})
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = "10.0.0.1:54321"
+		r.Header.Set(HeaderForwarded, `for=8.8.8.8, for="203.0.113.9:4711";proto=https, for=10.0.0.2`)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			_ = resolveIP(r, rules)
+		}
+	})
 }
 
 func TestCompileProxyRulesDoesNotMutateInput(t *testing.T) {
@@ -345,5 +377,348 @@ func TestCompileProxyRulesDoesNotMutateInput(t *testing.T) {
 	<-done
 	if shared[0].Header != "x-real-ip" || shared[0].prefixes != nil {
 		t.Fatalf("input slice was mutated: %+v", shared[0])
+	}
+}
+
+func TestResolveIPForwarded(t *testing.T) {
+	rules := compileProxyRules([]ProxyRule{
+		{Header: HeaderForwarded, Proxies: []string{"10.0.0.0/8"}},
+	})
+
+	cases := []struct {
+		name    string
+		headers []string
+		want    string
+	}{
+		{
+			name:    "single ipv4",
+			headers: []string{`for=203.0.113.9`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "quoted ipv4 with port and mixed case params",
+			headers: []string{`by=10.0.0.1;FOR="203.0.113.9:4711";proto=https;host=example.com`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "quoted ipv4 without port",
+			headers: []string{`for="203.0.113.9"`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "bracketed ipv6 without port",
+			headers: []string{`for="[2001:db8:cafe::17]"`},
+			want:    "2001:db8:cafe::17",
+		},
+		{
+			name:    "bracketed ipv6 with port",
+			headers: []string{`for="[2001:db8:cafe::17]:4711"`},
+			want:    "2001:db8:cafe::17",
+		},
+		{
+			name:    "ipv4 mapped ipv6 unmapped",
+			headers: []string{`for="[::ffff:203.0.113.9]:443"`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "ipv4 mapped ipv6 without port unmapped",
+			headers: []string{`for="[::ffff:203.0.113.9]"`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "multi-hop and multi-line",
+			headers: []string{`for=8.8.8.8, for=203.0.113.9`, `for=10.0.0.2`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "all trusted chain returns leftmost",
+			headers: []string{`for=10.0.0.5, for=10.0.0.2`},
+			want:    "10.0.0.5",
+		},
+		{
+			name:    "forwarded header sabotage left unclosed quote",
+			headers: []string{`for="1.1.1.1, for=203.0.113.9, for=10.0.0.2`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "quoted comma and semicolon in extension param",
+			headers: []string{`for=203.0.113.9;ext="a,b;c", for=10.0.0.2`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "even backslashes close quote",
+			headers: []string{`for=203.0.113.9;ext="a\\";proto=https`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "odd backslashes keep quote open",
+			headers: []string{`for=203.0.113.9;ext="a\",b;c"`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "trailing semicolon allowed",
+			headers: []string{`for=203.0.113.9;`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "rightmost unclosed quote fail-closed",
+			headers: []string{`for=203.0.113.9;ext="unclosed`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "duplicate for param fail-closed",
+			headers: []string{`for=1.1.1.1;for=2.2.2.2`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "missing for param fail-closed",
+			headers: []string{`proto=https;host=example.com`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "malformed param without equals fail-closed",
+			headers: []string{`for=203.0.113.9;garbage`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "unknown hop fail-closed",
+			headers: []string{`for=1.1.1.1, for=unknown, for=10.0.0.2`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "obfuscated identifier fail-closed",
+			headers: []string{`for=_hidden`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "trailing empty element fail-closed",
+			headers: []string{`for=203.0.113.9, `},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "bracketed ipv4 rejected",
+			headers: []string{`for="[1.2.3.4]"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "bare quoted ipv6 rejected",
+			headers: []string{`for="2001:db8::1"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "bare quoted ipv4-mapped ipv6 rejected",
+			headers: []string{`for="::ffff:203.0.113.9"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "unquoted ipv6 rejected",
+			headers: []string{`for=2001:db8::1`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "unquoted ipv4 with port rejected",
+			headers: []string{`for=203.0.113.9:4711`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv6 with zone rejected",
+			headers: []string{`for="[fe80::1%eth0]"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv6 with zone and port rejected",
+			headers: []string{`for="[fe80::1%eth0]:443"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "quoted backslash in ip rejected",
+			headers: []string{`for="\203.0.113.9"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "quoted whitespace in ip rejected",
+			headers: []string{`for=" 203.0.113.9 "`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "single quote in for value rejected",
+			headers: []string{`for="`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "trailing junk after closing quote rejected",
+			headers: []string{`for="203.0.113.9"junk`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv4 with obfuscated port",
+			headers: []string{`for="203.0.113.9:_p1-a.b_2"`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "ipv6 with obfuscated port",
+			headers: []string{`for="[2001:db8:cafe::17]:_secret"`},
+			want:    "2001:db8:cafe::17",
+		},
+		{
+			name:    "ipv4 mapped ipv6 with obfuscated port",
+			headers: []string{`for="[::ffff:203.0.113.9]:_p"`},
+			want:    "203.0.113.9",
+		},
+		{
+			name:    "ipv4 with bare underscore obfport rejected",
+			headers: []string{`for="203.0.113.9:_"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv4 with invalid obfport char rejected",
+			headers: []string{`for="203.0.113.9:_bad!"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv6 with invalid obfport char rejected",
+			headers: []string{`for="[2001:db8::1]:_bad!"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "bracketed ipv4 with obfport rejected",
+			headers: []string{`for="[203.0.113.9]:_p"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv6 with zone and obfport rejected",
+			headers: []string{`for="[fe80::1%eth0]:_p"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv6 with junk after bracket rejected",
+			headers: []string{`for="[2001:db8::1]junk"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv6 missing closing bracket rejected",
+			headers: []string{`for="[2001:db8::1"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "bracketed ipv4 with port rejected",
+			headers: []string{`for="[1.2.3.4]:80"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "unclosed quote left of for in same element fail-closed",
+			headers: []string{`ext="unclosed;for=203.0.113.9`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "space around equals in sibling param rejected",
+			headers: []string{`for = 1.1.1.1; for=203.0.113.9`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "space before equals rejected",
+			headers: []string{`for =203.0.113.9`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "space after equals rejected",
+			headers: []string{`for= 203.0.113.9`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "empty header value fail-closed",
+			headers: []string{``},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "trailing empty header line fail-closed",
+			headers: []string{`for=203.0.113.9`, ``},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "empty quoted for value rejected",
+			headers: []string{`for=""`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "empty sibling value rejected",
+			headers: []string{`for=203.0.113.9;proto=`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "empty sibling name rejected",
+			headers: []string{`for=203.0.113.9;=https`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv4 empty port rejected",
+			headers: []string{`for="203.0.113.9:"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv4 port overflow rejected",
+			headers: []string{`for="203.0.113.9:65536"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv6 empty port rejected",
+			headers: []string{`for="[2001:db8::1]:"`},
+			want:    "10.0.0.1",
+		},
+		{
+			name:    "ipv6 port overflow rejected",
+			headers: []string{`for="[2001:db8::1]:65536"`},
+			want:    "10.0.0.1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.RemoteAddr = "10.0.0.1:54321"
+			for _, h := range tc.headers {
+				r.Header.Add(HeaderForwarded, h)
+			}
+			if got := resolveIP(r, rules); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Invalid Forwarded must fail closed and never fall through to later ProxyRules.
+	t.Run("invalid forwarded does not fall through", func(t *testing.T) {
+		multi := compileProxyRules([]ProxyRule{
+			{Header: HeaderForwarded, Proxies: []string{"10.0.0.0/8"}},
+			{Header: HeaderXRealIP, Proxies: []string{"10.0.0.0/8"}},
+		})
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = "10.0.0.1:54321"
+		r.Header.Set(HeaderForwarded, `for=unknown`)
+		r.Header.Set(HeaderXRealIP, "203.0.113.9")
+		if got := resolveIP(r, multi); got != "10.0.0.1" {
+			t.Fatalf("got %q, want 10.0.0.1", got)
+		}
+	})
+}
+
+func TestParseForwardedForValueTruncatedQuote(t *testing.T) {
+	if _, ok := parseForwardedForValue(`"`); ok {
+		t.Fatal(`parseForwardedForValue("\"") accepted a single quote`)
+	}
+}
+
+func TestExtractForwardedZeroAlloc(t *testing.T) {
+	rules := compileProxyRules([]ProxyRule{
+		{Header: HeaderForwarded, Proxies: []string{"10.0.0.0/8"}},
+	})
+	vals := []string{`for=8.8.8.8, for="203.0.113.9:4711";proto=https;ext="a,b;c", for=10.0.0.2`}
+	parseAllocs := testing.AllocsPerRun(100, func() {
+		ip, ok := extractForwarded(vals, &rules[0])
+		if !ok || !ip.IsValid() {
+			t.Fatal("unexpected parse failure")
+		}
+	})
+	if parseAllocs != 0 {
+		t.Fatalf("extractForwarded allocs = %.1f, want 0", parseAllocs)
 	}
 }
