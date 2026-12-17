@@ -332,7 +332,7 @@ func counting(hits *int) HandlerFunc[struct{}, error] {
 	}
 }
 
-// 中间件的 IN 在注册期走 bind.PlanFor 校验：非法字段类型、多层指针、非法 cookie 名、非结构体及 TypedRouter.Use 均直接 panic。
+// 中间件的 IN 在注册期走 bind.PlanFor 校验：非法字段类型、多层指针、非法 cookie 名、菱形字段冲突及 TypedRouter.Use 均直接 panic。
 func TestUsePanicsOnInvalidInput(t *testing.T) {
 	type badField struct {
 		M map[string]string `form:"m"`
