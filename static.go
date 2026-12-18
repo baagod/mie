@@ -116,12 +116,21 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		// 注册期预装箱 fileFS（index: false 禁止 Fallback 指向目录）。
 		fallback, fileFS := cleanFSPath(sc.Fallback), fs.FS(staticFS{FS: fsys})
 		serve = func(w http.ResponseWriter, req *http.Request) {
-			name := cleanFSPath(req.URL.Path)
-			f, openErr := serveFS.Open(name)
-			// Browse: false 时 serveFS 为 staticFS，已在 Open 内调用 mapNotDir；
-			// Browse: true 时 serveFS 为裸 fsys，需在此补归一 ENOTDIR，否则无法触发 SPA 回退且会漏 500。
-			if sc.Browse {
-				openErr = mapNotDir(fsys, name, openErr)
+			var (
+				name    string
+				f       fs.File
+				openErr = fs.ErrNotExist
+			)
+			// RawPath 含编码斜杠或解码后出现 ./.. 时跳过文件系统查找，直接视作不存在：
+			// 既封死双视图绕过读取受保护文件（零存在性侧信道），又保留 SPA 客户端路由回退能力。
+			if !hasUnsafeRawPath(req.URL) {
+				name = cleanFSPath(req.URL.Path)
+				f, openErr = serveFS.Open(name)
+				// Browse: false 时 serveFS 为 staticFS，已在 Open 内调用 mapNotDir；
+				// Browse: true 时 serveFS 为裸 fsys，需在此补归一 ENOTDIR，否则无法触发 SPA 回退且会漏 500。
+				if sc.Browse {
+					openErr = mapNotDir(fsys, name, openErr)
+				}
 			}
 			if errors.Is(openErr, fs.ErrNotExist) {
 				// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
@@ -150,7 +159,14 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			http.FileServerFS(&once).ServeHTTP(w, req)
 		}
 	} else {
-		serve = http.FileServerFS(serveFS).ServeHTTP
+		fsHandler := http.FileServerFS(serveFS).ServeHTTP
+		serve = func(w http.ResponseWriter, req *http.Request) {
+			if hasUnsafeRawPath(req.URL) {
+				http.NotFound(w, req)
+				return
+			}
+			fsHandler(w, req)
+		}
 	}
 
 	// 根路径挂载无需浅拷贝 Request/URL 与裁剪前缀，注册期直接分流。
@@ -208,9 +224,9 @@ func mapNotDir(fsys fs.FS, name string, err error) error {
 }
 
 // serveFile 用 http.ServeFileFS 返回单个文件；
-// ServeFileFS 会把 */index.html 301 重定向到 ./，仅在副本上重置路径以跳过重定向。
+// ServeFileFS 会把 */index.html 301 重定向到 ./，并拒绝含 ".." 的 URL.Path（400），仅在副本上重置路径以跳过。
 func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) {
-	if strings.HasSuffix(r.URL.Path, "/index.html") {
+	if strings.HasSuffix(r.URL.Path, "/index.html") || strings.Contains(r.URL.Path, "..") {
 		r2, u := *r, *r.URL
 		u.Path, u.RawPath = "/", ""
 		r2.URL, r = &u, &r2
@@ -218,8 +234,21 @@ func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) 
 	http.ServeFileFS(w, r, fsys, name)
 }
 
-// cleanFSPath 将 URL 路径或相对路径规范化为 io/fs 合法路径（无首尾 "/" 与 ".."，根路径归一为 "."）。
-// 对已有前导 "/" 的干净请求路径跳过拼接，避免在 Fallback 热路径触发额外字符串分配。
+// hasUnsafeRawPath 拦截 RawPath 非常规转义造成的 ServeMux 与文件系统双视图分歧：
+// 正常请求 RawPath 为空直接返回 false；否则拒绝后缀中的 %2F/%2f 以及经解码还原出的 ./.. 或空段。
+func hasUnsafeRawPath(u *url.URL) bool {
+	if u.RawPath == "" {
+		return false
+	}
+	if strings.Contains(u.RawPath, "%2F") || strings.Contains(u.RawPath, "%2f") {
+		return true
+	}
+	rel := strings.TrimSuffix(u.Path[1:], "/")
+	return rel != "" && (rel == "." || !fs.ValidPath(rel))
+}
+
+// hasUnsafeRawPath 拦截 RawPath 非常规转义造成的 ServeMux 与文件系统双视图分歧：
+// 正常请求 RawPath 为空直接返回 false；否则拒绝后缀中的 %2F/%2f 以及经解码还原出的 ./.. 或空段。
 func cleanFSPath(p string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p

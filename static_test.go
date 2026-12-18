@@ -567,3 +567,57 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterStaticUnsafeRawPath(t *testing.T) {
+	fsys := fstest.MapFS{
+		"index.html":       {Data: []byte("SPA")},
+		"100%.txt":         {Data: []byte("PCT")},
+		"app.js":           {Data: []byte("JS")},
+		"admin/secret.txt": {Data: []byte("SECRET")},
+		"sub/app.js":       {Data: []byte("SUB")},
+	}
+
+	r := New()
+	r.Static("/", fsys, "", StaticConfig{Fallback: "index.html"})
+	r.Static("/assets", fsys, "")
+	r.Static("/a%2Fb", fsys, "")
+	r.Group("/admin").Use(func(c *Ctx, _ struct{}) error {
+		return NewError(http.StatusForbidden, "forbidden")
+	}).Get("/{rest...}", func(c *Ctx, _ struct{}) error {
+		return nil
+	})
+
+	for _, tc := range []struct {
+		target string
+		accept string
+		status int
+		body   string
+	}{
+		{"/admin/secret.txt", "text/html", http.StatusForbidden, "forbidden"},
+		{"/admin%2Fsecret.txt", "text/html", http.StatusOK, "SPA"},
+		{"/admin%2fsecret.txt", "application/json", http.StatusNotFound, ""},
+		{"/sub/%2E%2E/admin/secret.txt", "text/html", http.StatusOK, "SPA"},
+		{"/sub/%2e%2e/admin/secret.txt", "application/json", http.StatusNotFound, ""},
+		{"/%2E", "application/json", http.StatusNotFound, ""},
+		{"/%2E/", "text/html", http.StatusOK, "SPA"},
+		{"/search/a%2Fb", "text/html", http.StatusOK, "SPA"},
+		{"/assets/sub%2Fapp.js", "", http.StatusNotFound, ""},
+		{"/assets/sub/%2E%2E/app.js", "", http.StatusNotFound, ""},
+		{"/a%2Fb/sub/%2E%2E/app.js", "", http.StatusNotFound, ""},
+		{"/100%25.txt", "", http.StatusOK, "PCT"},
+		{"/a%2Fb/app.js", "", http.StatusOK, "JS"},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		if tc.accept != "" {
+			req.Header.Set(HeaderAccept, tc.accept)
+		}
+		r.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("GET %s: status=%d, want %d (body=%q)", tc.target, rec.Code, tc.status, rec.Body.String())
+		}
+		if tc.body != "" && rec.Body.String() != tc.body {
+			t.Fatalf("GET %s: body=%q, want %q", tc.target, rec.Body.String(), tc.body)
+		}
+	}
+}
