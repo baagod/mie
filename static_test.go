@@ -573,6 +573,12 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		{"/spa/foo%00bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
 		{"/spa/foo%00bar", "application/json", http.StatusNotFound, "", HeaderAccept},
 		{"/browse-spa/foo%00bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+		{"/closed/foo*bar", "", http.StatusNotFound, "", ""},
+		{"/browse/foo%01bar", "", http.StatusNotFound, "", ""},
+		{"/spa/foo*bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+		{"/spa/foo%01bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+		{"/closed/" + strings.Repeat("a", 300), "", http.StatusNotFound, "", ""},
+		{"/spa/" + strings.Repeat("a", 300), "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
 		{"/inv/bad", "", http.StatusNotFound, "", ""},
 	} {
 		rec := httptest.NewRecorder()

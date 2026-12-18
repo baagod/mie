@@ -8,7 +8,9 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/baagod/mie/internal/xslices"
 )
@@ -200,7 +202,8 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 	})
 }
 
-// mapNotDir 在底层 Open 返回非 ErrNotExist/ErrPermission 错误时，将非法本地路径（filepath.Localize 或 fs.ErrInvalid）
+// mapNotDir 在底层 Open 返回非 ErrNotExist/ErrPermission 错误时，将非法本地路径
+// （filepath.Localize、fs.ErrInvalid、ENAMETOOLONG 及 Windows ERROR_INVALID_NAME=123）
 // 及含普通文件前缀的路径（如 Linux ENOTDIR）归一为 fs.ErrNotExist；真实 IO 错误原样透传。
 // 不变量：name 已由 cleanFSPath 规范化（无首尾 "/" 与 ".."），故可按 "/" 下标零分配切片；任一前缀 Stat 报错立即透传原错，避免深路径 Stat 放大。
 func mapNotDir(fsys fs.FS, name string, err error) error {
@@ -208,7 +211,10 @@ func mapNotDir(fsys fs.FS, name string, err error) error {
 		return err
 	}
 
-	if _, lErr := filepath.Localize(name); lErr != nil || errors.Is(err, fs.ErrInvalid) {
+	if _, lErr := filepath.Localize(name); lErr != nil ||
+		errors.Is(err, fs.ErrInvalid) ||
+		errors.Is(err, syscall.ENAMETOOLONG) ||
+		(runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(123))) {
 		return fs.ErrNotExist
 	}
 
