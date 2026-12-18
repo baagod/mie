@@ -454,6 +454,7 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	statOKFS := statOKOpenDeniedFS{fsys: docsBase, denied: "docs/index.html"}
 	statPermFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html"}
 	statIOFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: errors.New("disk io")}
+	statMissingParentFS := &permDeniedFS{fsys: docsBase, denied: "missing/sub", err: errors.New("disk io")}
 	permSubFS := &permDeniedFS{fsys: docsBase, denied: "index.html/sub"}
 	toctouFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: fs.ErrNotExist, after: 1}
 
@@ -463,6 +464,7 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	rErr.Static("/perm-closed", statPermFS, "")
 	rErr.Static("/perm-spa", statPermFS, "", StaticConfig{Fallback: "index.html"})
 	rErr.Static("/io-closed", statIOFS, "")
+	rErr.Static("/io-parent", statMissingParentFS, "")
 	rErr.Static("/perm-sub", permSubFS, "")
 	rErr.Static("/toctou", toctouFS, "")
 
@@ -478,6 +480,7 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		{"/perm-spa/docs/", "text/html", http.StatusForbidden},
 		{"/perm-spa/docs/", "application/json", http.StatusForbidden},
 		{"/io-closed/docs/", "", http.StatusInternalServerError},
+		{"/io-parent/missing/sub", "", http.StatusInternalServerError},
 		{"/perm-sub/index.html/sub", "", http.StatusForbidden},
 		{"/toctou/docs/", "", http.StatusInternalServerError},
 	} {

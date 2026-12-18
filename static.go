@@ -79,7 +79,7 @@ func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticCo
 		panic("mie: StaticConfig is only supported in directory mode")
 	}
 
-	fileFS, name := staticFS{FS: fsys}, cleanFSPath(file)
+	fileFS, name := fs.FS(staticFS{FS: fsys}), cleanFSPath(file)
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
 		serveFile(c.W, c.R, fileFS, name)
 		return
@@ -104,7 +104,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 
 	var serve http.HandlerFunc
 	if sc.Fallback != "" {
-		fallback, fileFS := cleanFSPath(sc.Fallback), staticFS{FS: fsys}
+		fallback, fileFS := cleanFSPath(sc.Fallback), fs.FS(staticFS{FS: fsys})
 		serve = func(w http.ResponseWriter, req *http.Request) {
 			name := cleanFSPath(req.URL.Path)
 			f, openErr := serveFS.Open(name)
@@ -172,14 +172,18 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 	})
 }
 
-// mapNotDir 在底层 Open 返回非 ErrNotExist/ErrPermission 错误时，按 net/http 规则检查路径前缀是否含普通文件（如 Linux ENOTDIR），命中则归一为 fs.ErrNotExist。
+// mapNotDir 在底层 Open 返回非 ErrNotExist/ErrPermission 错误时，按 net/http 规则自顶向下检查路径前缀是否含普通文件（如 Linux ENOTDIR），命中则归一为 fs.ErrNotExist。
 func mapNotDir(fsys fs.FS, name string, err error) error {
 	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return err
 	}
-	for p := path.Dir(name); p != "." && p != "/"; p = path.Dir(p) {
-		if fi, sErr := fs.Stat(fsys, p); sErr == nil && !fi.IsDir() {
-			return fs.ErrNotExist
+	for i := range len(name) {
+		if name[i] == '/' {
+			if fi, sErr := fs.Stat(fsys, name[:i]); sErr != nil {
+				return err
+			} else if !fi.IsDir() {
+				return fs.ErrNotExist
+			}
 		}
 	}
 	return err
@@ -197,5 +201,8 @@ func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) 
 }
 
 func cleanFSPath(p string) string {
-	return cmp.Or(strings.TrimPrefix(path.Clean("/"+p), "/"), ".")
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return cmp.Or(strings.TrimPrefix(path.Clean(p), "/"), ".")
 }
