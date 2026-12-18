@@ -240,18 +240,18 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 
 // serveFile 用 http.ServeFileFS 返回单个文件（拒绝目录，防止误配泄露目录列表）；
 // ServeFileFS 会把 */index.html 301 重定向到 ./，仅在副本上重置路径以跳过重定向。
-func serveFile(w http.ResponseWriter, req *http.Request, fsys fs.FS, name string) {
+func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) {
 	name = cmp.Or(strings.TrimPrefix(path.Clean("/"+name), "/"), ".")
 	if fi, err := fs.Stat(fsys, name); err == nil && fi.IsDir() {
-		http.NotFound(w, req)
+		http.NotFound(w, r)
 		return
 	}
-	if strings.HasSuffix(req.URL.Path, "/index.html") {
-		r2, u := *req, *req.URL
+	if strings.HasSuffix(r.URL.Path, "/index.html") {
+		r2, u := *r, *r.URL
 		u.Path, u.RawPath = "/", ""
-		r2.URL, req = &u, &r2
+		r2.URL, r = &u, &r2
 	}
-	http.ServeFileFS(w, req, fsys, name)
+	http.ServeFileFS(w, r, fsys, name)
 }
 
 // mieCtxCarrier 判定 C 是否指针嵌入了 *Ctx：值嵌入时方法只提升给 *C，值 C 拿不到 mieCtx。
