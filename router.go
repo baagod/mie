@@ -2,6 +2,7 @@ package mie
 
 import (
 	"cmp"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/baagod/mie/internal/bind"
+	"github.com/baagod/mie/internal/xslices"
 )
 
 // route 是注册期固化的只读路由元数据，跨并发请求共享。
@@ -136,29 +138,41 @@ func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, O
 	return r
 }
 
-// Static 挂静态目录（不传 file）或单个文件（传 1 个 file）。
-// 目录模式透传 http.FileServerFS，仅传公开资源目录（如 embed.FS 或独立静态子目录），勿传工作区根目录。
-func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
-	if fsys == nil || len(file) > 1 || (len(file) == 1 && file[0] == "") {
-		panic("mie: Static requires a non-nil fs.FS and at most one non-empty file")
+// StaticConfig 控制 Router.Static 目录模式的行为。
+type StaticConfig struct {
+	// Browse 允许列举不含 index.html 的目录内容；默认 false 返回 404。
+	Browse bool
+	// Fallback 指定目录模式下未命中文件时的回退路径（如 "index.html"），用于 SPA History 模式；默认空返回 404。
+	Fallback string
+}
+
+// Static 挂静态目录（file 为 ""）或单个文件（file 非空）。
+// 目录模式默认禁止列出无 index.html 的目录，可通过可选的 StaticConfig 开启 Browse 或配置 SPA Fallback；
+// 仅传公开资源目录（如 embed.FS 或独立静态子目录），勿传工作区根目录。
+func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticConfig) *Router {
+	if fsys == nil || len(cfg) > 1 {
+		panic("mie: Static requires a non-nil fs.FS and at most one StaticConfig")
 	}
 
-	if len(file) == 1 {
-		name := file[0]
-		return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
-			req := c.R
-			// ServeFileFS 会把 */index.html 301 重定向到 ./，单文件模式只改副本路径以跳过重定向。
-			if strings.HasSuffix(req.URL.Path, "/index.html") {
-				// 浅拷贝 Request 和 URL（两者都是指针），避免改脏原 c.R 影响访问日志与外层中间件。
-				r2, u := *req, *req.URL
-				u.Path, u.RawPath = "/", ""
-				r2.URL, req = &u, &r2
-			}
-			http.ServeFileFS(c.W, req, fsys, name)
-			return
-		})
+	sc := xslices.First(cfg)
+	if file != "" {
+		if sc != (StaticConfig{}) {
+			panic("mie: StaticConfig is only supported in directory mode")
+		}
+		return r.staticFile(pattern, fsys, file)
 	}
 
+	return r.staticDir(pattern, fsys, sc)
+}
+
+func (r *Router) staticFile(pattern string, fsys fs.FS, file string) *Router {
+	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
+		serveFile(c.W, c.R, fsys, file)
+		return
+	})
+}
+
+func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router {
 	// 目录模式需以 "/" 结尾才能在 ServeMux 中匹配整棵子树；前缀含通配符无法按字面剥离。
 	if !strings.HasSuffix(pattern, "/") {
 		pattern += "/"
@@ -170,6 +184,7 @@ func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
 	}
 
 	h := http.FileServerFS(fsys)
+
 	// 不用 http.StripPrefix：它要求 RawPath 也字面匹配前缀，会把 /v1%2E0/ 这类等价编码误判 404。
 	// ServeMux 注册时逐段解码模式字面段（单段非法转义仅保留该段原文），裁剪 u.Path 用解码后的 prefix；
 	// RawPath 仍按原始 p 计段数，避免 /a%2Fb/ 多切一段。
@@ -186,8 +201,7 @@ func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
 		if p != "/" {
 			// 浅拷贝 Request 和 URL 指向新副本，保证不修改原始 c.R。
 			r2, u := *req, *req.URL
-			u.Path = "/" + strings.TrimPrefix(u.Path, prefix)
-			if u.RawPath != "" {
+			if u.Path = "/" + strings.TrimPrefix(u.Path, prefix); u.RawPath != "" {
 				// 按前缀里 "/" 的个数逐段裁 RawPath（如 "/v1%2E0/app.js" 切 2 次得 "app.js"），
 				// 保留后缀里的 %2F 供 FileServerFS 重定向防护检测，并补回前导 "/" 与 u.Path 对齐。
 				for range slashes {
@@ -197,9 +211,44 @@ func (r *Router) Static(pattern string, fsys fs.FS, file ...string) *Router {
 			}
 			r2.URL, req = &u, &r2
 		}
+
+		if !sc.Browse || sc.Fallback != "" {
+			rel := cmp.Or(strings.TrimPrefix(path.Clean("/"+req.URL.Path), "/"), ".")
+			fi, statErr := fs.Stat(fsys, rel)
+			if statErr == nil && fi.IsDir() && !sc.Browse {
+				if idx, iErr := fs.Stat(fsys, path.Join(rel, "index.html")); iErr != nil || idx.IsDir() {
+					statErr = fs.ErrNotExist
+				}
+			}
+			if errors.Is(statErr, fs.ErrNotExist) {
+				if sc.Fallback != "" {
+					serveFile(c.W, req, fsys, sc.Fallback)
+				} else {
+					http.NotFound(c.W, req)
+				}
+				return
+			}
+		}
+
 		h.ServeHTTP(c.W, req)
 		return
 	})
+}
+
+// serveFile 用 http.ServeFileFS 返回单个文件（拒绝目录，防止误配泄露目录列表）；
+// ServeFileFS 会把 */index.html 301 重定向到 ./，仅在副本上重置路径以跳过重定向。
+func serveFile(w http.ResponseWriter, req *http.Request, fsys fs.FS, name string) {
+	name = cmp.Or(strings.TrimPrefix(path.Clean("/"+name), "/"), ".")
+	if fi, err := fs.Stat(fsys, name); err == nil && fi.IsDir() {
+		http.NotFound(w, req)
+		return
+	}
+	if strings.HasSuffix(req.URL.Path, "/index.html") {
+		r2, u := *req, *req.URL
+		u.Path, u.RawPath = "/", ""
+		r2.URL, req = &u, &r2
+	}
+	http.ServeFileFS(w, req, fsys, name)
 }
 
 // mieCtxCarrier 判定 C 是否指针嵌入了 *Ctx：值嵌入时方法只提升给 *C，值 C 拿不到 mieCtx。

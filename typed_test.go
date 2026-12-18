@@ -515,6 +515,7 @@ func TestTypedRouterHandlePanicsOnEmptyMethod(t *testing.T) {
 
 func TestTypedRouterStatic(t *testing.T) {
 	fsys := fstest.MapFS{
+		"index.html":      {Data: []byte("spa")},
 		"app.js":          {Data: []byte("typed")},
 		"assets/icon.txt": {Data: []byte("icon")},
 	}
@@ -525,13 +526,16 @@ func TestTypedRouterStatic(t *testing.T) {
 		a.W.Header().Set("X-User", a.User)
 		return a.Next()
 	})
-	app.Static("/static", fsys).Static("/favicon.ico", fsys, "assets/icon.txt")
+	app.Static("/static", fsys, "").
+		Static("/spa", fsys, "", StaticConfig{Fallback: "index.html"}).
+		Static("/favicon.ico", fsys, "assets/icon.txt")
 
 	for _, tc := range []struct {
 		path string
 		body string
 	}{
 		{"/static/app.js", "typed"},
+		{"/spa/users/1", "spa"},
 		{"/favicon.ico", "icon"},
 	} {
 		rec := httptest.NewRecorder()

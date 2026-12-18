@@ -1,6 +1,7 @@
 package mie
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -408,8 +409,8 @@ func TestRouterStaticDirectory(t *testing.T) {
 	}
 
 	r := New()
-	r.Static("/static", fsys)
-	r.Group("/api").Static("assets", fsys)
+	r.Static("/static", fsys, "")
+	r.Group("/api").Static("assets", fsys, "")
 
 	for _, tc := range []struct {
 		method string
@@ -443,7 +444,7 @@ func TestRouterStaticRoot(t *testing.T) {
 
 	for _, pattern := range []string{"/", ""} {
 		r := New()
-		r.Static(pattern, fsys)
+		r.Static(pattern, fsys, "")
 
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app.js", nil))
@@ -489,19 +490,22 @@ func TestRouterStaticPanics(t *testing.T) {
 	fsys := fstest.MapFS{"a.txt": {Data: []byte("a")}}
 
 	mustPanicWith(t, "mie: Static requires a non-nil fs.FS", func() {
-		New().Static("/static", nil)
+		New().Static("/static", nil, "")
 	})
-	mustPanicWith(t, "mie: Static requires a non-nil fs.FS and at most one non-empty file", func() {
-		New().Static("/static", fsys, "a.txt", "b.txt")
+	mustPanicWith(t, "mie: Static requires a non-nil fs.FS and at most one StaticConfig", func() {
+		New().Static("/static", fsys, "", StaticConfig{}, StaticConfig{Browse: true})
 	})
-	mustPanicWith(t, "mie: Static requires a non-nil fs.FS and at most one non-empty file", func() {
-		New().Static("/a", fsys, "")
+	mustPanicWith(t, "mie: StaticConfig is only supported in directory mode", func() {
+		New().Static("/a", fsys, "a.txt", StaticConfig{Browse: true})
+	})
+	mustPanicWith(t, "mie: StaticConfig is only supported in directory mode", func() {
+		New().Static("/a", fsys, "a.txt", StaticConfig{Fallback: "index.html"})
 	})
 	mustPanicWith(t, "mie: Static directory pattern must not contain wildcards", func() {
-		New().Group("/tenants/{id}").Static("/static", fsys)
+		New().Group("/tenants/{id}").Static("/static", fsys, "")
 	})
 	mustPanicWith(t, "mie: Static directory pattern must not contain wildcards", func() {
-		New().Static("/{$}", fsys)
+		New().Static("/{$}", fsys, "")
 	})
 }
 
@@ -513,7 +517,7 @@ func TestRouterStaticEdgeCases(t *testing.T) {
 
 	// 1. 非根 Group 下空 pattern：GET /api/app.js 200，GET /api 307 -> /api/。
 	r := New()
-	r.Group("/api").Static("", fsys)
+	r.Group("/api").Static("", fsys, "")
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/app.js", nil))
 	if rec.Code != http.StatusOK || rec.Body.String() != "js" {
@@ -531,7 +535,7 @@ func TestRouterStaticEdgeCases(t *testing.T) {
 		noMatchCalled = true
 		return nil
 	}})
-	r2.Static("/static", fsys)
+	r2.Static("/static", fsys, "")
 	rec = httptest.NewRecorder()
 	r2.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/missing.js", nil))
 	if rec.Code != http.StatusNotFound || noMatchCalled {
@@ -556,9 +560,9 @@ func TestRouterStaticEdgeCases(t *testing.T) {
 	r4 := New()
 	r4.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
 	mustPanicWith(t, "does not match middleware input", func() {
-		r4.Static("/static", fsys)
+		r4.Static("/static", fsys, "")
 	})
-	r4.Group("/pub").Static("/static", fsys)
+	r4.Group("/pub").Static("/static", fsys, "")
 	rec = httptest.NewRecorder()
 	r4.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/pub/static/app.js", nil))
 	if rec.Code != http.StatusOK || rec.Body.String() != "js" {
@@ -587,10 +591,10 @@ func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 	})
 	r.Static("/docs/index.html", fsys, "home.html")
 	r.Static("/index.html", fsys, "home.html")
-	r.Static("/v1.0", fsys)
-	r.Static("/v2%2E0", fsys)
-	r.Static("/a%2Fb", fsys)
-	r.Static("/valid%2Eseg/bad%zz", fsys)
+	r.Static("/v1.0", fsys, "")
+	r.Static("/v2%2E0", fsys, "")
+	r.Static("/a%2Fb", fsys, "")
+	r.Static("/valid%2Eseg/bad%zz", fsys, "")
 
 	for _, target := range []string{"/docs/index.html", "/index.html"} {
 		rec := httptest.NewRecorder()
@@ -624,6 +628,125 @@ func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("GET %s: status=%d, want 404", target, rec.Code)
+		}
+	}
+}
+
+type permDeniedFS struct {
+	fsys   fs.FS
+	denied string
+}
+
+func (p permDeniedFS) Open(name string) (fs.File, error) {
+	if name == p.denied {
+		return nil, fs.ErrPermission
+	}
+	return p.fsys.Open(name)
+}
+
+func TestRouterStaticBrowseAndFallback(t *testing.T) {
+	// 1. 默认禁用目录列表：无 index.html 的根目录和子目录均返回 404，有 index.html 的正常返回 200；
+	// 同名 index.html 目录不泄露目录列表。
+	dirFS := fstest.MapFS{
+		"app.js":                      {Data: []byte("js")},
+		"sub/hello.txt":               {Data: []byte("hello")},
+		"withidx/index.html":          {Data: []byte("<h1>idx</h1>")},
+		"diridx/index.html/nested.go": {Data: []byte("x")},
+	}
+
+	r := New()
+	r.Static("/closed", dirFS, "")
+	r.Static("/open", dirFS, "", StaticConfig{Browse: true})
+
+	for _, tc := range []struct {
+		path     string
+		status   int
+		contains string
+	}{
+		{"/closed/", http.StatusNotFound, ""},
+		{"/closed/sub/", http.StatusNotFound, ""},
+		{"/closed/sub", http.StatusNotFound, ""},
+		{"/closed/diridx/", http.StatusNotFound, ""},
+		{"/closed/withidx/", http.StatusOK, "<h1>idx</h1>"},
+		{"/closed/app.js", http.StatusOK, "js"},
+		{"/open/", http.StatusOK, "app.js"},
+		{"/open/sub/", http.StatusOK, "hello.txt"},
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != tc.status {
+			t.Fatalf("GET %s: status=%d, want %d (body=%q)", tc.path, rec.Code, tc.status, rec.Body.String())
+		}
+		if tc.contains != "" && !strings.Contains(rec.Body.String(), tc.contains) {
+			t.Fatalf("GET %s: body=%q, want substring %q", tc.path, rec.Body.String(), tc.contains)
+		}
+	}
+
+	// 2. SPA Fallback 模式：已有文件原样返回，缺失路径与无 index.html 的子目录回退到 Fallback，
+	// 缺失的 */index.html 路径不触发 301 重定向，原始 c.R.URL 不被改写，权限错误返回 403 不误回退。
+	spaFS := permDeniedFS{
+		fsys: fstest.MapFS{
+			"index.html":    {Data: []byte("<h1>SPA</h1>")},
+			"app.html":      {Data: []byte("<h1>APP</h1>")},
+			"assets/app.js": {Data: []byte("bundle")},
+			"empty/a.txt":   {Data: []byte("a")},
+		},
+		denied: "secret.txt",
+	}
+
+	rSPA := New()
+	rSPA.Use(func(c *Ctx, _ struct{}) error {
+		wantPath, wantRaw := c.R.URL.Path, c.R.URL.RawPath
+		err := c.Next()
+		if err != nil {
+			t.Errorf("Static returned non-nil error for %s: %v", c.R.URL.Path, err)
+		}
+		if c.R.URL.Path != wantPath || c.R.URL.RawPath != wantRaw {
+			t.Errorf("Fallback mutated c.R.URL: got (%q, %q), want (%q, %q)",
+				c.R.URL.Path, c.R.URL.RawPath, wantPath, wantRaw)
+		}
+		return err
+	})
+	rSPA.Static("/app", spaFS, "", StaticConfig{Fallback: "index.html"})
+	rSPA.Static("/custom", spaFS, "", StaticConfig{Fallback: "app.html"})
+	rSPA.Static("/browse-spa", spaFS, "", StaticConfig{Browse: true, Fallback: "index.html"})
+	rSPA.Static("/broken", spaFS, "", StaticConfig{Fallback: "missing.html"})
+	rSPA.Static("/dir-fb", spaFS, "", StaticConfig{Fallback: "empty"})
+	rSPA.Static("/dot-fb", spaFS, "", StaticConfig{Fallback: "."})
+	rSPA.Static("/file-is-dir", spaFS, "empty")
+
+	for _, tc := range []struct {
+		method   string
+		path     string
+		status   int
+		contains string
+	}{
+		{http.MethodGet, "/app/", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodGet, "/app/assets/app.js", http.StatusOK, "bundle"},
+		{http.MethodGet, "/app/users/42", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodHead, "/app/users/42", http.StatusOK, ""},
+		{http.MethodGet, "/app/empty", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodGet, "/app/empty/", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodGet, "/app/missing/index.html", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodGet, "/app/secret.txt", http.StatusForbidden, ""},
+		{http.MethodGet, "/custom/dashboard", http.StatusOK, "<h1>APP</h1>"},
+		{http.MethodGet, "/browse-spa/empty/", http.StatusOK, "a.txt"},
+		{http.MethodGet, "/browse-spa/users/42", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodGet, "/broken/users/42", http.StatusNotFound, ""},
+		{http.MethodGet, "/dir-fb/users/42", http.StatusNotFound, ""},
+		{http.MethodGet, "/dot-fb/users/42", http.StatusNotFound, ""},
+		{http.MethodGet, "/file-is-dir", http.StatusNotFound, ""},
+	} {
+		rec := httptest.NewRecorder()
+		rSPA.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != tc.status {
+			t.Fatalf("%s %s: status=%d, want %d (body=%q)", tc.method, tc.path, rec.Code, tc.status, rec.Body.String())
+		}
+		if tc.contains != "" && !strings.Contains(rec.Body.String(), tc.contains) {
+			t.Fatalf("%s %s: body=%q, want substring %q", tc.method, tc.path, rec.Body.String(), tc.contains)
+		}
+		if tc.method == http.MethodHead && rec.Body.Len() != 0 {
+			t.Fatalf("HEAD %s: expected empty body, got %q", tc.path, rec.Body.String())
 		}
 	}
 }

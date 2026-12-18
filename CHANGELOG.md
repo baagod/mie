@@ -6,7 +6,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Added
 
-- **新增 `Router.Static` 与 `TypedRouter.Static`，支持基于 `fs.FS` 的静态目录与单文件路由。** 签名统一为 `Static(pattern string, fsys fs.FS, file ...string)`，传入 `nil` 文件系统、超过 1 个文件名或空文件名时在注册期 panic。不传 `file` 时进入目录模式：自动补齐末尾 `/`、禁止路径前缀含 `{}` 通配符、透传 `http.FileServerFS`，并按解码前缀裁剪 `URL.Path`、按原始 `/` 段数裁剪 `URL.RawPath`，同时支持编码目录前缀与等价编码请求并保留后缀 `%2F` 防护。传入 1 个 `file` 时进入单文件模式：调用 `http.ServeFileFS`，对 `/index.html` 路径在请求副本上跳过 `301 -> ./` 重定向。两种模式均通过 `Get` 注册（原生支持 `GET`/`HEAD` 与 `405`）、继承当前路由与 `Group` 中间件且不改写原始 `Ctx.R.URL`。
+- **新增 `Router.Static`、`TypedRouter.Static` 与 `StaticConfig`，支持基于 `fs.FS` 的静态目录与单文件路由。** 签名统一为 `Static(pattern string, fsys fs.FS, file string, cfg ...StaticConfig)`，传入 `nil` 文件系统、超过 1 个 `StaticConfig` 或在单文件模式传入非零 `StaticConfig` 时在注册期 panic。`file` 为 `""` 时进入目录模式：自动补齐末尾 `/`、禁止路径前缀含 `{}` 通配符、默认关闭无 `index.html` 的目录列表（返回 404），可通过 `StaticConfig{Browse: true}` 开启目录列表或通过 `StaticConfig{Fallback: "index.html"}` 启用 SPA History 回退；并按解码前缀裁剪 `URL.Path`、按原始 `/` 段数裁剪 `URL.RawPath`，同时支持编码目录前缀与等价编码请求并保留后缀 `%2F` 防护。`file` 非空时进入单文件模式：调用 `http.ServeFileFS`，对 `/index.html` 路径在请求副本上跳过 `301 -> ./` 重定向。两种模式均通过 `Get` 注册（原生支持 `GET`/`HEAD` 与 `405`）、继承当前路由与 `Group` 中间件且不改写原始 `Ctx.R.URL`。
 
 ### Changed
 

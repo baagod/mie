@@ -88,8 +88,8 @@ func (r *TypedRouter[C]) Handle[IN, OUT any](method, pattern string, h TypedHand
 }
 
 // Static 挂静态目录或单个文件，规则同 Router.Static。
-func (r *TypedRouter[C]) Static(pattern string, fsys fs.FS, file ...string) *TypedRouter[C] {
-	r.r.Static(pattern, fsys, file...)
+func (r *TypedRouter[C]) Static(pattern string, fsys fs.FS, file string, cfg ...StaticConfig) *TypedRouter[C] {
+	r.r.Static(pattern, fsys, file, cfg...)
 	return r
 }
 
