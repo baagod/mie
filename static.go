@@ -235,16 +235,14 @@ func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) 
 }
 
 // hasUnsafeRawPath 拦截 RawPath 非常规转义造成的 ServeMux 与文件系统双视图分歧：
-// 正常请求 RawPath 为空直接返回 false；否则拒绝后缀中的 %2F/%2f 以及经解码还原出的 ./.. 或空段。
+// 正常请求 RawPath 为空或与 Path 相等直接返回 false；否则拒绝解码前后 "/" 数量不等或还原出 ./.. 及空段的路径。
 func hasUnsafeRawPath(u *url.URL) bool {
-	if u.RawPath == "" {
+	if u.RawPath == "" || u.RawPath == u.Path {
 		return false
 	}
-	if strings.Contains(u.RawPath, "%2F") || strings.Contains(u.RawPath, "%2f") {
-		return true
-	}
 	rel := strings.TrimSuffix(u.Path[1:], "/")
-	return rel != "" && (rel == "." || !fs.ValidPath(rel))
+	return strings.Count(u.Path, "/") != strings.Count(u.RawPath, "/") ||
+		rel != "" && (rel == "." || !fs.ValidPath(rel))
 }
 
 // hasUnsafeRawPath 拦截 RawPath 非常规转义造成的 ServeMux 与文件系统双视图分歧：
