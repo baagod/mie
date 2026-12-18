@@ -1,6 +1,7 @@
 package mie
 
 import (
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -635,13 +636,31 @@ func TestRouterStaticIndexHTMLAndEncodedPrefix(t *testing.T) {
 type permDeniedFS struct {
 	fsys   fs.FS
 	denied string
+	err    error
 }
 
 func (p permDeniedFS) Open(name string) (fs.File, error) {
 	if name == p.denied {
+		if p.err != nil {
+			return nil, p.err
+		}
 		return nil, fs.ErrPermission
 	}
 	return p.fsys.Open(name)
+}
+
+// statOKOpenDeniedFS 模拟 Stat 成功但 Open 返回 ErrPermission 的场景（如 0755 目录下的 000 index.html）。
+type statOKOpenDeniedFS struct {
+	fsys   fs.FS
+	denied string
+}
+
+func (s statOKOpenDeniedFS) Stat(name string) (fs.FileInfo, error) { return fs.Stat(s.fsys, name) }
+func (s statOKOpenDeniedFS) Open(name string) (fs.File, error) {
+	if name == s.denied {
+		return nil, fs.ErrPermission
+	}
+	return s.fsys.Open(name)
 }
 
 func TestRouterStaticBrowseAndFallback(t *testing.T) {
@@ -768,6 +787,9 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		{"/app/assets/app.js", nil, http.StatusOK, ""},
 		{"/app/users/42", []string{"application/xhtml+xml", "text/html"}, http.StatusOK, HeaderAccept},
 		{"/app/api/typo", []string{"application/json"}, http.StatusNotFound, HeaderAccept},
+		{"/app/users/42", []string{`application/json; profile="text/html"`}, http.StatusNotFound, HeaderAccept},
+		{"/app/users/42", []string{"application/vnd.text/html+json"}, http.StatusNotFound, HeaderAccept},
+		{"/app/users/42", []string{"text/html; charset=utf-8"}, http.StatusOK, HeaderAccept},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
@@ -777,6 +799,50 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		rSPA.ServeHTTP(rec, req)
 		if rec.Code != tc.status || rec.Header().Get(HeaderVary) != tc.wantVary {
 			t.Fatalf("GET %s accepts=%q: status=%d Vary=%q, want %d %q", tc.path, tc.accepts, rec.Code, rec.Header().Get(HeaderVary), tc.status, tc.wantVary)
+		}
+	}
+
+	// 3. index.html 不可读时不回退目录列表，Stat 权限/IO 错误按 403/500 透传而非伪装 404 或 SPA。
+	docsBase := fstest.MapFS{
+		"index.html":      {Data: []byte("<h1>SPA</h1>")},
+		"docs/index.html": {Data: []byte("<h1>docs</h1>")},
+		"docs/secret.txt": {Data: []byte("secret")},
+	}
+	statOKFS := statOKOpenDeniedFS{fsys: docsBase, denied: "docs/index.html"}
+	statPermFS := permDeniedFS{fsys: docsBase, denied: "docs/index.html"}
+	statIOFS := permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: errors.New("disk io")}
+
+	rErr := New()
+	rErr.Static("/closed", statOKFS, "")
+	rErr.Static("/spa", statOKFS, "", StaticConfig{Fallback: "index.html"})
+	rErr.Static("/perm-closed", statPermFS, "")
+	rErr.Static("/perm-spa", statPermFS, "", StaticConfig{Fallback: "index.html"})
+	rErr.Static("/io-closed", statIOFS, "")
+
+	for _, tc := range []struct {
+		path   string
+		accept string
+		status int
+	}{
+		{"/closed/docs/", "", http.StatusForbidden},
+		{"/closed/docs", "", http.StatusMovedPermanently},
+		{"/spa/docs/", "text/html", http.StatusForbidden},
+		{"/perm-closed/docs/", "", http.StatusForbidden},
+		{"/perm-spa/docs/", "text/html", http.StatusForbidden},
+		{"/perm-spa/docs/", "application/json", http.StatusForbidden},
+		{"/io-closed/docs/", "", http.StatusInternalServerError},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if tc.accept != "" {
+			req.Header.Set(HeaderAccept, tc.accept)
+		}
+		rErr.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("GET %s accept=%q: status=%d, want %d (body=%q)", tc.path, tc.accept, rec.Code, tc.status, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "secret.txt") || strings.Contains(rec.Body.String(), "<h1>SPA</h1>") {
+			t.Fatalf("GET %s leaked listing or SPA fallback: %q", tc.path, rec.Body.String())
 		}
 	}
 }

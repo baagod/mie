@@ -216,14 +216,27 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			rel := cmp.Or(strings.TrimPrefix(path.Clean("/"+req.URL.Path), "/"), ".")
 			fi, statErr := fs.Stat(fsys, rel)
 			if statErr == nil && fi.IsDir() && !sc.Browse {
-				if idx, iErr := fs.Stat(fsys, path.Join(rel, "index.html")); iErr != nil || idx.IsDir() {
+				idxPath := path.Join(rel, "index.html")
+				idx, iErr := fs.Stat(fsys, idxPath)
+				switch {
+				case iErr == nil && idx.IsDir(), errors.Is(iErr, fs.ErrNotExist):
 					statErr = fs.ErrNotExist
+				case errors.Is(iErr, fs.ErrPermission):
+					http.Error(c.W, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+					return
+				case iErr != nil:
+					http.Error(c.W, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+					return
+				case strings.HasSuffix(req.URL.Path, "/"):
+					// 禁止浏览时直接发 index.html，避免 FileServerFS 在 Open 失败后回退到目录列表。
+					serveFile(c.W, req, fsys, idxPath)
+					return
 				}
 			}
 			if errors.Is(statErr, fs.ErrNotExist) {
 				if sc.Fallback != "" {
 					c.W.Header().Add(HeaderVary, HeaderAccept)
-					if strings.Contains(strings.ToLower(strings.Join(req.Header[HeaderAccept], ",")), "text/html") {
+					if acceptsHTML(req.Header[HeaderAccept]) {
 						serveFile(c.W, req, fsys, sc.Fallback)
 						return
 					}
@@ -252,6 +265,18 @@ func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) 
 		r2.URL, r = &u, &r2
 	}
 	http.ServeFileFS(w, r, fsys, name)
+}
+
+// acceptsHTML 报告 Accept 头列表中是否包含精确媒体类型 text/html（忽略参数与大小写，q 权重同 negotiate 不参与）。
+func acceptsHTML(headers []string) bool {
+	for _, h := range headers {
+		for part := range strings.SplitSeq(h, ",") {
+			if baseMedia(part) == "text/html" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // mieCtxCarrier 判定 C 是否指针嵌入了 *Ctx：值嵌入时方法只提升给 *C，值 C 拿不到 mieCtx。
