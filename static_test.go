@@ -3,6 +3,7 @@ package mie
 import (
 	"cmp"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -281,6 +282,10 @@ func (f countFile) Close() error {
 	return f.File.Close()
 }
 
+func (f countFile) Seek(offset int64, whence int) (int64, error) {
+	return f.File.(io.Seeker).Seek(offset, whence)
+}
+
 func (c *countFS) Open(name string) (f fs.File, err error) {
 	c.opens++
 	if f, err = c.fsys.Open(name); err == nil {
@@ -306,6 +311,26 @@ func (s statOKOpenDeniedFS) Open(name string) (fs.File, error) {
 		return nil, fs.ErrPermission
 	}
 	return s.fsys.Open(name)
+}
+
+// statErrFS 模拟 Open 成功但 f.Stat() 返回 IO 错误的场景。
+type statErrFS struct {
+	fs.FS
+	err error
+}
+
+type statErrFile struct {
+	fs.File
+	err error
+}
+
+func (f statErrFile) Stat() (fs.FileInfo, error) { return nil, f.err }
+func (s statErrFS) Open(name string) (fs.File, error) {
+	f, err := s.FS.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return statErrFile{File: f, err: s.err}, nil
 }
 
 func TestRouterStaticBrowseAndFallback(t *testing.T) {
@@ -476,6 +501,9 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	rErr.Static("/io-parent", statMissingParentFS, "")
 	rErr.Static("/perm-sub", permSubFS, "")
 	rErr.Static("/toctou", toctouFS, "")
+	statFailFS := statErrFS{FS: dirFS, err: errors.New("stat io fail")}
+	rErr.Static("/stat-err-closed", statFailFS, "")
+	rErr.Static("/stat-err-spa", statFailFS, "", StaticConfig{Fallback: "index.html"})
 
 	for _, tc := range []struct {
 		path   string
@@ -492,6 +520,8 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		{"/io-parent/missing/sub", "", http.StatusInternalServerError},
 		{"/perm-sub/index.html/sub", "", http.StatusForbidden},
 		{"/toctou/docs/", "", http.StatusInternalServerError},
+		{"/stat-err-closed/app.js", "", http.StatusInternalServerError},
+		{"/stat-err-spa/app.js", "text/html", http.StatusInternalServerError},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)

@@ -3,6 +3,7 @@ package mie
 import (
 	"cmp"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -61,24 +62,6 @@ func (s staticFS) Open(name string) (f fs.File, err error) {
 	return
 }
 
-// onceFS 将 Fallback 预检已打开的句柄交给 FileServerFS 复用一次，避免命中静态文件时重复 Open/Stat。
-type onceFS struct {
-	fs.FS
-	name string
-	f    fs.File
-	err  error
-}
-
-// Open 在首次命中预检名 o.name 时交付并清空缓存的句柄或错误；其余路径（如目录后续打开 index.html）直透底层 o.FS。
-func (o *onceFS) Open(name string) (f fs.File, err error) {
-	if name == o.name && (o.f != nil || o.err != nil) {
-		f, err = o.f, o.err
-		o.f, o.err = nil, nil
-		return
-	}
-	return o.FS.Open(name)
-}
-
 // Static 挂静态目录（file 为 ""）或单个文件（file 非空）。
 // 目录模式默认禁止列出无 index.html 的目录，可通过可选的 StaticConfig 开启 Browse 或配置 SPA Fallback；
 // 仅传公开资源目录（如 embed.FS 或 os.Root.FS，避免用会跟随越界符号链接的 os.DirFS），勿传工作区根目录，
@@ -116,19 +99,19 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		panic("mie: Static directory pattern must not contain wildcards: " + p)
 	}
 
-	serveFS := fs.FS(staticFS{FS: fsys, browse: sc.Browse, index: true})
 	var serve http.HandlerFunc
+	serveFS := fs.FS(staticFS{FS: fsys, browse: sc.Browse, index: true})
+	fsHandler := http.FileServerFS(serveFS).ServeHTTP
 
 	if sc.Fallback != "" {
 		// 注册期预装箱 fileFS（index: false 禁止 Fallback 指向目录）。
 		fallback, fileFS := cleanFSPath(sc.Fallback), fs.FS(staticFS{FS: fsys})
 		serve = func(w http.ResponseWriter, req *http.Request) {
-			name, f, openErr := "", fs.File(nil), fs.ErrNotExist
+			f, openErr := fs.File(nil), fs.ErrNotExist
 			// RawPath 含编码斜杠或解码后出现 ./.. 时跳过文件系统查找，直接视作不存在：
 			// 既封死双视图绕过读取受保护文件（零存在性侧信道），又保留 SPA 客户端路由回退能力。
 			if !hasUnsafeRawPath(req.URL) {
-				name = cleanFSPath(req.URL.Path)
-				f, openErr = serveFS.Open(name)
+				f, openErr = serveFS.Open(cleanFSPath(req.URL.Path))
 			}
 			if errors.Is(openErr, fs.ErrNotExist) {
 				// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
@@ -145,19 +128,28 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 				http.NotFound(w, req)
 				return
 			}
-
-			once := onceFS{FS: serveFS, name: name, f: f, err: openErr}
-			// 命中已存在的 */index.html 时 FileServerFS 会在调用 Open 前直接 301 重定向到 ./，
-			// once.f 不会被消费，必须由 defer 关闭防 FD 泄漏。
-			defer func() {
-				if once.f != nil {
-					_ = once.f.Close()
+			if openErr != nil {
+				if errors.Is(openErr, fs.ErrPermission) {
+					http.Error(w, "403 Forbidden", http.StatusForbidden)
+				} else {
+					http.Error(w, "500 Internal Server Error", http.StatusInternalServerError)
 				}
-			}()
-			http.FileServerFS(&once).ServeHTTP(w, req)
+				return
+			}
+			// 普通文件直接复用预检句柄走 ServeContent（零逃逸、不二次 Open）；目录与 */index.html 交给 fsHandler 处理重定向与列目录。
+			if !strings.HasSuffix(req.URL.Path, "/index.html") && !strings.HasSuffix(req.URL.Path, "/") {
+				if fi, sErr := f.Stat(); sErr == nil && !fi.IsDir() {
+					if rs, ok := f.(io.ReadSeeker); ok {
+						defer f.Close()
+						http.ServeContent(w, req, fi.Name(), fi.ModTime(), rs)
+						return
+					}
+				}
+			}
+			_ = f.Close()
+			fsHandler(w, req)
 		}
 	} else {
-		fsHandler := http.FileServerFS(serveFS).ServeHTTP
 		serve = func(w http.ResponseWriter, req *http.Request) {
 			if hasUnsafeRawPath(req.URL) {
 				http.NotFound(w, req)
