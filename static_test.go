@@ -569,15 +569,20 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	if recRoot.Code != http.StatusOK || spaRootCFS.opens != 3 || spaRootCFS.closes != 3 || spaRootCFS.stats != 0 {
 		t.Fatalf("GET /: status=%d opens=%d closes=%d stats=%d, want 200 opens=3 closes=3 stats=0", recRoot.Code, spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.stats)
 	}
-	cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
-	rec := httptest.NewRecorder()
-	rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/spa/app.js/", nil))
-	if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != "../app.js" {
-		t.Fatalf("GET /spa/app.js/: status=%d location=%q, want 301 ../app.js", rec.Code, rec.Header().Get("Location"))
+	for _, tc := range []struct{ path, loc string }{
+		{"/spa/app.js/", "../app.js"},
+		{"/spa/withidx", "withidx/"},
+	} {
+		cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
+		rec := httptest.NewRecorder()
+		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != tc.loc {
+			t.Fatalf("GET %s: status=%d location=%q, want 301 %s", tc.path, rec.Code, rec.Header().Get("Location"), tc.loc)
+		}
 	}
 	// Fallback 命中已存在的 */index.html 触发 301 重定向时仍须关闭预检句柄防泄漏。
 	cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/spa/withidx/index.html", nil))
 	if rec.Code != http.StatusMovedPermanently || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 {
 		t.Fatalf("GET /spa/withidx/index.html: status=%d opens=%d closes=%d stats=%d, want 301 opens=1 closes=1 stats=0", rec.Code, cfs.opens, cfs.closes, cfs.stats)
@@ -635,6 +640,8 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		{"/spa/assets/app.js/foo", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
 		{"/spa/assets/app.js/foo", "application/json", http.StatusNotFound, "", HeaderAccept},
 		{"/browse-spa/assets/app.js/foo", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+		// 真实 os.Root.FS 的目录 *os.File 实现了 io.ReadSeeker，Browse+Fallback 访问无斜杠目录仍须 301 而不是误走 ServeContent。
+		{"/browse-spa/assets", "", http.StatusMovedPermanently, "", ""},
 		{"/closed/foo%00bar", "", http.StatusNotFound, "", ""},
 		{"/browse/foo%00bar", "", http.StatusNotFound, "", ""},
 		{"/spa/foo%00bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
