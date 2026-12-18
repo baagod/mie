@@ -47,7 +47,8 @@ func (s staticFS) Open(name string) (f fs.File, err error) {
 			// 同时透传 403/500 权限与 IO 错误，避免被误判 404 或错误落入 SPA 回退。
 			if idx, iErr := (staticFS{FS: s.FS}).Open(path.Join(name, "index.html")); iErr == nil {
 				_ = idx.Close()
-				// 匿名结构体仅暴露 fs.File，遮蔽 fs.ReadDirFile；即使放行后 index.html 被删（TOCTOU），FileServerFS 也无法退化成列目录。
+				// 匿名结构体仅暴露 fs.File，遮蔽 fs.ReadDirFile；
+				// 即使放行后 index.html 被删（TOCTOU），FileServerFS 也无法退化成列目录。
 				return struct{ fs.File }{f}, nil
 			} else {
 				sErr = iErr
@@ -211,13 +212,17 @@ func mapNotDir(fsys fs.FS, name string, err error) error {
 		return err
 	}
 
-	if _, lErr := filepath.Localize(name); lErr != nil ||
-		errors.Is(err, fs.ErrInvalid) ||
-		errors.Is(err, syscall.ENAMETOOLONG) ||
+	if _, lErr := filepath.Localize(name); lErr != nil || // 非法本地路径（如 NUL 字节、Windows 保留设备名 CON/NUL）
+		errors.Is(err, fs.ErrInvalid) || // 自定义或标准 fs.FS 返回的非法路径名
+		errors.Is(err, syscall.ENOTDIR) || // 路径中间段为普通文件（短路避免后续逐段 Stat）
+		errors.Is(err, syscall.ENAMETOOLONG) || // 文件名或路径超出文件系统长度上限
+		// 123: ERROR_INVALID_NAME（Windows 非法字符如 * ? : < > | 或控制字符）
+		// 206: ERROR_FILENAME_EXCED_RANGE（Windows 路径超出 MAX_PATH 上限）
 		(runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(123)) || errors.Is(err, syscall.Errno(206)))) {
 		return fs.ErrNotExist
 	}
 
+	// 兜底不返回 syscall.ENOTDIR 的自定义 fs.FS，逐段检查前缀是否为普通文件。
 	for i := range len(name) {
 		if name[i] == '/' {
 			if fi, sErr := fs.Stat(fsys, name[:i]); sErr != nil {
@@ -250,11 +255,13 @@ func hasUnsafeRawPath(u *url.URL) bool {
 	}
 	rel := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), "/")
 	count := strings.Count(u.Path, "/")
+	// fs.ValidPath(".") 为 true，必须单独拦 rel == "."（如 /%2E、/%2e/）。
 	return count != strings.Count(u.RawPath, "/") || rel == "." || !fs.ValidPath(rel)
 }
 
 // cleanFSPath 将路径规范化为适用于 fs.FS 的相对路径，根路径归一为 "."。
 func cleanFSPath(p string) string {
+	// 先补前导 "/" 再 path.Clean，把相对路径里的 ".." 钳制在根目录内（如 "../index.html" -> "/index.html"）。
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}

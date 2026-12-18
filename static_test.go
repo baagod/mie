@@ -560,6 +560,7 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	rRoot.Static("/browse-spa", root.FS(), "", StaticConfig{Browse: true, Fallback: "index.html"})
 	rRoot.Static("/spa-clamped", root.FS(), "", StaticConfig{Fallback: "../index.html"})
 	rRoot.Static("/inv", &permDeniedFS{fsys: dirFS, denied: "bad", err: fs.ErrInvalid}, "")
+	rRoot.Static("/notdir", &permDeniedFS{fsys: dirFS, denied: "app.js/sub", err: errors.New("not dir")}, "")
 	for _, tc := range []struct {
 		path     string
 		accept   string
@@ -584,6 +585,7 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		{"/spa/" + strings.Repeat("a", 300), "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
 		{"/spa-clamped/missing", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
 		{"/inv/bad", "", http.StatusNotFound, "", ""},
+		{"/notdir/app.js/sub", "", http.StatusNotFound, "", ""},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
