@@ -72,7 +72,8 @@ func (o *onceFS) Open(name string) (f fs.File, err error) {
 
 // Static 挂静态目录（file 为 ""）或单个文件（file 非空）。
 // 目录模式默认禁止列出无 index.html 的目录，可通过可选的 StaticConfig 开启 Browse 或配置 SPA Fallback；
-// 仅传公开资源目录（如 embed.FS 或 os.Root.FS，避免用会跟随越界符号链接的 os.DirFS），勿传工作区根目录。
+// 仅传公开资源目录（如 embed.FS 或 os.Root.FS，避免用会跟随越界符号链接的 os.DirFS），勿传工作区根目录，
+// 也勿在目录内存放敏感文件并依赖同级路由或中间件鉴权（大小写不敏感文件系统如 Windows/macOS 可改变大小写绕过）。
 func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticConfig) *Router {
 	if fsys == nil || len(cfg) > 1 {
 		panic("mie: Static requires a non-nil fs.FS and at most one StaticConfig")
