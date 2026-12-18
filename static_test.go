@@ -77,6 +77,7 @@ func TestRouterStaticSingleFileAndMiddleware(t *testing.T) {
 		return c.Next()
 	})
 	r.Static("/favicon.ico", fsys, "assets/icon.txt")
+	r.Static("/clamped", fsys, "../robots.txt")
 	r.Group("/api").Static("robots.txt", fsys, "robots.txt")
 
 	for _, tc := range []struct {
@@ -84,6 +85,7 @@ func TestRouterStaticSingleFileAndMiddleware(t *testing.T) {
 		body string
 	}{
 		{"/favicon.ico", "icon"},
+		{"/clamped", "User-agent: *"},
 		{"/api/robots.txt", "User-agent: *"},
 	} {
 		rec := httptest.NewRecorder()
@@ -556,6 +558,7 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	rRoot.Static("/browse", root.FS(), "", StaticConfig{Browse: true})
 	rRoot.Static("/spa", root.FS(), "", StaticConfig{Fallback: "index.html"})
 	rRoot.Static("/browse-spa", root.FS(), "", StaticConfig{Browse: true, Fallback: "index.html"})
+	rRoot.Static("/spa-clamped", root.FS(), "", StaticConfig{Fallback: "../index.html"})
 	rRoot.Static("/inv", &permDeniedFS{fsys: dirFS, denied: "bad", err: fs.ErrInvalid}, "")
 	for _, tc := range []struct {
 		path     string
@@ -579,6 +582,7 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		{"/spa/foo%01bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
 		{"/closed/" + strings.Repeat("a", 300), "", http.StatusNotFound, "", ""},
 		{"/spa/" + strings.Repeat("a", 300), "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+		{"/spa-clamped/missing", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
 		{"/inv/bad", "", http.StatusNotFound, "", ""},
 	} {
 		rec := httptest.NewRecorder()

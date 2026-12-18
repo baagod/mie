@@ -188,7 +188,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
 		// 浅拷贝 Request 和 URL 指向新副本，保证不修改原始 c.R。
 		r2, u := *c.R, *c.R.URL
-		if u.Path = cmp.Or(strings.TrimPrefix(u.Path, prefix), "/"); u.RawPath != "" {
+		if u.Path = strings.TrimPrefix(u.Path, prefix); u.RawPath != "" {
 			// 按前缀里 "/" 的个数逐段裁 RawPath（如 "/v1%2E0/app.js" 切 2 次得 "app.js"），
 			// 保留后缀里的 %2F 供 FileServerFS 重定向防护检测，并补回前导 "/" 与 u.Path 对齐。
 			for range slashes {
@@ -203,7 +203,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 }
 
 // mapNotDir 在底层 Open 返回非 ErrNotExist/ErrPermission 错误时，将非法本地路径
-// （filepath.Localize、fs.ErrInvalid、ENAMETOOLONG 及 Windows ERROR_INVALID_NAME=123）
+// （filepath.Localize、fs.ErrInvalid、ENAMETOOLONG 及 Windows ERROR_INVALID_NAME=123 / ERROR_FILENAME_EXCED_RANGE=206）
 // 及含普通文件前缀的路径（如 Linux ENOTDIR）归一为 fs.ErrNotExist；真实 IO 错误原样透传。
 // 不变量：name 已由 cleanFSPath 规范化（无首尾 "/" 与 ".."），故可按 "/" 下标零分配切片；任一前缀 Stat 报错立即透传原错，避免深路径 Stat 放大。
 func mapNotDir(fsys fs.FS, name string, err error) error {
@@ -214,7 +214,7 @@ func mapNotDir(fsys fs.FS, name string, err error) error {
 	if _, lErr := filepath.Localize(name); lErr != nil ||
 		errors.Is(err, fs.ErrInvalid) ||
 		errors.Is(err, syscall.ENAMETOOLONG) ||
-		(runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(123))) {
+		(runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(123)) || errors.Is(err, syscall.Errno(206)))) {
 		return fs.ErrNotExist
 	}
 
@@ -249,8 +249,8 @@ func hasUnsafeRawPath(u *url.URL) bool {
 		return false
 	}
 	rel := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), "/")
-	return strings.Count(u.Path, "/") != strings.Count(u.RawPath, "/") ||
-		rel != "" && (rel == "." || !fs.ValidPath(rel))
+	count := strings.Count(u.Path, "/")
+	return count != strings.Count(u.RawPath, "/") || rel == "." || !fs.ValidPath(rel)
 }
 
 // cleanFSPath 将路径规范化为适用于 fs.FS 的相对路径，根路径归一为 "."。
