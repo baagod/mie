@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
 )
@@ -534,6 +535,14 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/spa-err/secret.txt", nil))
 	if rec.Code != http.StatusForbidden || errCountFS.opens != 1 || errCountFS.closes != 0 || errCountFS.stats != 0 {
 		t.Fatalf("GET /spa-err/secret.txt: status=%d opens=%d closes=%d stats=%d, want 403 opens=1 closes=0 stats=0", rec.Code, errCountFS.opens, errCountFS.closes, errCountFS.stats)
+	}
+	// mapNotDir 遇到 syscall.ENOTDIR 必须直接短路返回 404，不得退化进逐段 fs.Stat 循环。
+	enotdirCountFS := &countFS{fsys: &permDeniedFS{fsys: dirFS, denied: "app.js/sub", err: syscall.ENOTDIR}}
+	rCount.Static("/enotdir", enotdirCountFS, "")
+	rec = httptest.NewRecorder()
+	rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/enotdir/app.js/sub", nil))
+	if rec.Code != http.StatusNotFound || enotdirCountFS.opens != 1 || enotdirCountFS.closes != 0 || enotdirCountFS.stats != 0 {
+		t.Fatalf("GET /enotdir/app.js/sub: status=%d opens=%d closes=%d stats=%d, want 404 opens=1 closes=0 stats=0", rec.Code, enotdirCountFS.opens, enotdirCountFS.closes, enotdirCountFS.stats)
 	}
 
 	// 5. 真实 os.Root.FS 下把普通文件当目录继续拼路径（ENOTDIR）须归一为 404 或 SPA 回退，不得透出 500。
