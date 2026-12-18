@@ -240,13 +240,12 @@ func hasUnsafeRawPath(u *url.URL) bool {
 	if u.RawPath == "" || u.RawPath == u.Path {
 		return false
 	}
-	rel := strings.TrimSuffix(u.Path[1:], "/")
+	rel := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), "/")
 	return strings.Count(u.Path, "/") != strings.Count(u.RawPath, "/") ||
 		rel != "" && (rel == "." || !fs.ValidPath(rel))
 }
 
-// hasUnsafeRawPath 拦截 RawPath 非常规转义造成的 ServeMux 与文件系统双视图分歧：
-// 正常请求 RawPath 为空直接返回 false；否则拒绝后缀中的 %2F/%2f 以及经解码还原出的 ./.. 或空段。
+// cleanFSPath 将路径规范化为适用于 fs.FS 的相对路径，根路径归一为 "."。
 func cleanFSPath(p string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
