@@ -27,20 +27,26 @@ type staticFS struct {
 	index bool
 }
 
+// Open 按 index 开关校验并打开目标路径：普通文件原样返回以保留 io.ReadSeeker；
+// 底层非 ErrNotExist/ErrPermission 错误经 mapNotDir 归一（如 Linux ENOTDIR）。
 func (s staticFS) Open(name string) (f fs.File, err error) {
 	if f, err = s.FS.Open(name); err != nil {
 		return nil, mapNotDir(s.FS, name, err)
 	}
 	if fi, sErr := f.Stat(); sErr != nil || fi.IsDir() {
 		if sErr == nil && s.index {
+			// 递归用 index: false 校验 index.html 必须是可读普通文件（拒绝同名 index.html/ 目录），
+			// 同时透传 403/500 权限与 IO 错误，避免被误判 404 或错误落入 SPA 回退。
 			if idx, iErr := (staticFS{FS: s.FS}).Open(path.Join(name, "index.html")); iErr == nil {
 				_ = idx.Close()
+				// 匿名结构体仅暴露 fs.File，遮蔽 fs.ReadDirFile；即使放行后 index.html 被删（TOCTOU），FileServerFS 也无法退化成列目录。
 				return struct{ fs.File }{f}, nil
 			} else {
 				sErr = iErr
 			}
 		}
 		_ = f.Close()
+		// Stat 或 index.html 失败时透传原错（403/500）；单纯命中无 index.html 的目录时归一为 ErrNotExist。
 		return nil, cmp.Or(sErr, fs.ErrNotExist)
 	}
 	return
@@ -54,6 +60,7 @@ type onceFS struct {
 	err  error
 }
 
+// Open 在首次命中预检名 o.name 时交付并清空缓存的句柄或错误；其余路径（如目录后续打开 index.html）直透底层 o.FS。
 func (o *onceFS) Open(name string) (f fs.File, err error) {
 	if name == o.name && (o.f != nil || o.err != nil) {
 		f, err = o.f, o.err
@@ -79,6 +86,7 @@ func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticCo
 		panic("mie: StaticConfig is only supported in directory mode")
 	}
 
+	// 注册期预先装箱为 fs.FS，避免每次请求在闭包内装箱逃逸。
 	fileFS, name := fs.FS(staticFS{FS: fsys}), cleanFSPath(file)
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
 		serveFile(c.W, c.R, fileFS, name)
@@ -86,6 +94,7 @@ func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticCo
 	})
 }
 
+// staticDir 注册目录模式静态路由：在注册期固化禁列目录、SPA 回退与前缀裁剪分支，热路径仅保留最小逻辑。
 func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router {
 	// 目录模式需以 "/" 结尾才能在 ServeMux 中匹配整棵子树；前缀含通配符无法按字面剥离。
 	if !strings.HasSuffix(pattern, "/") {
@@ -104,14 +113,19 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 
 	var serve http.HandlerFunc
 	if sc.Fallback != "" {
+		// 注册期预装箱 fileFS（index: false 禁止 Fallback 指向目录）。
 		fallback, fileFS := cleanFSPath(sc.Fallback), fs.FS(staticFS{FS: fsys})
 		serve = func(w http.ResponseWriter, req *http.Request) {
 			name := cleanFSPath(req.URL.Path)
 			f, openErr := serveFS.Open(name)
+			// Browse: false 时 serveFS 为 staticFS，已在 Open 内调用 mapNotDir；
+			// Browse: true 时 serveFS 为裸 fsys，需在此补归一 ENOTDIR，否则无法触发 SPA 回退且会漏 500。
 			if sc.Browse {
 				openErr = mapNotDir(fsys, name, openErr)
 			}
 			if errors.Is(openErr, fs.ErrNotExist) {
+				// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
+				// 仅匹配显式 text/html（不匹配 */*），防止缺失 .js/.css 或 API 路径误返回 200 HTML。
 				w.Header().Add(HeaderVary, HeaderAccept)
 				for _, hdr := range req.Header[HeaderAccept] {
 					for part := range strings.SplitSeq(hdr, ",") {
@@ -126,6 +140,8 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			}
 
 			once := onceFS{FS: serveFS, name: name, f: f, err: openErr}
+			// 命中已存在的 */index.html 时 FileServerFS 会在调用 Open 前直接 301 重定向到 ./，
+			// once.f 不会被消费，必须由 defer 关闭防 FD 泄漏。
 			defer func() {
 				if once.f != nil {
 					_ = once.f.Close()
@@ -137,6 +153,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		serve = http.FileServerFS(serveFS).ServeHTTP
 	}
 
+	// 根路径挂载无需浅拷贝 Request/URL 与裁剪前缀，注册期直接分流。
 	if p == "/" {
 		return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
 			serve(c.W, c.R)
@@ -173,6 +190,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 }
 
 // mapNotDir 在底层 Open 返回非 ErrNotExist/ErrPermission 错误时，按 net/http 规则自顶向下检查路径前缀是否含普通文件（如 Linux ENOTDIR），命中则归一为 fs.ErrNotExist。
+// 不变量：name 已由 cleanFSPath 规范化（无首尾 "/" 与 ".."），故可按 "/" 下标零分配切片；任一前缀 Stat 报错立即透传原错，避免深路径 Stat 放大。
 func mapNotDir(fsys fs.FS, name string, err error) error {
 	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return err
@@ -200,6 +218,8 @@ func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) 
 	http.ServeFileFS(w, r, fsys, name)
 }
 
+// cleanFSPath 将 URL 路径或相对路径规范化为 io/fs 合法路径（无首尾 "/" 与 ".."，根路径归一为 "."）。
+// 对已有前导 "/" 的干净请求路径跳过拼接，避免在 Fallback 热路径触发额外字符串分配。
 func cleanFSPath(p string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
