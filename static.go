@@ -116,11 +116,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		// 注册期预装箱 fileFS（index: false 禁止 Fallback 指向目录）。
 		fallback, fileFS := cleanFSPath(sc.Fallback), fs.FS(staticFS{FS: fsys})
 		serve = func(w http.ResponseWriter, req *http.Request) {
-			var (
-				name    string
-				f       fs.File
-				openErr = fs.ErrNotExist
-			)
+			name, f, openErr := "", fs.File(nil), fs.ErrNotExist
 			// RawPath 含编码斜杠或解码后出现 ./.. 时跳过文件系统查找，直接视作不存在：
 			// 既封死双视图绕过读取受保护文件（零存在性侧信道），又保留 SPA 客户端路由回退能力。
 			if !hasUnsafeRawPath(req.URL) {
