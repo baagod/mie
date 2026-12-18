@@ -142,13 +142,13 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			// 其余（*/index.html、Browse 列目录、无斜杠目录或普通文件误带斜杠重定向）交给 fsHandler。
 			if !strings.HasSuffix(req.URL.Path, "/index.html") {
 				if fi, sErr := f.Stat(); sErr == nil {
-					if hasSlash := strings.HasSuffix(req.URL.Path, "/"); !fi.IsDir() && !hasSlash {
-						if rs, ok := f.(io.ReadSeeker); ok {
-							defer f.Close()
-							http.ServeContent(w, req, fi.Name(), fi.ModTime(), rs)
-							return
-						}
-					} else if fi.IsDir() && !sc.Browse && hasSlash {
+					hasSlash := strings.HasSuffix(req.URL.Path, "/")
+					if rs, ok := f.(io.ReadSeeker); ok && !fi.IsDir() && !hasSlash {
+						defer f.Close()
+						http.ServeContent(w, req, fi.Name(), fi.ModTime(), rs)
+						return
+					}
+					if fi.IsDir() && !sc.Browse && hasSlash {
 						_ = f.Close()
 						serveFile(w, req, fileFS, path.Join(name, "index.html"))
 						return
