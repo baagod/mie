@@ -19,14 +19,14 @@ func negotiate(accept, ownMedia string, offers []string) string {
 	}
 
 	// offers 只含已规范化的裸媒体名。
-	// 无天然媒体且 Accept 精确命中时，跳过 SplitSeq、baseMedia 与 covers 扫描。
+	// 无天然媒体且 Accept 精确命中时，跳过 nextAccept 与 covers 扫描。
 	if ownMedia == "" && slices.Contains(offers, accept) {
 		return accept
 	}
 
 	base, _, _ := strings.Cut(ownMedia, ";")
-	for part := range strings.SplitSeq(accept, ",") {
-		media := baseMedia(part)
+	for media, rest := "", accept; rest != ""; {
+		media, rest = nextAccept(rest)
 		if ownMedia != "" && covers(base, media) {
 			return ownMedia
 		}
@@ -38,6 +38,21 @@ func negotiate(accept, ownMedia string, offers []string) string {
 	}
 
 	return ""
+}
+
+// nextAccept 从 Accept 头取出下一段经 baseMedia 规范化的媒体类型及剩余串，忽略双引号参数值（含 \" 转义）内部的逗号。
+func nextAccept(s string) (media, rest string) {
+	for i, quoted := 0, false; i < len(s); i++ {
+		switch {
+		case s[i] == '"':
+			quoted = !quoted
+		case s[i] == '\\' && quoted:
+			i++
+		case s[i] == ',' && !quoted:
+			return baseMedia(s[:i]), s[i+1:]
+		}
+	}
+	return baseMedia(s), ""
 }
 
 // baseMedia 取媒体类型本身：去掉 ; 后的参数，忽略大小写与首尾空白。

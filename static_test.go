@@ -432,6 +432,12 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		{"/app/api/typo", []string{"application/json"}, http.StatusNotFound, HeaderAccept},
 		{"/app/users/42", []string{`application/json; profile="text/html"`}, http.StatusNotFound, HeaderAccept},
 		{"/app/users/42", []string{"application/vnd.text/html+json"}, http.StatusNotFound, HeaderAccept},
+		{"/app/users/42", []string{`application/json;foo="x, text/html;q=0.5"`}, http.StatusNotFound, HeaderAccept},
+		{"/app/users/42", []string{`application/json;foo="a\", text/html;q=1"`}, http.StatusNotFound, HeaderAccept},
+		{"/app/users/42", []string{`application/json;foo="a\"b", text/html`}, http.StatusOK, HeaderAccept},
+		{"/app/users/42", []string{`application/json;foo="x, y", text/html`}, http.StatusOK, HeaderAccept},
+		{"/app/users/42", []string{`application/json;foo="a\\", text/html`}, http.StatusOK, HeaderAccept},
+		{"/app/users/42", []string{"text/html;q=0"}, http.StatusOK, HeaderAccept},
 		{"/app/users/42", []string{"text/html; charset=utf-8"}, http.StatusOK, HeaderAccept},
 	} {
 		rec := httptest.NewRecorder()

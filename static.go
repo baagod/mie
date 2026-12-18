@@ -131,11 +131,11 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			}
 			if errors.Is(openErr, fs.ErrNotExist) {
 				// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
-				// 仅匹配显式 text/html（不匹配 */*），防止缺失 .js/.css 或 API 路径误返回 200 HTML。
+				// 仅匹配显式 text/html（不匹配 */*，同 negotiate 忽略 q 权重），防止缺失 .js/.css 或 API 路径误返回 200 HTML。
 				w.Header().Add(HeaderVary, HeaderAccept)
 				for _, hdr := range req.Header[HeaderAccept] {
-					for part := range strings.SplitSeq(hdr, ",") {
-						if baseMedia(part) == "text/html" {
+					for media, rest := "", hdr; rest != ""; {
+						if media, rest = nextAccept(rest); media == "text/html" {
 							serveFile(w, req, fileFS, fallback)
 							return
 						}
@@ -183,12 +183,12 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			segs[i] = u
 		}
 	}
-	prefix, slashes := strings.Join(segs, "/"), len(segs)-1
+	prefix, slashes := strings.Join(segs[:len(segs)-1], "/"), len(segs)-1
 
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
 		// 浅拷贝 Request 和 URL 指向新副本，保证不修改原始 c.R。
 		r2, u := *c.R, *c.R.URL
-		if u.Path = "/" + strings.TrimPrefix(u.Path, prefix); u.RawPath != "" {
+		if u.Path = cmp.Or(strings.TrimPrefix(u.Path, prefix), "/"); u.RawPath != "" {
 			// 按前缀里 "/" 的个数逐段裁 RawPath（如 "/v1%2E0/app.js" 切 2 次得 "app.js"），
 			// 保留后缀里的 %2F 供 FileServerFS 重定向防护检测，并补回前导 "/" 与 u.Path 对齐。
 			for range slashes {
