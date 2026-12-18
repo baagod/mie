@@ -107,11 +107,12 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		// 注册期预装箱 fileFS（index: false 禁止 Fallback 指向目录）。
 		fallback, fileFS := cleanFSPath(sc.Fallback), fs.FS(staticFS{FS: fsys})
 		serve = func(w http.ResponseWriter, req *http.Request) {
-			f, openErr := fs.File(nil), fs.ErrNotExist
+			name, f, openErr := "", fs.File(nil), fs.ErrNotExist
 			// RawPath 含编码斜杠或解码后出现 ./.. 时跳过文件系统查找，直接视作不存在：
 			// 既封死双视图绕过读取受保护文件（零存在性侧信道），又保留 SPA 客户端路由回退能力。
 			if !hasUnsafeRawPath(req.URL) {
-				f, openErr = serveFS.Open(cleanFSPath(req.URL.Path))
+				name = cleanFSPath(req.URL.Path)
+				f, openErr = serveFS.Open(name)
 			}
 			if errors.Is(openErr, fs.ErrNotExist) {
 				// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
@@ -136,12 +137,20 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 				}
 				return
 			}
-			// 普通文件直接复用预检句柄走 ServeContent（零逃逸、不二次 Open）；目录与 */index.html 交给 fsHandler 处理重定向与列目录。
-			if !strings.HasSuffix(req.URL.Path, "/index.html") && !strings.HasSuffix(req.URL.Path, "/") {
-				if fi, sErr := f.Stat(); sErr == nil && !fi.IsDir() {
-					if rs, ok := f.(io.ReadSeeker); ok {
-						defer f.Close()
-						http.ServeContent(w, req, fi.Name(), fi.ModTime(), rs)
+			// 普通文件直接复用预检句柄走 ServeContent（零逃逸、不二次 Open）；
+			// 非 Browse 目录入口直接 serveFile 读 index.html，避免再走 fsHandler 重复 Open/Stat；
+			// 其余（*/index.html、Browse 列目录、无斜杠目录或普通文件误带斜杠重定向）交给 fsHandler。
+			if !strings.HasSuffix(req.URL.Path, "/index.html") {
+				if fi, sErr := f.Stat(); sErr == nil {
+					if hasSlash := strings.HasSuffix(req.URL.Path, "/"); !fi.IsDir() && !hasSlash {
+						if rs, ok := f.(io.ReadSeeker); ok {
+							defer f.Close()
+							http.ServeContent(w, req, fi.Name(), fi.ModTime(), rs)
+							return
+						}
+					} else if fi.IsDir() && !sc.Browse && hasSlash {
+						_ = f.Close()
+						serveFile(w, req, fileFS, path.Join(name, "index.html"))
 						return
 					}
 				}

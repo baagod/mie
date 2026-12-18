@@ -551,14 +551,38 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d, want 200 opens=1 closes=1 stats=0", target, rec.Code, cfs.opens, cfs.closes, cfs.stats)
 		}
 	}
-	// Fallback 命中已存在的 */index.html 触发 301 重定向时不消费 once.f，仍须关闭句柄防泄漏。
+	// SPA 目录入口直走 serveFile，与默认目录模式持平（3 次 Open、3 次 Close、0 次额外 fs.Stat），不再重复打开目录；
+	// 普通文件误带斜杠（/spa/app.js/）仍交由 fsHandler 返回 301 重定向。
+	for _, target := range []string{"/closed/withidx/", "/spa/withidx/"} {
+		cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
+		rec := httptest.NewRecorder()
+		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusOK || cfs.opens != 3 || cfs.closes != 3 || cfs.stats != 0 {
+			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d, want 200 opens=3 closes=3 stats=0", target, rec.Code, cfs.opens, cfs.closes, cfs.stats)
+		}
+	}
+	spaRootCFS := &countFS{fsys: spaFS}
+	rRootCount := New()
+	rRootCount.Static("/", spaRootCFS, "", StaticConfig{Fallback: "index.html"})
+	recRoot := httptest.NewRecorder()
+	rRootCount.ServeHTTP(recRoot, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recRoot.Code != http.StatusOK || spaRootCFS.opens != 3 || spaRootCFS.closes != 3 || spaRootCFS.stats != 0 {
+		t.Fatalf("GET /: status=%d opens=%d closes=%d stats=%d, want 200 opens=3 closes=3 stats=0", recRoot.Code, spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.stats)
+	}
 	cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
 	rec := httptest.NewRecorder()
+	rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/spa/app.js/", nil))
+	if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != "../app.js" {
+		t.Fatalf("GET /spa/app.js/: status=%d location=%q, want 301 ../app.js", rec.Code, rec.Header().Get("Location"))
+	}
+	// Fallback 命中已存在的 */index.html 触发 301 重定向时仍须关闭预检句柄防泄漏。
+	cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
+	rec = httptest.NewRecorder()
 	rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/spa/withidx/index.html", nil))
 	if rec.Code != http.StatusMovedPermanently || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 {
 		t.Fatalf("GET /spa/withidx/index.html: status=%d opens=%d closes=%d stats=%d, want 301 opens=1 closes=1 stats=0", rec.Code, cfs.opens, cfs.closes, cfs.stats)
 	}
-	// Fallback 命中权限错误时，onceFS 缓存 o.err，FileServerFS 不得二次 Open。
+	// Fallback 命中权限错误时直接返回 403，不得二次 Open。
 	errCountFS := &countFS{fsys: &permDeniedFS{fsys: dirFS, denied: "secret.txt"}}
 	rCount.Static("/spa-err", errCountFS, "", StaticConfig{Fallback: "index.html"})
 	rec = httptest.NewRecorder()
