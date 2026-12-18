@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -257,14 +259,28 @@ func (p permDeniedFS) Open(name string) (fs.File, error) {
 }
 
 type countFS struct {
-	fsys  fs.FS
-	opens int
-	stats int
+	fsys   fs.FS
+	opens  int
+	closes int
+	stats  int
 }
 
-func (c *countFS) Open(name string) (fs.File, error) {
+type countFile struct {
+	fs.File
+	closes *int
+}
+
+func (f countFile) Close() error {
+	*f.closes++
+	return f.File.Close()
+}
+
+func (c *countFS) Open(name string) (f fs.File, err error) {
 	c.opens++
-	return c.fsys.Open(name)
+	if f, err = c.fsys.Open(name); err == nil {
+		f = countFile{File: f, closes: &c.closes}
+	}
+	return
 }
 
 func (c *countFS) Stat(name string) (fs.FileInfo, error) {
@@ -470,17 +486,72 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		}
 	}
 
-	// 4. 默认目录模式与单文件模式命中普通文件均只做 1 次 Open、0 次额外 fs.Stat。
+	// 4. 默认目录模式、SPA 回退模式与单文件模式命中普通文件均只做 1 次 Open、0 次额外 fs.Stat。
 	cfs := &countFS{fsys: dirFS}
 	rCount := New()
 	rCount.Static("/closed", cfs, "")
+	rCount.Static("/spa", cfs, "", StaticConfig{Fallback: "index.html"})
 	rCount.Static("/one", cfs, "app.js")
-	for _, target := range []string{"/closed/app.js", "/one"} {
-		cfs.opens, cfs.stats = 0, 0
+	for _, target := range []string{"/closed/app.js", "/spa/app.js", "/one"} {
+		cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
 		rec := httptest.NewRecorder()
 		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
-		if rec.Code != http.StatusOK || cfs.opens != 1 || cfs.stats != 0 {
-			t.Fatalf("GET %s: status=%d opens=%d stats=%d, want 200 opens=1 stats=0", target, rec.Code, cfs.opens, cfs.stats)
+		if rec.Code != http.StatusOK || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 {
+			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d, want 200 opens=1 closes=1 stats=0", target, rec.Code, cfs.opens, cfs.closes, cfs.stats)
+		}
+	}
+	// Fallback 命中已存在的 */index.html 触发 301 重定向时不消费 once.f，仍须关闭句柄防泄漏。
+	cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
+	rec := httptest.NewRecorder()
+	rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/spa/withidx/index.html", nil))
+	if rec.Code != http.StatusMovedPermanently || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 {
+		t.Fatalf("GET /spa/withidx/index.html: status=%d opens=%d closes=%d stats=%d, want 301 opens=1 closes=1 stats=0", rec.Code, cfs.opens, cfs.closes, cfs.stats)
+	}
+
+	// 5. 真实 os.Root.FS 下把普通文件当目录继续拼路径（ENOTDIR）须归一为 404 或 SPA 回退，不得透出 500。
+	tmp := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tmp, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "index.html"), []byte("<h1>SPA</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "assets", "app.js"), []byte("console.log(1)"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	rRoot := New()
+	rRoot.Static("/closed", root.FS(), "")
+	rRoot.Static("/spa", root.FS(), "", StaticConfig{Fallback: "index.html"})
+	rRoot.Static("/browse-spa", root.FS(), "", StaticConfig{Browse: true, Fallback: "index.html"})
+	for _, tc := range []struct {
+		path     string
+		accept   string
+		status   int
+		contains string
+		wantVary string
+	}{
+		{"/closed/assets/app.js/foo", "", http.StatusNotFound, "", ""},
+		{"/spa/assets/app.js/foo", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+		{"/spa/assets/app.js/foo", "application/json", http.StatusNotFound, "", HeaderAccept},
+		{"/browse-spa/assets/app.js/foo", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if tc.accept != "" {
+			req.Header.Set(HeaderAccept, tc.accept)
+		}
+		rRoot.ServeHTTP(rec, req)
+		if rec.Code != tc.status || rec.Header().Get(HeaderVary) != tc.wantVary {
+			t.Fatalf("GET %s accept=%q: status=%d Vary=%q, want %d %q (body=%q)", tc.path, tc.accept, rec.Code, rec.Header().Get(HeaderVary), tc.status, tc.wantVary, rec.Body.String())
+		}
+		if tc.contains != "" && !strings.Contains(rec.Body.String(), tc.contains) {
+			t.Fatalf("GET %s: body=%q, want %q", tc.path, rec.Body.String(), tc.contains)
 		}
 	}
 }

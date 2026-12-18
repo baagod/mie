@@ -29,19 +29,16 @@ func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticCo
 	}
 
 	sc := xslices.First(cfg)
-	if file != "" {
-		if sc != (StaticConfig{}) {
-			panic("mie: StaticConfig is only supported in directory mode")
-		}
-		return r.staticFile(pattern, fsys, file)
+	if file == "" {
+		return r.staticDir(pattern, fsys, sc)
+	}
+	if sc != (StaticConfig{}) {
+		panic("mie: StaticConfig is only supported in directory mode")
 	}
 
-	return r.staticDir(pattern, fsys, sc)
-}
-
-func (r *Router) staticFile(pattern string, fsys fs.FS, file string) *Router {
+	fileFS, name := staticFS{FS: fsys}, cleanFSPath(file)
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
-		serveFile(c.W, c.R, fsys, file)
+		serveFile(c.W, c.R, fileFS, name)
 		return
 	})
 }
@@ -59,9 +56,15 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 
 	serveFS := fsys
 	if !sc.Browse {
-		serveFS = noBrowseFS{fsys}
+		serveFS = staticFS{FS: fsys, index: true}
 	}
-	h := http.FileServerFS(serveFS)
+
+	var h http.Handler
+	if sc.Fallback != "" {
+		sc.Fallback = cleanFSPath(sc.Fallback)
+	} else {
+		h = http.FileServerFS(serveFS)
+	}
 
 	// 不用 http.StripPrefix：它要求 RawPath 也字面匹配前缀，会把 /v1%2E0/ 这类等价编码误判 404。
 	// ServeMux 注册时逐段解码模式字面段（单段非法转义仅保留该段原文），裁剪 u.Path 用解码后的 prefix；
@@ -91,16 +94,32 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		}
 
 		if sc.Fallback != "" {
-			rel := cmp.Or(strings.TrimPrefix(path.Clean("/"+req.URL.Path), "/"), ".")
-			if _, statErr := fs.Stat(serveFS, rel); errors.Is(statErr, fs.ErrNotExist) {
+			name := cleanFSPath(req.URL.Path)
+			f, openErr := serveFS.Open(name)
+
+			if openErr = mapNotDir(fsys, name, openErr); errors.Is(openErr, fs.ErrNotExist) {
 				c.W.Header().Add(HeaderVary, HeaderAccept)
-				if acceptsHTML(req.Header[HeaderAccept]) {
-					serveFile(c.W, req, fsys, sc.Fallback)
-					return
+				for _, hdr := range req.Header[HeaderAccept] {
+					for part := range strings.SplitSeq(hdr, ",") {
+						if baseMedia(part) == "text/html" {
+							serveFile(c.W, req, staticFS{FS: fsys}, sc.Fallback)
+							return
+						}
+					}
 				}
 				http.NotFound(c.W, req)
 				return
 			}
+
+			once := onceFS{FS: serveFS, name: name, f: f, err: openErr}
+			defer func() {
+				if once.f != nil {
+					_ = once.f.Close()
+				}
+			}()
+
+			http.FileServerFS(&once).ServeHTTP(c.W, req)
+			return
 		}
 
 		h.ServeHTTP(c.W, req)
@@ -108,85 +127,73 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 	})
 }
 
-// serveFile 用 http.ServeFileFS 返回单个文件（拒绝目录，防止误配泄露目录列表）；
+// staticFS 包装 fs.FS 禁止列目录：index 为 false 时拒绝一切目录；
+// 为 true 时仅放行含可读普通文件 index.html 的目录，并遮蔽 ReadDirFile 防 TOCTOU 列目录。
+type staticFS struct {
+	fs.FS
+	index bool
+}
+
+func (s staticFS) Open(name string) (f fs.File, err error) {
+	if f, err = s.FS.Open(name); err != nil {
+		return nil, mapNotDir(s.FS, name, err)
+	}
+	if fi, sErr := f.Stat(); sErr != nil || fi.IsDir() {
+		if sErr == nil && s.index {
+			if idx, iErr := (staticFS{FS: s.FS}).Open(path.Join(name, "index.html")); iErr == nil {
+				_ = idx.Close()
+				return struct{ fs.File }{f}, nil
+			} else {
+				sErr = iErr
+			}
+		}
+		_ = f.Close()
+		return nil, cmp.Or(sErr, fs.ErrNotExist)
+	}
+	return
+}
+
+// onceFS 将 Fallback 预检已打开的句柄交给 FileServerFS 复用一次，避免命中静态文件时重复 Open/Stat。
+type onceFS struct {
+	fs.FS
+	name string
+	f    fs.File
+	err  error
+}
+
+func (o *onceFS) Open(name string) (f fs.File, err error) {
+	if name == o.name && (o.f != nil || o.err != nil) {
+		f, err = o.f, o.err
+		o.f, o.err = nil, nil
+		return
+	}
+	return o.FS.Open(name)
+}
+
+// mapNotDir 在底层 Open 返回非 ErrNotExist/ErrPermission 错误时，按 net/http 规则检查路径前缀是否含普通文件（如 Linux ENOTDIR），命中则归一为 fs.ErrNotExist。
+func mapNotDir(fsys fs.FS, name string, err error) error {
+	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	for p := path.Dir(name); p != "." && p != "/"; p = path.Dir(p) {
+		if fi, sErr := fs.Stat(fsys, p); sErr == nil && !fi.IsDir() {
+			return fs.ErrNotExist
+		}
+	}
+	return err
+}
+
+// serveFile 用 http.ServeFileFS 返回单个文件；
 // ServeFileFS 会把 */index.html 301 重定向到 ./，仅在副本上重置路径以跳过重定向。
 func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) {
-	name = cmp.Or(strings.TrimPrefix(path.Clean("/"+name), "/"), ".")
 	if strings.HasSuffix(r.URL.Path, "/index.html") {
 		r2, u := *r, *r.URL
 		u.Path, u.RawPath = "/", ""
 		r2.URL, r = &u, &r2
 	}
-	http.ServeFileFS(w, r, fileOnlyFS{fsys}, name)
+	http.ServeFileFS(w, r, fsys, name)
 }
 
-// fileOnlyFS 包装 fs.FS 拒绝一切目录（含带 index.html 的目录），避免单文件/回退路径二次 Stat 及 TOCTOU 列目录。
-type fileOnlyFS struct{ fs.FS }
-
-func (o fileOnlyFS) Open(name string) (fs.File, error) {
-	f, err := o.FS.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	if fi, sErr := f.Stat(); sErr == nil && fi.IsDir() {
-		_ = f.Close()
-		return nil, fs.ErrNotExist
-	}
-	return f, nil
-}
-
-// noBrowseFS 包装 fs.FS 以禁止目录列表：无可用 index.html 的目录返回 ErrNotExist（或底层权限/IO 错误），
-// 同时遮蔽目录的 ReadDirFile 接口，防止 TOCTOU 下 FileServerFS 回退列目录。
-type noBrowseFS struct{ fs.FS }
-
-func (n noBrowseFS) Open(name string) (fs.File, error) {
-	f, err := n.FS.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	if fi, err := f.Stat(); err == nil && fi.IsDir() {
-		idx, err := n.FS.Open(path.Join(name, "index.html"))
-		if err != nil {
-			_ = f.Close()
-			return nil, err
-		}
-		ifi, sErr := idx.Stat()
-		_ = idx.Close()
-		if sErr != nil {
-			_ = f.Close()
-			return nil, sErr
-		}
-		if ifi.IsDir() {
-			_ = f.Close()
-			return nil, fs.ErrNotExist
-		}
-		return struct{ fs.File }{f}, nil
-	}
-	return f, nil
-}
-
-func (n noBrowseFS) Stat(name string) (fs.FileInfo, error) {
-	fi, err := fs.Stat(n.FS, name)
-	if err == nil && fi.IsDir() {
-		idx, iErr := fs.Stat(n.FS, path.Join(name, "index.html"))
-		if iErr != nil {
-			return nil, iErr
-		}
-		if idx.IsDir() {
-			return nil, fs.ErrNotExist
-		}
-	}
-	return fi, err
-}
-
-// acceptsHTML 报告 Accept 头列表中是否包含精确媒体类型 text/html（忽略参数与大小写，q 权重同 negotiate 不参与）。
-func acceptsHTML(headers []string) bool {
-	for _, h := range headers {
-		for part := range strings.SplitSeq(h, ",") {
-			if baseMedia(part) == "text/html" {
-				return true
-			}
-		}
-	}
-	return false
+func cleanFSPath(p string) string {
+	return cmp.Or(strings.TrimPrefix(path.Clean("/"+p), "/"), ".")
 }
