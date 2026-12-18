@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/baagod/mie/internal/xslices"
@@ -20,19 +21,24 @@ type StaticConfig struct {
 	Fallback string
 }
 
-// staticFS 包装 fs.FS 禁止列目录：index 为 false 时拒绝一切目录；
-// 为 true 时仅放行含可读普通文件 index.html 的目录，并遮蔽 ReadDirFile 防 TOCTOU 列目录。
+// staticFS 包装 fs.FS 统一归一打开错误并控制目录访问：browse 为 true 时原样放行；
+// 否则 index 为 false 时拒绝一切目录，为 true 时仅放行含可读普通文件 index.html 的目录，并遮蔽 ReadDirFile 防 TOCTOU 列目录。
 type staticFS struct {
 	fs.FS
-	index bool
+	browse, index bool
 }
 
-// Open 按 index 开关校验并打开目标路径：普通文件原样返回以保留 io.ReadSeeker；
-// 底层非 ErrNotExist/ErrPermission 错误经 mapNotDir 归一（如 Linux ENOTDIR）。
+// Open 校验并打开目标路径：普通文件（或 browse 模式）原样返回以保留 io.ReadSeeker/fs.ReadDirFile；
+// 底层非 ErrNotExist/ErrPermission 错误经 mapNotDir 归一（如非法文件名与 Linux ENOTDIR）。
 func (s staticFS) Open(name string) (f fs.File, err error) {
 	if f, err = s.FS.Open(name); err != nil {
 		return nil, mapNotDir(s.FS, name, err)
 	}
+
+	if s.browse {
+		return
+	}
+
 	if fi, sErr := f.Stat(); sErr != nil || fi.IsDir() {
 		if sErr == nil && s.index {
 			// 递归用 index: false 校验 index.html 必须是可读普通文件（拒绝同名 index.html/ 目录），
@@ -107,12 +113,9 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		panic("mie: Static directory pattern must not contain wildcards: " + p)
 	}
 
-	serveFS := fsys
-	if !sc.Browse {
-		serveFS = staticFS{FS: fsys, index: true}
-	}
-
+	serveFS := fs.FS(staticFS{FS: fsys, browse: sc.Browse, index: true})
 	var serve http.HandlerFunc
+
 	if sc.Fallback != "" {
 		// 注册期预装箱 fileFS（index: false 禁止 Fallback 指向目录）。
 		fallback, fileFS := cleanFSPath(sc.Fallback), fs.FS(staticFS{FS: fsys})
@@ -123,11 +126,6 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			if !hasUnsafeRawPath(req.URL) {
 				name = cleanFSPath(req.URL.Path)
 				f, openErr = serveFS.Open(name)
-				// Browse: false 时 serveFS 为 staticFS，已在 Open 内调用 mapNotDir；
-				// Browse: true 时 serveFS 为裸 fsys，需在此补归一 ENOTDIR，否则无法触发 SPA 回退且会漏 500。
-				if sc.Browse {
-					openErr = mapNotDir(fsys, name, openErr)
-				}
 			}
 			if errors.Is(openErr, fs.ErrNotExist) {
 				// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
@@ -202,12 +200,18 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 	})
 }
 
-// mapNotDir 在底层 Open 返回非 ErrNotExist/ErrPermission 错误时，按 net/http 规则自顶向下检查路径前缀是否含普通文件（如 Linux ENOTDIR），命中则归一为 fs.ErrNotExist。
+// mapNotDir 在底层 Open 返回非 ErrNotExist/ErrPermission 错误时，将非法本地路径（filepath.Localize 或 fs.ErrInvalid）
+// 及含普通文件前缀的路径（如 Linux ENOTDIR）归一为 fs.ErrNotExist；真实 IO 错误原样透传。
 // 不变量：name 已由 cleanFSPath 规范化（无首尾 "/" 与 ".."），故可按 "/" 下标零分配切片；任一前缀 Stat 报错立即透传原错，避免深路径 Stat 放大。
 func mapNotDir(fsys fs.FS, name string, err error) error {
-	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return err
 	}
+
+	if _, lErr := filepath.Localize(name); lErr != nil || errors.Is(err, fs.ErrInvalid) {
+		return fs.ErrNotExist
+	}
+
 	for i := range len(name) {
 		if name[i] == '/' {
 			if fi, sErr := fs.Stat(fsys, name[:i]); sErr != nil {
@@ -217,6 +221,7 @@ func mapNotDir(fsys fs.FS, name string, err error) error {
 			}
 		}
 	}
+
 	return err
 }
 
