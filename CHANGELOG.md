@@ -6,7 +6,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Added
 
-- **新增 `Router.Static`、`TypedRouter.Static` 与 `StaticConfig`，支持基于 `fs.FS` 的静态目录与单文件路由。** 签名统一为 `Static(pattern string, fsys fs.FS, file string, cfg ...StaticConfig)`，传入 `nil` 文件系统、超过 1 个 `StaticConfig` 或在单文件模式传入非零 `StaticConfig` 时在注册期 panic。`file` 为 `""` 时进入目录模式：自动补齐末尾 `/`、禁止路径前缀含 `{}` 通配符；默认关闭无 `index.html` 的目录列表（返回 404，放行含 `index.html` 的目录时遮蔽 `fs.ReadDirFile` 防 TOCTOU 退化列目录，并透传 `index.html` 权限或 IO 错误）；支持 `StaticConfig{Browse: true}` 开启目录列表，以及 `StaticConfig{Fallback: "index.html"}` 启用 SPA History 回退（仅匹配显式 `Accept: text/html`、拒绝目录，无论回退 200 HTML 还是返回 404 均附加 `Vary: Accept` 防代理串缓存）。路径处理拦截 `RawPath` 非常规转义造成的双视图分歧（含编码斜杠或解码出 `./..` 与空段时直接按不存在处理，防绕过与存在性侧信道），按逐段解码前缀裁剪 `URL.Path`、按原始 `/` 段数裁剪 `URL.RawPath` 保留后缀 `%2F` 防护，并将跨平台非法路径与非目录前缀错误（`filepath.Localize`、`fs.ErrInvalid`、POSIX `ENAMETOOLONG`、Windows `ERROR_INVALID_NAME=123` / `ERROR_FILENAME_EXCED_RANGE=206` 及文件前缀 `ENOTDIR`）归一为 404 或 SPA 回退，真实权限（403）与 IO（500）错误原样透传。`file` 非空时进入单文件模式：优先复用 `stat` 句柄直走 `http.ServeContent`，非 `io.ReadSeeker` 时回落 `http.ServeFileFS`（仅在路径以 `/index.html` 结尾或含 `..` 时在请求副本上重置路径以跳过 301/400 陷阱）。两种模式均通过 `Get` 注册（原生支持 `GET`/`HEAD` 与 `405`）、继承当前路由与 `Group` 中间件且不改写原始 `Ctx.R.URL`；生产环境建议仅挂载公开资源目录并传入 `embed.FS` 或 `os.Root.FS`。
+- **新增 `Router.Static`、`TypedRouter.Static` 与 `StaticConfig`，支持基于 `fs.FS` 的静态目录与单文件路由。** 签名统一为 `Static(pattern string, fsys fs.FS, file string, cfg ...StaticConfig)`，传入 `nil` 文件系统、超过 1 个 `StaticConfig` 或在单文件模式传入非零 `StaticConfig` 时在注册期 panic。目录模式（`file == ""`）自动补齐末尾 `/` 并禁止前缀含 `{}` 通配符，默认关闭无 `index.html` 的目录列表（返回 404，放行含 `index.html` 的目录时防 TOCTOU 退化列目录，并透传 `index.html` 权限或 IO 错误）；可通过 `StaticConfig{Browse: true}` 开启目录列表，或通过 `StaticConfig{Fallback: "index.html"}` 开启 SPA 回退（仅匹配显式 `Accept: text/html`、拒绝目录，无论回退 200 还是返回 404 均附带 `Vary: Accept`）。路径层拦截 `RawPath` 非常规转义造成的双视图绕过（含编码斜杠、`.`、`..` 或空段时按不存在处理），支持编码前缀正确裁剪，并将跨平台非法路径与非目录前缀错误（含 `fs.ErrInvalid`、超长文件名、Windows 非法字符与 `ENOTDIR`）归一为 404 或 SPA 回退，真实权限（403）与 IO（500）错误原样透传。单文件模式（`file != ""`）直接返回目标文件，请求路径以 `/index.html` 结尾或含 `..` 时不会触发 301 或 400。两种模式均通过 `Get` 注册（支持 `GET`/`HEAD`、`405` 与同组中间件）且不改写原始 `Ctx.R.URL`；生产环境建议仅挂载公开资源目录并传入 `embed.FS` 或 `os.Root.FS`。
 
 ### Changed
 
@@ -14,7 +14,7 @@ mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepac
 
 ### Fixed
 
-- **`Accept` 头解析支持参数双引号内的逗号与转义引号。** 此前 `negotiate` 直接按 `,` 切分 `Accept` 头，媒体类型参数双引号内包含逗号或 `"` 转义（如 `text/plain;foo="a,b", application/json`）时会被错误截断，影响内容协商与 `Static` SPA 回退判断。现在改由引号感知的 `nextAccept` 拆分媒体段，仅在双引号外按逗号分段并跳过引号内的转义字符。
+- **`Accept` 头解析支持参数双引号内的逗号与转义引号。** 此前 `negotiate` 直接按 `,` 切分 `Accept` 头，媒体类型参数双引号内包含逗号或 `"` 转义（如 `text/plain;foo="a,b", application/json`）时会被错误截断，影响内容协商与 `Static` SPA 回退判断。现在改为引号感知拆分媒体段，仅在双引号外按逗号分段并跳过引号内的转义字符。
 
 ## [0.20.0] - 2026-12-18
 
