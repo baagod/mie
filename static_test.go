@@ -328,6 +328,9 @@ func (n nonSeekerFS) Open(name string) (fs.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	if rdf, ok := f.(fs.ReadDirFile); ok {
+		return struct{ fs.ReadDirFile }{rdf}, nil
+	}
 	return struct{ fs.File }{f}, nil
 }
 
@@ -508,7 +511,7 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	statIOFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: errors.New("disk io")}
 	statMissingParentFS := &permDeniedFS{fsys: docsBase, denied: "missing/sub", err: errors.New("disk io")}
 	permSubFS := &permDeniedFS{fsys: docsBase, denied: "index.html/sub"}
-	toctouFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: fs.ErrNotExist, after: 1}
+	toctouFS := nonSeekerFS{&permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: fs.ErrNotExist, after: 2}}
 
 	rErr := New()
 	rErr.Static("/closed", statOKFS, "")
@@ -555,7 +558,7 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		}
 	}
 
-	// 4. 默认目录模式、SPA 回退模式与单文件模式命中普通文件均只做 1 次 Open、0 次额外 fs.Stat。
+	// 4. 默认目录模式、SPA 回退模式与单文件模式命中普通文件均只做 1 次 Open、1 次 f.Stat()、0 次额外 fs.Stat。
 	cfs := &countFS{fsys: dirFS}
 	rCount := New()
 	rCount.Static("/closed", cfs, "")
@@ -565,26 +568,19 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
 		rec := httptest.NewRecorder()
 		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
-		if rec.Code != http.StatusOK || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 {
-			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d, want 200 opens=1 closes=1 stats=0", target, rec.Code, cfs.opens, cfs.closes, cfs.stats)
-		}
-		if (target == "/spa/app.js" || target == "/one") && cfs.fileStats != 1 {
-			t.Fatalf("GET %s: fileStats=%d, want 1", target, cfs.fileStats)
+		if rec.Code != http.StatusOK || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 || cfs.fileStats != 1 {
+			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=1 closes=1 stats=0 fileStats=1", target, rec.Code, cfs.opens, cfs.closes, cfs.stats, cfs.fileStats)
 		}
 	}
-	// 默认目录入口由 FileServerFS 走 3 次 Open；SPA 目录入口在 openStat 直接交付已打开的 index.html 句柄，
+	// 默认目录与 SPA 目录入口均在 stat 直接交付已打开的 index.html 句柄，
 	// 仅需 2 次 Open、2 次 f.Stat() 且零堆逃逸；普通文件误带斜杠与无斜杠目录仍交由 fsHandler 返回 301。
-	cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
-	recClosedIdx := httptest.NewRecorder()
-	rCount.ServeHTTP(recClosedIdx, httptest.NewRequest(http.MethodGet, "/closed/withidx/", nil))
-	if recClosedIdx.Code != http.StatusOK || cfs.opens != 3 || cfs.closes != 3 || cfs.stats != 0 {
-		t.Fatalf("GET /closed/withidx/: status=%d opens=%d closes=%d stats=%d, want 200 opens=3 closes=3 stats=0", recClosedIdx.Code, cfs.opens, cfs.closes, cfs.stats)
-	}
-	cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
-	recSPAIdx := httptest.NewRecorder()
-	rCount.ServeHTTP(recSPAIdx, httptest.NewRequest(http.MethodGet, "/spa/withidx/", nil))
-	if recSPAIdx.Code != http.StatusOK || cfs.opens != 2 || cfs.closes != 2 || cfs.stats != 0 || cfs.fileStats != 2 {
-		t.Fatalf("GET /spa/withidx/: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=2 closes=2 stats=0 fileStats=2", recSPAIdx.Code, cfs.opens, cfs.closes, cfs.stats, cfs.fileStats)
+	for _, target := range []string{"/closed/withidx/", "/spa/withidx/"} {
+		cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
+		rec := httptest.NewRecorder()
+		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusOK || cfs.opens != 2 || cfs.closes != 2 || cfs.stats != 0 || cfs.fileStats != 2 {
+			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=2 closes=2 stats=0 fileStats=2", target, rec.Code, cfs.opens, cfs.closes, cfs.stats, cfs.fileStats)
+		}
 	}
 	spaRootCFS := &countFS{fsys: spaFS}
 	rRootCount := New()
@@ -726,6 +722,7 @@ func TestRouterStaticUnsafeRawPath(t *testing.T) {
 	r := New()
 	r.Static("/", fsys, "", StaticConfig{Fallback: "index.html"})
 	r.Static("/assets", fsys, "")
+	r.Static("/browse", fsys, "", StaticConfig{Browse: true})
 	r.Static("/a%2Fb", fsys, "")
 	r.Group("/admin").Use(func(c *Ctx, _ struct{}) error {
 		return NewError(http.StatusForbidden, "forbidden")
@@ -748,6 +745,7 @@ func TestRouterStaticUnsafeRawPath(t *testing.T) {
 		{"/%2E/", "text/html", http.StatusOK, "SPA"},
 		{"/search/a%2Fb", "text/html", http.StatusOK, "SPA"},
 		{"/assets/sub%2Fapp.js", "", http.StatusNotFound, ""},
+		{"/browse/sub%2Fapp.js", "", http.StatusNotFound, ""},
 		{"/assets/sub/%2E%2E/app.js", "", http.StatusNotFound, ""},
 		{"/a%2Fb/sub/%2E%2E/app.js", "", http.StatusNotFound, ""},
 		{"/100%25.txt", "", http.StatusOK, "PCT"},

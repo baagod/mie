@@ -115,8 +115,8 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 	sfs := staticFS{FS: fsys, browse: sc.Browse, index: true}
 	fsHandler := http.FileServerFS(sfs).ServeHTTP
 
-	if sc.Fallback != "" {
-		// index: false 禁止 Fallback 指向目录。
+	if !sc.Browse || sc.Fallback != "" {
+		// index: false 禁止 Fallback 指向目录；默认目录模式与 SPA 共用 stat + ServeContent 直出快路径。
 		fallback, fileFS := cleanFSPath(sc.Fallback), staticFS{FS: fsys}
 		serve = func(w http.ResponseWriter, req *http.Request) {
 			f, fi, openErr := fs.File(nil), fs.FileInfo(nil), fs.ErrNotExist
@@ -125,36 +125,38 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			if !hasUnsafeRawPath(req.URL) {
 				f, fi, openErr = sfs.stat(cleanFSPath(req.URL.Path), strings.HasSuffix(req.URL.Path, "/"))
 			}
-			if errors.Is(openErr, fs.ErrNotExist) {
-				// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
-				// 仅匹配显式 text/html（不匹配 */*，同 negotiate 忽略 q 权重），防止缺失 .js/.css 或 API 路径误返回 200 HTML。
-				w.Header().Add(HeaderVary, HeaderAccept)
-				for _, hdr := range req.Header[HeaderAccept] {
-					for media, rest := "", hdr; rest != ""; {
-						if media, rest = nextAccept(rest); media == "text/html" {
-							fileFS.serveFile(w, req, fallback)
-							return
-						}
-					}
-				}
-				http.NotFound(w, req)
-				return
-			}
-			if openErr != nil {
-				writeFSError(w, openErr)
-				return
-			}
-			// 命中普通文件或目录入口 index.html 时直接复用预检句柄与 fi 走 ServeContent（零逃逸、不二次 Open/Stat）；
-			// 其余（*/index.html、Browse 列目录、无斜杠目录或普通文件误带斜杠重定向）交给 fsHandler。
-			if fi != nil && !strings.HasSuffix(req.URL.Path, "/index.html") {
-				if rs, ok := f.(io.ReadSeeker); ok {
+
+			if openErr == nil {
+				// 命中普通文件或目录入口 index.html 时直接复用预检句柄与 fi 走 ServeContent（零逃逸、不二次 Open/Stat）；
+				// 其余（*/index.html、Browse 列目录、无斜杠目录或普通文件误带斜杠重定向）交给 fsHandler。
+				if rs, ok := f.(io.ReadSeeker); ok && fi != nil && !strings.HasSuffix(req.URL.Path, "/index.html") {
 					defer f.Close()
 					http.ServeContent(w, req, fi.Name(), fi.ModTime(), rs)
 					return
 				}
+				_ = f.Close()
+				fsHandler(w, req)
+				return
 			}
-			_ = f.Close()
-			fsHandler(w, req)
+
+			if sc.Fallback == "" || !errors.Is(openErr, fs.ErrNotExist) {
+				writeFSError(w, openErr)
+				return
+			}
+
+			// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
+			// 仅匹配显式 text/html（不匹配 */*，同 negotiate 忽略 q 权重），防止缺失 .js/.css 或 API 路径误返回 200 HTML。
+			w.Header().Add(HeaderVary, HeaderAccept)
+			for _, hdr := range req.Header[HeaderAccept] {
+				for media, rest := "", hdr; rest != ""; {
+					if media, rest = nextAccept(rest); media == "text/html" {
+						fileFS.serveFile(w, req, fallback)
+						return
+					}
+				}
+			}
+
+			http.NotFound(w, req)
 		}
 	} else {
 		serve = func(w http.ResponseWriter, req *http.Request) {
