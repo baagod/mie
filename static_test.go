@@ -355,8 +355,6 @@ func (s statErrFS) Open(name string) (fs.File, error) {
 }
 
 func TestRouterStaticBrowseAndFallback(t *testing.T) {
-	// 1. 默认禁用目录列表：无 index.html 的根目录和子目录均返回 404，有 index.html 的正常返回 200；
-	// 同名 index.html 目录不泄露目录列表。
 	dirFS := fstest.MapFS{
 		"app.js":                      {Data: []byte("js")},
 		"sub/hello.txt":               {Data: []byte("hello")},
@@ -364,37 +362,6 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		"diridx/index.html/nested.go": {Data: []byte("x")},
 	}
 
-	r := New()
-	r.Static("/closed", dirFS, "")
-	r.Static("/open", dirFS, "", StaticConfig{Browse: true})
-
-	for _, tc := range []struct {
-		path     string
-		status   int
-		contains string
-	}{
-		{"/closed/", http.StatusNotFound, ""},
-		{"/closed/sub/", http.StatusNotFound, ""},
-		{"/closed/sub", http.StatusNotFound, ""},
-		{"/closed/diridx/", http.StatusNotFound, ""},
-		{"/closed/withidx", http.StatusMovedPermanently, ""},
-		{"/closed/withidx/", http.StatusOK, "<h1>idx</h1>"},
-		{"/closed/app.js", http.StatusOK, "js"},
-		{"/open/", http.StatusOK, "app.js"},
-		{"/open/sub/", http.StatusOK, "hello.txt"},
-	} {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
-		if rec.Code != tc.status {
-			t.Fatalf("GET %s: status=%d, want %d (body=%q)", tc.path, rec.Code, tc.status, rec.Body.String())
-		}
-		if tc.contains != "" && !strings.Contains(rec.Body.String(), tc.contains) {
-			t.Fatalf("GET %s: body=%q, want substring %q", tc.path, rec.Body.String(), tc.contains)
-		}
-	}
-
-	// 2. SPA Fallback 模式：已有文件原样返回，缺失路径与无 index.html 的子目录回退到 Fallback，
-	// 缺失的 */index.html 路径不触发 301 重定向，原始 c.R.URL 不被改写，权限错误返回 403 不误回退。
 	spaFS := &permDeniedFS{
 		fsys: fstest.MapFS{
 			"index.html":    {Data: []byte("<h1>SPA</h1>")},
@@ -405,309 +372,362 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		denied: "secret.txt",
 	}
 
-	rSPA := New()
-	rSPA.Use(func(c *Ctx, _ struct{}) error {
-		wantPath, wantRaw := c.R.URL.Path, c.R.URL.RawPath
-		err := c.Next()
-		if err != nil {
-			t.Errorf("Static returned non-nil error for %s: %v", c.R.URL.Path, err)
+	// 1. 默认禁用目录列表：无 index.html 的根目录和子目录均返回 404，有 index.html 的正常返回 200；
+	// 同名 index.html 目录不泄露目录列表。
+	t.Run("default_and_browse", func(t *testing.T) {
+		r := New()
+		r.Static("/closed", dirFS, "")
+		r.Static("/open", dirFS, "", StaticConfig{Browse: true})
+
+		for _, tc := range []struct {
+			path     string
+			status   int
+			contains string
+		}{
+			{"/closed/", http.StatusNotFound, ""},
+			{"/closed/sub/", http.StatusNotFound, ""},
+			{"/closed/sub", http.StatusNotFound, ""},
+			{"/closed/diridx/", http.StatusNotFound, ""},
+			{"/closed/withidx", http.StatusMovedPermanently, ""},
+			{"/closed/withidx/", http.StatusOK, "<h1>idx</h1>"},
+			{"/closed/app.js", http.StatusOK, "js"},
+			{"/open/", http.StatusOK, "app.js"},
+			{"/open/sub/", http.StatusOK, "hello.txt"},
+		} {
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			if rec.Code != tc.status {
+				t.Fatalf("GET %s: status=%d, want %d (body=%q)", tc.path, rec.Code, tc.status, rec.Body.String())
+			}
+			if tc.contains != "" && !strings.Contains(rec.Body.String(), tc.contains) {
+				t.Fatalf("GET %s: body=%q, want substring %q", tc.path, rec.Body.String(), tc.contains)
+			}
 		}
-		if c.R.URL.Path != wantPath || c.R.URL.RawPath != wantRaw {
-			t.Errorf("Fallback mutated c.R.URL: got (%q, %q), want (%q, %q)",
-				c.R.URL.Path, c.R.URL.RawPath, wantPath, wantRaw)
-		}
-		return err
 	})
-	rSPA.Static("/app", spaFS, "", StaticConfig{Fallback: "index.html"})
-	rSPA.Static("/custom", spaFS, "", StaticConfig{Fallback: "app.html"})
-	rSPA.Static("/browse-spa", spaFS, "", StaticConfig{Browse: true, Fallback: "index.html"})
-	rSPA.Static("/broken", spaFS, "", StaticConfig{Fallback: "missing.html"})
-	rSPA.Static("/dir-fb", spaFS, "", StaticConfig{Fallback: "empty"})
-	rSPA.Static("/dot-fb", spaFS, "", StaticConfig{Fallback: "."})
-	rSPA.Static("/file-is-dir", spaFS, "empty")
 
-	for _, tc := range []struct {
-		method   string
-		path     string
-		accept   string
-		status   int
-		contains string
-	}{
-		{http.MethodGet, "/app/", "", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodGet, "/app/assets/app.js", "", http.StatusOK, "bundle"},
-		{http.MethodGet, "/app/users/42", "text/html,application/xhtml+xml", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodGet, "/app/users/42", "TEXT/HTML", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodHead, "/app/users/42", "text/html", http.StatusOK, ""},
-		{http.MethodGet, "/app/api/typo", "application/json", http.StatusNotFound, ""},
-		{http.MethodGet, "/app/assets/missing.js", "", http.StatusNotFound, ""},
-		{http.MethodGet, "/app/empty", "text/html", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodGet, "/app/empty/", "text/html", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodGet, "/app/missing/index.html", "text/html", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodGet, "/app/secret.txt", "text/html", http.StatusForbidden, ""},
-		{http.MethodGet, "/custom/dashboard", "text/html", http.StatusOK, "<h1>APP</h1>"},
-		{http.MethodGet, "/browse-spa/empty/", "", http.StatusOK, "a.txt"},
-		{http.MethodGet, "/browse-spa/users/42", "text/html", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodGet, "/broken/users/42", "text/html", http.StatusNotFound, ""},
-		{http.MethodGet, "/dir-fb/users/42", "text/html", http.StatusNotFound, ""},
-		{http.MethodGet, "/dot-fb/users/42", "text/html", http.StatusNotFound, ""},
-		{http.MethodGet, "/file-is-dir", "", http.StatusNotFound, ""},
-	} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(tc.method, tc.path, nil)
-		if tc.accept != "" {
-			req.Header.Set("Accept", tc.accept)
-		}
-		rSPA.ServeHTTP(rec, req)
-		if rec.Code != tc.status {
-			t.Fatalf("%s %s: status=%d, want %d (body=%q)", tc.method, tc.path, rec.Code, tc.status, rec.Body.String())
-		}
-		if tc.contains != "" && !strings.Contains(rec.Body.String(), tc.contains) {
-			t.Fatalf("%s %s: body=%q, want substring %q", tc.method, tc.path, rec.Body.String(), tc.contains)
-		}
-		if tc.method == http.MethodHead && rec.Body.Len() != 0 {
-			t.Fatalf("HEAD %s: expected empty body, got %q", tc.path, rec.Body.String())
-		}
-	}
+	// 2. SPA Fallback 模式：已有文件原样返回，缺失路径与无 index.html 的子目录回退到 Fallback，
+	// 缺失的 */index.html 路径不触发 301 重定向，原始 c.R.URL 不被改写，权限错误返回 403 不误回退。
+	t.Run("spa_fallback", func(t *testing.T) {
+		rSPA := New()
+		rSPA.Use(func(c *Ctx, _ struct{}) error {
+			wantPath, wantRaw := c.R.URL.Path, c.R.URL.RawPath
+			err := c.Next()
+			if err != nil {
+				t.Errorf("Static returned non-nil error for %s: %v", c.R.URL.Path, err)
+			}
+			if c.R.URL.Path != wantPath || c.R.URL.RawPath != wantRaw {
+				t.Errorf("Fallback mutated c.R.URL: got (%q, %q), want (%q, %q)",
+					c.R.URL.Path, c.R.URL.RawPath, wantPath, wantRaw)
+			}
+			return err
+		})
+		rSPA.Static("/app", spaFS, "", StaticConfig{Fallback: "index.html"})
+		rSPA.Static("/custom", spaFS, "", StaticConfig{Fallback: "app.html"})
+		rSPA.Static("/browse-spa", spaFS, "", StaticConfig{Browse: true, Fallback: "index.html"})
+		rSPA.Static("/broken", spaFS, "", StaticConfig{Fallback: "missing.html"})
+		rSPA.Static("/dir-fb", spaFS, "", StaticConfig{Fallback: "empty"})
+		rSPA.Static("/dot-fb", spaFS, "", StaticConfig{Fallback: "."})
+		rSPA.Static("/file-is-dir", spaFS, "empty")
 
-	// SPA 回退分支必须带 Vary: Accept（无论 200 还是 404），且支持多行 Accept；已存在静态资源不加 Vary。
-	for _, tc := range []struct {
-		path     string
-		accepts  []string
-		status   int
-		wantVary string
-	}{
-		{"/app/assets/app.js", nil, http.StatusOK, ""},
-		{"/app/users/42", []string{"application/xhtml+xml", "text/html"}, http.StatusOK, HeaderAccept},
-		{"/app/api/typo", []string{"application/json"}, http.StatusNotFound, HeaderAccept},
-		{"/app/users/42", []string{`application/json; profile="text/html"`}, http.StatusNotFound, HeaderAccept},
-		{"/app/users/42", []string{"application/vnd.text/html+json"}, http.StatusNotFound, HeaderAccept},
-		{"/app/users/42", []string{`application/json;foo="x, text/html;q=0.5"`}, http.StatusNotFound, HeaderAccept},
-		{"/app/users/42", []string{`application/json;foo="a\", text/html;q=1"`}, http.StatusNotFound, HeaderAccept},
-		{"/app/users/42", []string{`application/json;foo="a\"b", text/html`}, http.StatusOK, HeaderAccept},
-		{"/app/users/42", []string{`application/json;foo="x, y", text/html`}, http.StatusOK, HeaderAccept},
-		{"/app/users/42", []string{`application/json;foo="a\\", text/html`}, http.StatusOK, HeaderAccept},
-		{"/app/users/42", []string{"text/html;q=0"}, http.StatusOK, HeaderAccept},
-		{"/app/users/42", []string{"text/html; charset=utf-8"}, http.StatusOK, HeaderAccept},
-	} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-		for _, a := range tc.accepts {
-			req.Header.Add(HeaderAccept, a)
+		for _, tc := range []struct {
+			method   string
+			path     string
+			accept   string
+			status   int
+			contains string
+		}{
+			{http.MethodGet, "/app/", "", http.StatusOK, "<h1>SPA</h1>"},
+			{http.MethodGet, "/app/assets/app.js", "", http.StatusOK, "bundle"},
+			{http.MethodGet, "/app/users/42", "text/html,application/xhtml+xml", http.StatusOK, "<h1>SPA</h1>"},
+			{http.MethodGet, "/app/users/42", "TEXT/HTML", http.StatusOK, "<h1>SPA</h1>"},
+			{http.MethodHead, "/app/users/42", "text/html", http.StatusOK, ""},
+			{http.MethodGet, "/app/api/typo", "application/json", http.StatusNotFound, ""},
+			{http.MethodGet, "/app/assets/missing.js", "", http.StatusNotFound, ""},
+			{http.MethodGet, "/app/empty", "text/html", http.StatusOK, "<h1>SPA</h1>"},
+			{http.MethodGet, "/app/empty/", "text/html", http.StatusOK, "<h1>SPA</h1>"},
+			{http.MethodGet, "/app/missing/index.html", "text/html", http.StatusOK, "<h1>SPA</h1>"},
+			{http.MethodGet, "/app/secret.txt", "text/html", http.StatusForbidden, ""},
+			{http.MethodGet, "/custom/dashboard", "text/html", http.StatusOK, "<h1>APP</h1>"},
+			{http.MethodGet, "/browse-spa/empty/", "", http.StatusOK, "a.txt"},
+			{http.MethodGet, "/browse-spa/users/42", "text/html", http.StatusOK, "<h1>SPA</h1>"},
+			{http.MethodGet, "/broken/users/42", "text/html", http.StatusNotFound, ""},
+			{http.MethodGet, "/dir-fb/users/42", "text/html", http.StatusNotFound, ""},
+			{http.MethodGet, "/dot-fb/users/42", "text/html", http.StatusNotFound, ""},
+			{http.MethodGet, "/file-is-dir", "", http.StatusNotFound, ""},
+		} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.accept != "" {
+				req.Header.Set("Accept", tc.accept)
+			}
+			rSPA.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("%s %s: status=%d, want %d (body=%q)", tc.method, tc.path, rec.Code, tc.status, rec.Body.String())
+			}
+			if tc.contains != "" && !strings.Contains(rec.Body.String(), tc.contains) {
+				t.Fatalf("%s %s: body=%q, want substring %q", tc.method, tc.path, rec.Body.String(), tc.contains)
+			}
+			if tc.method == http.MethodHead && rec.Body.Len() != 0 {
+				t.Fatalf("HEAD %s: expected empty body, got %q", tc.path, rec.Body.String())
+			}
 		}
-		rSPA.ServeHTTP(rec, req)
-		if rec.Code != tc.status || rec.Header().Get(HeaderVary) != tc.wantVary {
-			t.Fatalf("GET %s accepts=%q: status=%d Vary=%q, want %d %q", tc.path, tc.accepts, rec.Code, rec.Header().Get(HeaderVary), tc.status, tc.wantVary)
+
+		// SPA 回退分支必须带 Vary: Accept（无论 200 还是 404），且支持多行 Accept；已存在静态资源不加 Vary。
+		for _, tc := range []struct {
+			path     string
+			accepts  []string
+			status   int
+			wantVary string
+		}{
+			{"/app/assets/app.js", nil, http.StatusOK, ""},
+			{"/app/users/42", []string{"application/xhtml+xml", "text/html"}, http.StatusOK, HeaderAccept},
+			{"/app/api/typo", []string{"application/json"}, http.StatusNotFound, HeaderAccept},
+			{"/app/users/42", []string{`application/json; profile="text/html"`}, http.StatusNotFound, HeaderAccept},
+			{"/app/users/42", []string{"application/vnd.text/html+json"}, http.StatusNotFound, HeaderAccept},
+			{"/app/users/42", []string{`application/json;foo="x, text/html;q=0.5"`}, http.StatusNotFound, HeaderAccept},
+			{"/app/users/42", []string{`application/json;foo="a\", text/html;q=1"`}, http.StatusNotFound, HeaderAccept},
+			{"/app/users/42", []string{`application/json;foo="a\"b", text/html`}, http.StatusOK, HeaderAccept},
+			{"/app/users/42", []string{`application/json;foo="x, y", text/html`}, http.StatusOK, HeaderAccept},
+			{"/app/users/42", []string{`application/json;foo="a\\", text/html`}, http.StatusOK, HeaderAccept},
+			{"/app/users/42", []string{"text/html;q=0"}, http.StatusOK, HeaderAccept},
+			{"/app/users/42", []string{"text/html; charset=utf-8"}, http.StatusOK, HeaderAccept},
+		} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			for _, a := range tc.accepts {
+				req.Header.Add(HeaderAccept, a)
+			}
+			rSPA.ServeHTTP(rec, req)
+			if rec.Code != tc.status || rec.Header().Get(HeaderVary) != tc.wantVary {
+				t.Fatalf("GET %s accepts=%q: status=%d Vary=%q, want %d %q", tc.path, tc.accepts, rec.Code, rec.Header().Get(HeaderVary), tc.status, tc.wantVary)
+			}
 		}
-	}
+	})
 
 	// 3. index.html 不可读时不回退目录列表，Stat 权限/IO 错误按 403/500 透传而非伪装 404 或 SPA。
-	docsBase := fstest.MapFS{
-		"index.html":      {Data: []byte("<h1>SPA</h1>")},
-		"docs/index.html": {Data: []byte("<h1>docs</h1>")},
-		"docs/secret.txt": {Data: []byte("secret")},
-	}
-	statOKFS := statOKOpenDeniedFS{fsys: docsBase, denied: "docs/index.html"}
-	statPermFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html"}
-	statIOFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: errors.New("disk io")}
-	statMissingParentFS := &permDeniedFS{fsys: docsBase, denied: "missing/sub", err: errors.New("disk io")}
-	permSubFS := &permDeniedFS{fsys: docsBase, denied: "index.html/sub"}
-	toctouFS := nonSeekerFS{&permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: fs.ErrNotExist, after: 2}}
+	t.Run("error_propagation", func(t *testing.T) {
+		docsBase := fstest.MapFS{
+			"index.html":      {Data: []byte("<h1>SPA</h1>")},
+			"docs/index.html": {Data: []byte("<h1>docs</h1>")},
+			"docs/secret.txt": {Data: []byte("secret")},
+		}
+		statOKFS := statOKOpenDeniedFS{fsys: docsBase, denied: "docs/index.html"}
+		statPermFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html"}
+		statIOFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: errors.New("disk io")}
+		statMissingParentFS := &permDeniedFS{fsys: docsBase, denied: "missing/sub", err: errors.New("disk io")}
+		permSubFS := &permDeniedFS{fsys: docsBase, denied: "index.html/sub"}
+		toctouFS := nonSeekerFS{&permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: fs.ErrNotExist, after: 2}}
 
-	rErr := New()
-	rErr.Static("/closed", statOKFS, "")
-	rErr.Static("/spa", statOKFS, "", StaticConfig{Fallback: "index.html"})
-	rErr.Static("/perm-closed", statPermFS, "")
-	rErr.Static("/perm-spa", statPermFS, "", StaticConfig{Fallback: "index.html"})
-	rErr.Static("/io-closed", statIOFS, "")
-	rErr.Static("/io-parent", statMissingParentFS, "")
-	rErr.Static("/perm-sub", permSubFS, "")
-	rErr.Static("/toctou", toctouFS, "")
-	statFailFS := statErrFS{FS: dirFS, err: errors.New("stat io fail")}
-	rErr.Static("/stat-err-closed", statFailFS, "")
-	rErr.Static("/stat-err-spa", statFailFS, "", StaticConfig{Fallback: "index.html"})
+		rErr := New()
+		rErr.Static("/closed", statOKFS, "")
+		rErr.Static("/spa", statOKFS, "", StaticConfig{Fallback: "index.html"})
+		rErr.Static("/perm-closed", statPermFS, "")
+		rErr.Static("/perm-spa", statPermFS, "", StaticConfig{Fallback: "index.html"})
+		rErr.Static("/io-closed", statIOFS, "")
+		rErr.Static("/io-parent", statMissingParentFS, "")
+		rErr.Static("/perm-sub", permSubFS, "")
+		rErr.Static("/toctou", toctouFS, "")
+		statFailFS := statErrFS{FS: dirFS, err: errors.New("stat io fail")}
+		rErr.Static("/stat-err-closed", statFailFS, "")
+		rErr.Static("/stat-err-spa", statFailFS, "", StaticConfig{Fallback: "index.html"})
 
-	for _, tc := range []struct {
-		path   string
-		accept string
-		status int
-	}{
-		{"/closed/docs/", "", http.StatusForbidden},
-		{"/closed/docs", "", http.StatusForbidden},
-		{"/spa/docs/", "text/html", http.StatusForbidden},
-		{"/perm-closed/docs/", "", http.StatusForbidden},
-		{"/perm-spa/docs/", "text/html", http.StatusForbidden},
-		{"/perm-spa/docs/", "application/json", http.StatusForbidden},
-		{"/io-closed/docs/", "", http.StatusInternalServerError},
-		{"/io-parent/missing/sub", "", http.StatusInternalServerError},
-		{"/perm-sub/index.html/sub", "", http.StatusForbidden},
-		{"/toctou/docs/", "", http.StatusInternalServerError},
-		{"/stat-err-closed/app.js", "", http.StatusInternalServerError},
-		{"/stat-err-spa/app.js", "text/html", http.StatusInternalServerError},
-	} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-		if tc.accept != "" {
-			req.Header.Set(HeaderAccept, tc.accept)
+		for _, tc := range []struct {
+			path   string
+			accept string
+			status int
+		}{
+			{"/closed/docs/", "", http.StatusForbidden},
+			{"/closed/docs", "", http.StatusForbidden},
+			{"/spa/docs/", "text/html", http.StatusForbidden},
+			{"/perm-closed/docs/", "", http.StatusForbidden},
+			{"/perm-spa/docs/", "text/html", http.StatusForbidden},
+			{"/perm-spa/docs/", "application/json", http.StatusForbidden},
+			{"/io-closed/docs/", "", http.StatusInternalServerError},
+			{"/io-parent/missing/sub", "", http.StatusInternalServerError},
+			{"/perm-sub/index.html/sub", "", http.StatusForbidden},
+			{"/toctou/docs/", "", http.StatusInternalServerError},
+			{"/stat-err-closed/app.js", "", http.StatusInternalServerError},
+			{"/stat-err-spa/app.js", "text/html", http.StatusInternalServerError},
+		} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			if tc.accept != "" {
+				req.Header.Set(HeaderAccept, tc.accept)
+			}
+			rErr.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("GET %s accept=%q: status=%d, want %d (body=%q)", tc.path, tc.accept, rec.Code, tc.status, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "secret.txt") || strings.Contains(rec.Body.String(), "<h1>SPA</h1>") {
+				t.Fatalf("GET %s leaked listing or SPA fallback: %q", tc.path, rec.Body.String())
+			}
 		}
-		rErr.ServeHTTP(rec, req)
-		if rec.Code != tc.status {
-			t.Fatalf("GET %s accept=%q: status=%d, want %d (body=%q)", tc.path, tc.accept, rec.Code, tc.status, rec.Body.String())
-		}
-		if strings.Contains(rec.Body.String(), "secret.txt") || strings.Contains(rec.Body.String(), "<h1>SPA</h1>") {
-			t.Fatalf("GET %s leaked listing or SPA fallback: %q", tc.path, rec.Body.String())
-		}
-	}
+	})
 
 	// 4. 默认目录模式、SPA 回退模式与单文件模式命中普通文件均只做 1 次 Open、1 次 f.Stat()、0 次额外 fs.Stat。
-	cfs := &countFS{fsys: dirFS}
-	rCount := New()
-	rCount.Static("/closed", cfs, "")
-	rCount.Static("/spa", cfs, "", StaticConfig{Fallback: "index.html"})
-	rCount.Static("/one", cfs, "app.js")
-	for _, target := range []string{"/closed/app.js", "/spa/app.js", "/one"} {
-		cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
-		rec := httptest.NewRecorder()
-		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
-		if rec.Code != http.StatusOK || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 || cfs.fileStats != 1 {
-			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=1 closes=1 stats=0 fileStats=1", target, rec.Code, cfs.opens, cfs.closes, cfs.stats, cfs.fileStats)
+	t.Run("open_stat_counts", func(t *testing.T) {
+		cfs := &countFS{fsys: dirFS}
+		rCount := New()
+		rCount.Static("/closed", cfs, "")
+		rCount.Static("/spa", cfs, "", StaticConfig{Fallback: "index.html"})
+		rCount.Static("/one", cfs, "app.js")
+		for _, target := range []string{"/closed/app.js", "/spa/app.js", "/one"} {
+			cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
+			rec := httptest.NewRecorder()
+			rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+			if rec.Code != http.StatusOK || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 || cfs.fileStats != 1 {
+				t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=1 closes=1 stats=0 fileStats=1", target, rec.Code, cfs.opens, cfs.closes, cfs.stats, cfs.fileStats)
+			}
 		}
-	}
-	// 默认目录与 SPA 目录入口均在 stat 直接交付已打开的 index.html 句柄，
-	// 仅需 2 次 Open、2 次 f.Stat() 且零堆逃逸；普通文件误带斜杠与无斜杠目录仍交由 fsHandler 返回 301。
-	for _, target := range []string{"/closed/withidx/", "/spa/withidx/"} {
-		cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
-		rec := httptest.NewRecorder()
-		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
-		if rec.Code != http.StatusOK || cfs.opens != 2 || cfs.closes != 2 || cfs.stats != 0 || cfs.fileStats != 2 {
-			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=2 closes=2 stats=0 fileStats=2", target, rec.Code, cfs.opens, cfs.closes, cfs.stats, cfs.fileStats)
+		// 默认目录与 SPA 目录入口均在 stat 直接交付已打开的 index.html 句柄，
+		// 仅需 2 次 Open、2 次 f.Stat() 且零堆逃逸；普通文件误带斜杠与无斜杠目录仍交由 fsHandler 返回 301。
+		for _, target := range []string{"/closed/withidx/", "/spa/withidx/"} {
+			cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
+			rec := httptest.NewRecorder()
+			rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+			if rec.Code != http.StatusOK || cfs.opens != 2 || cfs.closes != 2 || cfs.stats != 0 || cfs.fileStats != 2 {
+				t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=2 closes=2 stats=0 fileStats=2", target, rec.Code, cfs.opens, cfs.closes, cfs.stats, cfs.fileStats)
+			}
 		}
-	}
-	spaRootCFS := &countFS{fsys: spaFS}
-	rRootCount := New()
-	rRootCount.Static("/", spaRootCFS, "", StaticConfig{Fallback: "index.html"})
-	recRoot := httptest.NewRecorder()
-	rRootCount.ServeHTTP(recRoot, httptest.NewRequest(http.MethodGet, "/", nil))
-	if recRoot.Code != http.StatusOK || spaRootCFS.opens != 2 || spaRootCFS.closes != 2 || spaRootCFS.stats != 0 || spaRootCFS.fileStats != 2 {
-		t.Fatalf("GET /: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=2 closes=2 stats=0 fileStats=2", recRoot.Code, spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.stats, spaRootCFS.fileStats)
-	}
-	// SPA 未命中回退 index.html 仅做 1 次 fallback Open + 1 次 fallback f.Stat()（加上未命中路径的 1 次 Open = 2 Open、1 fileStat）。
-	spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.stats, spaRootCFS.fileStats = 0, 0, 0, 0
-	reqFB := httptest.NewRequest(http.MethodGet, "/users/42", nil)
-	reqFB.Header.Set(HeaderAccept, "text/html")
-	recFB := httptest.NewRecorder()
-	rRootCount.ServeHTTP(recFB, reqFB)
-	if recFB.Code != http.StatusOK || spaRootCFS.opens != 2 || spaRootCFS.closes != 1 || spaRootCFS.fileStats != 1 {
-		t.Fatalf("GET /users/42 fallback: status=%d opens=%d closes=%d fileStats=%d, want 200 opens=2 closes=1 fileStats=1", recFB.Code, spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.fileStats)
-	}
-	// 不实现 io.ReadSeeker 的自定义 fs.FS 在单文件模式下回落 ServeFileFS 仍正常返回 200（含 /index.html 路径）。
-	rNoSeek := New()
-	rNoSeek.Static("/docs/index.html", nonSeekerFS{spaFS}, "index.html")
-	recNS := httptest.NewRecorder()
-	rNoSeek.ServeHTTP(recNS, httptest.NewRequest(http.MethodGet, "/docs/index.html", nil))
-	if recNS.Code != http.StatusOK || recNS.Body.String() != "<h1>SPA</h1>" {
-		t.Fatalf("GET /docs/index.html (nonSeekerFS): status=%d body=%q, want 200 <h1>SPA</h1>", recNS.Code, recNS.Body.String())
-	}
-	for _, tc := range []struct{ path, loc string }{
-		{"/spa/app.js/", "../app.js"},
-		{"/spa/withidx", "withidx/"},
-	} {
+		spaRootCFS := &countFS{fsys: spaFS}
+		rRootCount := New()
+		rRootCount.Static("/", spaRootCFS, "", StaticConfig{Fallback: "index.html"})
+		recRoot := httptest.NewRecorder()
+		rRootCount.ServeHTTP(recRoot, httptest.NewRequest(http.MethodGet, "/", nil))
+		if recRoot.Code != http.StatusOK || spaRootCFS.opens != 2 || spaRootCFS.closes != 2 || spaRootCFS.stats != 0 || spaRootCFS.fileStats != 2 {
+			t.Fatalf("GET /: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=2 closes=2 stats=0 fileStats=2", recRoot.Code, spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.stats, spaRootCFS.fileStats)
+		}
+		// SPA 未命中回退 index.html 仅做 1 次 fallback Open + 1 次 fallback f.Stat()（加上未命中路径的 1 次 Open = 2 Open、1 fileStat）。
+		spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.stats, spaRootCFS.fileStats = 0, 0, 0, 0
+		reqFB := httptest.NewRequest(http.MethodGet, "/users/42", nil)
+		reqFB.Header.Set(HeaderAccept, "text/html")
+		recFB := httptest.NewRecorder()
+		rRootCount.ServeHTTP(recFB, reqFB)
+		if recFB.Code != http.StatusOK || spaRootCFS.opens != 2 || spaRootCFS.closes != 1 || spaRootCFS.fileStats != 1 {
+			t.Fatalf("GET /users/42 fallback: status=%d opens=%d closes=%d fileStats=%d, want 200 opens=2 closes=1 fileStats=1", recFB.Code, spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.fileStats)
+		}
+		// 不实现 io.ReadSeeker 的自定义 fs.FS 回落 ServeFileFS 时，单文件 /index.html 与 SPA 含 ".." 路径均须跳过 301/400 返回 200。
+		rNoSeek := New()
+		rNoSeek.Static("/docs/index.html", nonSeekerFS{spaFS}, "index.html")
+		rNoSeek.Static("/spa", nonSeekerFS{spaFS}, "", StaticConfig{Fallback: "index.html"})
+		for _, tc := range []struct{ target, accept string }{
+			{"/docs/index.html", ""},
+			{"/spa/sub/%2E%2E/x", "text/html"},
+		} {
+			recNS := httptest.NewRecorder()
+			reqNS := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			if tc.accept != "" {
+				reqNS.Header.Set(HeaderAccept, tc.accept)
+			}
+			rNoSeek.ServeHTTP(recNS, reqNS)
+			if recNS.Code != http.StatusOK || recNS.Body.String() != "<h1>SPA</h1>" {
+				t.Fatalf("GET %s (nonSeekerFS): status=%d body=%q, want 200 <h1>SPA</h1>", tc.target, recNS.Code, recNS.Body.String())
+			}
+		}
+		for _, tc := range []struct{ path, loc string }{
+			{"/spa/app.js/", "../app.js"},
+			{"/spa/withidx", "withidx/"},
+		} {
+			cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
+			rec := httptest.NewRecorder()
+			rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != tc.loc {
+				t.Fatalf("GET %s: status=%d location=%q, want 301 %s", tc.path, rec.Code, rec.Header().Get("Location"), tc.loc)
+			}
+		}
+		// Fallback 命中已存在的 */index.html 触发 301 重定向时仍须关闭预检句柄防泄漏。
 		cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
 		rec := httptest.NewRecorder()
-		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
-		if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != tc.loc {
-			t.Fatalf("GET %s: status=%d location=%q, want 301 %s", tc.path, rec.Code, rec.Header().Get("Location"), tc.loc)
+		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/spa/withidx/index.html", nil))
+		if rec.Code != http.StatusMovedPermanently || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 {
+			t.Fatalf("GET /spa/withidx/index.html: status=%d opens=%d closes=%d stats=%d, want 301 opens=1 closes=1 stats=0", rec.Code, cfs.opens, cfs.closes, cfs.stats)
 		}
-	}
-	// Fallback 命中已存在的 */index.html 触发 301 重定向时仍须关闭预检句柄防泄漏。
-	cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
-	rec := httptest.NewRecorder()
-	rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/spa/withidx/index.html", nil))
-	if rec.Code != http.StatusMovedPermanently || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 {
-		t.Fatalf("GET /spa/withidx/index.html: status=%d opens=%d closes=%d stats=%d, want 301 opens=1 closes=1 stats=0", rec.Code, cfs.opens, cfs.closes, cfs.stats)
-	}
-	// Fallback 命中权限错误时直接返回 403，不得二次 Open。
-	errCountFS := &countFS{fsys: &permDeniedFS{fsys: dirFS, denied: "secret.txt"}}
-	rCount.Static("/spa-err", errCountFS, "", StaticConfig{Fallback: "index.html"})
-	rec = httptest.NewRecorder()
-	rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/spa-err/secret.txt", nil))
-	if rec.Code != http.StatusForbidden || errCountFS.opens != 1 || errCountFS.closes != 0 || errCountFS.stats != 0 {
-		t.Fatalf("GET /spa-err/secret.txt: status=%d opens=%d closes=%d stats=%d, want 403 opens=1 closes=0 stats=0", rec.Code, errCountFS.opens, errCountFS.closes, errCountFS.stats)
-	}
-	// mapNotDir 遇到 syscall.ENOTDIR 必须直接短路返回 404，不得退化进逐段 fs.Stat 循环。
-	enotdirCountFS := &countFS{fsys: &permDeniedFS{fsys: dirFS, denied: "app.js/sub", err: syscall.ENOTDIR}}
-	rCount.Static("/enotdir", enotdirCountFS, "")
-	rec = httptest.NewRecorder()
-	rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/enotdir/app.js/sub", nil))
-	if rec.Code != http.StatusNotFound || enotdirCountFS.opens != 1 || enotdirCountFS.closes != 0 || enotdirCountFS.stats != 0 {
-		t.Fatalf("GET /enotdir/app.js/sub: status=%d opens=%d closes=%d stats=%d, want 404 opens=1 closes=0 stats=0", rec.Code, enotdirCountFS.opens, enotdirCountFS.closes, enotdirCountFS.stats)
-	}
+		// Fallback 命中权限错误时直接返回 403，不得二次 Open。
+		errCountFS := &countFS{fsys: &permDeniedFS{fsys: dirFS, denied: "secret.txt"}}
+		rCount.Static("/spa-err", errCountFS, "", StaticConfig{Fallback: "index.html"})
+		rec = httptest.NewRecorder()
+		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/spa-err/secret.txt", nil))
+		if rec.Code != http.StatusForbidden || errCountFS.opens != 1 || errCountFS.closes != 0 || errCountFS.stats != 0 {
+			t.Fatalf("GET /spa-err/secret.txt: status=%d opens=%d closes=%d stats=%d, want 403 opens=1 closes=0 stats=0", rec.Code, errCountFS.opens, errCountFS.closes, errCountFS.stats)
+		}
+		// mapNotDir 遇到 syscall.ENOTDIR 必须直接短路返回 404，不得退化进逐段 fs.Stat 循环。
+		enotdirCountFS := &countFS{fsys: &permDeniedFS{fsys: dirFS, denied: "app.js/sub", err: syscall.ENOTDIR}}
+		rCount.Static("/enotdir", enotdirCountFS, "")
+		rec = httptest.NewRecorder()
+		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/enotdir/app.js/sub", nil))
+		if rec.Code != http.StatusNotFound || enotdirCountFS.opens != 1 || enotdirCountFS.closes != 0 || enotdirCountFS.stats != 0 {
+			t.Fatalf("GET /enotdir/app.js/sub: status=%d opens=%d closes=%d stats=%d, want 404 opens=1 closes=0 stats=0", rec.Code, enotdirCountFS.opens, enotdirCountFS.closes, enotdirCountFS.stats)
+		}
+	})
 
 	// 5. 真实 os.Root.FS 下把普通文件当目录继续拼路径（ENOTDIR）须归一为 404 或 SPA 回退，不得透出 500。
-	tmp := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(tmp, "assets"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(tmp, "index.html"), []byte("<h1>SPA</h1>"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(tmp, "assets", "app.js"), []byte("console.log(1)"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	root, err := os.OpenRoot(tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
+	t.Run("os_root_fs", func(t *testing.T) {
+		tmp := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(tmp, "assets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "index.html"), []byte("<h1>SPA</h1>"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "assets", "app.js"), []byte("console.log(1)"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(tmp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
 
-	rRoot := New()
-	rRoot.Static("/closed", root.FS(), "")
-	rRoot.Static("/browse", root.FS(), "", StaticConfig{Browse: true})
-	rRoot.Static("/spa", root.FS(), "", StaticConfig{Fallback: "index.html"})
-	rRoot.Static("/browse-spa", root.FS(), "", StaticConfig{Browse: true, Fallback: "index.html"})
-	rRoot.Static("/spa-clamped", root.FS(), "", StaticConfig{Fallback: "../index.html"})
-	rRoot.Static("/inv", &permDeniedFS{fsys: dirFS, denied: "bad", err: fs.ErrInvalid}, "")
-	rRoot.Static("/notdir", &permDeniedFS{fsys: dirFS, denied: "app.js/sub", err: errors.New("not dir")}, "")
-	for _, tc := range []struct {
-		path     string
-		accept   string
-		status   int
-		contains string
-		wantVary string
-	}{
-		{"/closed/assets/app.js/foo", "", http.StatusNotFound, "", ""},
-		{"/spa/assets/app.js/foo", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
-		{"/spa/assets/app.js/foo", "application/json", http.StatusNotFound, "", HeaderAccept},
-		{"/browse-spa/assets/app.js/foo", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
-		// 真实 os.Root.FS 的目录 *os.File 实现了 io.ReadSeeker，Browse+Fallback 访问无斜杠目录仍须 301 而不是误走 ServeContent。
-		{"/browse-spa/assets", "", http.StatusMovedPermanently, "", ""},
-		{"/closed/foo%00bar", "", http.StatusNotFound, "", ""},
-		{"/browse/foo%00bar", "", http.StatusNotFound, "", ""},
-		{"/spa/foo%00bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
-		{"/spa/foo%00bar", "application/json", http.StatusNotFound, "", HeaderAccept},
-		{"/browse-spa/foo%00bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
-		{"/closed/foo*bar", "", http.StatusNotFound, "", ""},
-		{"/browse/foo%01bar", "", http.StatusNotFound, "", ""},
-		{"/spa/foo*bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
-		{"/spa/foo%01bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
-		{"/closed/" + strings.Repeat("a", 300), "", http.StatusNotFound, "", ""},
-		{"/spa/" + strings.Repeat("a", 300), "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
-		{"/spa-clamped/missing", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
-		{"/inv/bad", "", http.StatusNotFound, "", ""},
-		{"/notdir/app.js/sub", "", http.StatusNotFound, "", ""},
-	} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-		if tc.accept != "" {
-			req.Header.Set(HeaderAccept, tc.accept)
+		rRoot := New()
+		rRoot.Static("/closed", root.FS(), "")
+		rRoot.Static("/browse", root.FS(), "", StaticConfig{Browse: true})
+		rRoot.Static("/spa", root.FS(), "", StaticConfig{Fallback: "index.html"})
+		rRoot.Static("/browse-spa", root.FS(), "", StaticConfig{Browse: true, Fallback: "index.html"})
+		rRoot.Static("/spa-clamped", root.FS(), "", StaticConfig{Fallback: "../index.html"})
+		rRoot.Static("/inv", &permDeniedFS{fsys: dirFS, denied: "bad", err: fs.ErrInvalid}, "")
+		rRoot.Static("/notdir", &permDeniedFS{fsys: dirFS, denied: "app.js/sub", err: errors.New("not dir")}, "")
+		for _, tc := range []struct {
+			path     string
+			accept   string
+			status   int
+			contains string
+			wantVary string
+		}{
+			{"/closed/assets/app.js/foo", "", http.StatusNotFound, "", ""},
+			{"/spa/assets/app.js/foo", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+			{"/spa/assets/app.js/foo", "application/json", http.StatusNotFound, "", HeaderAccept},
+			{"/browse-spa/assets/app.js/foo", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+			// 真实 os.Root.FS 的目录 *os.File 实现了 io.ReadSeeker，Browse+Fallback 访问无斜杠目录仍须 301 而不是误走 ServeContent。
+			{"/browse-spa/assets", "", http.StatusMovedPermanently, "", ""},
+			{"/closed/foo%00bar", "", http.StatusNotFound, "", ""},
+			{"/browse/foo%00bar", "", http.StatusNotFound, "", ""},
+			{"/spa/foo%00bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+			{"/spa/foo%00bar", "application/json", http.StatusNotFound, "", HeaderAccept},
+			{"/browse-spa/foo%00bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+			{"/closed/foo*bar", "", http.StatusNotFound, "", ""},
+			{"/browse/foo%01bar", "", http.StatusNotFound, "", ""},
+			{"/spa/foo*bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+			{"/spa/foo%01bar", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+			{"/closed/" + strings.Repeat("a", 300), "", http.StatusNotFound, "", ""},
+			{"/spa/" + strings.Repeat("a", 300), "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+			{"/spa-clamped/missing", "text/html", http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
+			{"/inv/bad", "", http.StatusNotFound, "", ""},
+			{"/notdir/app.js/sub", "", http.StatusNotFound, "", ""},
+		} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			if tc.accept != "" {
+				req.Header.Set(HeaderAccept, tc.accept)
+			}
+			rRoot.ServeHTTP(rec, req)
+			if rec.Code != tc.status || rec.Header().Get(HeaderVary) != tc.wantVary {
+				t.Fatalf("GET %s accept=%q: status=%d Vary=%q, want %d %q (body=%q)", tc.path, tc.accept, rec.Code, rec.Header().Get(HeaderVary), tc.status, tc.wantVary, rec.Body.String())
+			}
+			if tc.contains != "" && !strings.Contains(rec.Body.String(), tc.contains) {
+				t.Fatalf("GET %s: body=%q, want %q", tc.path, rec.Body.String(), tc.contains)
+			}
 		}
-		rRoot.ServeHTTP(rec, req)
-		if rec.Code != tc.status || rec.Header().Get(HeaderVary) != tc.wantVary {
-			t.Fatalf("GET %s accept=%q: status=%d Vary=%q, want %d %q (body=%q)", tc.path, tc.accept, rec.Code, rec.Header().Get(HeaderVary), tc.status, tc.wantVary, rec.Body.String())
-		}
-		if tc.contains != "" && !strings.Contains(rec.Body.String(), tc.contains) {
-			t.Fatalf("GET %s: body=%q, want %q", tc.path, rec.Body.String(), tc.contains)
-		}
-	}
+	})
 }
 
 func TestRouterStaticUnsafeRawPath(t *testing.T) {
