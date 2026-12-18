@@ -320,6 +320,17 @@ func (s statOKOpenDeniedFS) Open(name string) (fs.File, error) {
 	return s.fsys.Open(name)
 }
 
+// nonSeekerFS 遮蔽 io.Seeker，用于验证 serveFile 对非 ReadSeeker 自定义 fs.FS 的回落路径。
+type nonSeekerFS struct{ fs.FS }
+
+func (n nonSeekerFS) Open(name string) (fs.File, error) {
+	f, err := n.FS.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return struct{ fs.File }{f}, nil
+}
+
 // statErrFS 模拟 Open 成功但 f.Stat() 返回 IO 错误的场景。
 type statErrFS struct {
 	fs.FS
@@ -557,8 +568,8 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		if rec.Code != http.StatusOK || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 {
 			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d, want 200 opens=1 closes=1 stats=0", target, rec.Code, cfs.opens, cfs.closes, cfs.stats)
 		}
-		if target == "/spa/app.js" && cfs.fileStats != 1 {
-			t.Fatalf("GET /spa/app.js: fileStats=%d, want 1", cfs.fileStats)
+		if (target == "/spa/app.js" || target == "/one") && cfs.fileStats != 1 {
+			t.Fatalf("GET %s: fileStats=%d, want 1", target, cfs.fileStats)
 		}
 	}
 	// 默认目录入口由 FileServerFS 走 3 次 Open；SPA 目录入口在 openStat 直接交付已打开的 index.html 句柄，
@@ -582,6 +593,23 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	rRootCount.ServeHTTP(recRoot, httptest.NewRequest(http.MethodGet, "/", nil))
 	if recRoot.Code != http.StatusOK || spaRootCFS.opens != 2 || spaRootCFS.closes != 2 || spaRootCFS.stats != 0 || spaRootCFS.fileStats != 2 {
 		t.Fatalf("GET /: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=2 closes=2 stats=0 fileStats=2", recRoot.Code, spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.stats, spaRootCFS.fileStats)
+	}
+	// SPA 未命中回退 index.html 仅做 1 次 fallback Open + 1 次 fallback f.Stat()（加上未命中路径的 1 次 Open = 2 Open、1 fileStat）。
+	spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.stats, spaRootCFS.fileStats = 0, 0, 0, 0
+	reqFB := httptest.NewRequest(http.MethodGet, "/users/42", nil)
+	reqFB.Header.Set(HeaderAccept, "text/html")
+	recFB := httptest.NewRecorder()
+	rRootCount.ServeHTTP(recFB, reqFB)
+	if recFB.Code != http.StatusOK || spaRootCFS.opens != 2 || spaRootCFS.closes != 1 || spaRootCFS.fileStats != 1 {
+		t.Fatalf("GET /users/42 fallback: status=%d opens=%d closes=%d fileStats=%d, want 200 opens=2 closes=1 fileStats=1", recFB.Code, spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.fileStats)
+	}
+	// 不实现 io.ReadSeeker 的自定义 fs.FS 在单文件模式下回落 ServeFileFS 仍正常返回 200（含 /index.html 路径）。
+	rNoSeek := New()
+	rNoSeek.Static("/docs/index.html", nonSeekerFS{spaFS}, "index.html")
+	recNS := httptest.NewRecorder()
+	rNoSeek.ServeHTTP(recNS, httptest.NewRequest(http.MethodGet, "/docs/index.html", nil))
+	if recNS.Code != http.StatusOK || recNS.Body.String() != "<h1>SPA</h1>" {
+		t.Fatalf("GET /docs/index.html (nonSeekerFS): status=%d body=%q, want 200 <h1>SPA</h1>", recNS.Code, recNS.Body.String())
 	}
 	for _, tc := range []struct{ path, loc string }{
 		{"/spa/app.js/", "../app.js"},

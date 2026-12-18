@@ -31,7 +31,7 @@ type staticFS struct {
 	browse, index bool
 }
 
-// Open 实现 fs.FS 接口，委托 openStat 校验并打开目标路径。
+// Open 实现 fs.FS 接口，委托 stat 校验并打开目标路径。
 func (s staticFS) Open(name string) (f fs.File, err error) {
 	f, _, err = s.stat(name, false)
 	return
@@ -92,10 +92,9 @@ func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticCo
 		panic("mie: StaticConfig is only supported in directory mode")
 	}
 
-	// 注册期预先装箱为 fs.FS，避免每次请求在闭包内装箱逃逸。
-	fileFS, name := fs.FS(staticFS{FS: fsys}), cleanFSPath(file)
+	fileFS, name := staticFS{FS: fsys}, cleanFSPath(file)
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
-		serveFile(c.W, c.R, fileFS, name)
+		fileFS.serveFile(c.W, c.R, name)
 		return
 	})
 }
@@ -117,8 +116,8 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 	fsHandler := http.FileServerFS(sfs).ServeHTTP
 
 	if sc.Fallback != "" {
-		// 注册期预装箱 fileFS（index: false 禁止 Fallback 指向目录）。
-		fallback, fileFS := cleanFSPath(sc.Fallback), fs.FS(staticFS{FS: fsys})
+		// index: false 禁止 Fallback 指向目录。
+		fallback, fileFS := cleanFSPath(sc.Fallback), staticFS{FS: fsys}
 		serve = func(w http.ResponseWriter, req *http.Request) {
 			f, fi, openErr := fs.File(nil), fs.FileInfo(nil), fs.ErrNotExist
 			// RawPath 含编码斜杠或解码后出现 ./.. 时跳过文件系统查找，直接视作不存在：
@@ -133,7 +132,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 				for _, hdr := range req.Header[HeaderAccept] {
 					for media, rest := "", hdr; rest != ""; {
 						if media, rest = nextAccept(rest); media == "text/html" {
-							serveFile(w, req, fileFS, fallback)
+							fileFS.serveFile(w, req, fallback)
 							return
 						}
 					}
@@ -142,11 +141,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 				return
 			}
 			if openErr != nil {
-				if errors.Is(openErr, fs.ErrPermission) {
-					http.Error(w, "403 Forbidden", http.StatusForbidden)
-				} else {
-					http.Error(w, "500 Internal Server Error", http.StatusInternalServerError)
-				}
+				writeFSError(w, openErr)
 				return
 			}
 			// 命中普通文件或目录入口 index.html 时直接复用预检句柄与 fi 走 ServeContent（零逃逸、不二次 Open/Stat）；
@@ -240,15 +235,38 @@ func mapNotDir(fsys fs.FS, name string, err error) error {
 	return err
 }
 
-// serveFile 用 http.ServeFileFS 返回单个文件；
-// ServeFileFS 会把 */index.html 301 重定向到 ./，并拒绝含 ".." 的 URL.Path（400），仅在副本上重置路径以跳过。
-func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) {
+// serveFile 优先复用 stat 句柄与 FileInfo 直走 http.ServeContent（单次 Open/Stat、免 URL 拷贝）；
+// 非 io.ReadSeeker 的自定义 fs.FS 回落 http.ServeFileFS，并在副本上重置路径跳过 */index.html 301 与 ".." 400。
+func (s staticFS) serveFile(w http.ResponseWriter, r *http.Request, name string) {
+	f, fi, err := s.stat(name, false)
+	if err != nil {
+		writeFSError(w, err)
+		return
+	}
+	if rs, ok := f.(io.ReadSeeker); ok {
+		defer f.Close()
+		http.ServeContent(w, r, fi.Name(), fi.ModTime(), rs)
+		return
+	}
+	_ = f.Close()
 	if strings.HasSuffix(r.URL.Path, "/index.html") || strings.Contains(r.URL.Path, "..") {
 		r2, u := *r, *r.URL
 		u.Path, u.RawPath = "/", ""
 		r2.URL, r = &u, &r2
 	}
-	http.ServeFileFS(w, r, fsys, name)
+	http.ServeFileFS(w, r, s, name)
+}
+
+// writeFSError 按标准 HTTP 状态码写出文件系统错误（404 / 403 / 500）。
+func writeFSError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		http.Error(w, "404 page not found", http.StatusNotFound)
+	case errors.Is(err, fs.ErrPermission):
+		http.Error(w, "403 Forbidden", http.StatusForbidden)
+	default:
+		http.Error(w, "500 Internal Server Error", http.StatusInternalServerError)
+	}
 }
 
 // hasUnsafeRawPath 拦截 RawPath 非常规转义造成的 ServeMux 与文件系统双视图分歧：
