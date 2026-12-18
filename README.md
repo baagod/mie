@@ -135,10 +135,16 @@ api := app.Group("/api")
 api.Get("/users/{id}", func(c *AppCtx, in GetUserIn) (res *mie.Result[*User]) {
 	return res.With(findUser(c.DB, in.ID))
 })
+
+// 静态文件与目录：仅挂载公开资源，推荐传入 embed.FS 或 os.Root.FS
+r.Static("/assets", assetsFS, "")                                  // 目录模式（默认关闭目录列表）
+r.Static("/favicon.ico", assetsFS, "favicon.ico")                  // 单文件模式
+r.Static("/", spaFS, "", mie.StaticConfig{Fallback: "index.html"}) // SPA 回退（按 Accept: text/html 并带 Vary: Accept）
 ```
 
 * `Group` 捕获创建时的中间件快照，且不继承父层 `IN` 约束，便于在父层挂载横切鉴权/租户中间件、子组自由声明各自 `IN`。
 * 跨中间件传值用 `c.Set(key, val)` 与 `c.Get[T](key)`，建议用私有空 `struct{}` 作 key。
+* `Static` 通过 `Get` 注册（原生支持 `GET`/`HEAD`、`405` 与同组中间件）；目录模式默认关闭列目录并防 TOCTOU 退化，自动拦截 `RawPath` 双视图绕过并将跨平台非法路径归一为 `404`/SPA 回退，按需通过 `StaticConfig{Browse: true}` 开启浏览，生产环境请避免传会跟随越界符号链接的 `os.DirFS`。
 
 ## 响应格式与错误处理
 
