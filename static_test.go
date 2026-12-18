@@ -1,6 +1,7 @@
 package mie
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -246,14 +247,16 @@ type permDeniedFS struct {
 	fsys   fs.FS
 	denied string
 	err    error
+	after  int
 }
 
-func (p permDeniedFS) Open(name string) (fs.File, error) {
+func (p *permDeniedFS) Open(name string) (f fs.File, err error) {
 	if name == p.denied {
-		if p.err != nil {
-			return nil, p.err
+		if p.after > 0 {
+			p.after--
+			return p.fsys.Open(name)
 		}
-		return nil, fs.ErrPermission
+		return nil, cmp.Or(p.err, fs.ErrPermission)
 	}
 	return p.fsys.Open(name)
 }
@@ -343,7 +346,7 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 
 	// 2. SPA Fallback 模式：已有文件原样返回，缺失路径与无 index.html 的子目录回退到 Fallback，
 	// 缺失的 */index.html 路径不触发 301 重定向，原始 c.R.URL 不被改写，权限错误返回 403 不误回退。
-	spaFS := permDeniedFS{
+	spaFS := &permDeniedFS{
 		fsys: fstest.MapFS{
 			"index.html":    {Data: []byte("<h1>SPA</h1>")},
 			"app.html":      {Data: []byte("<h1>APP</h1>")},
@@ -449,8 +452,10 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		"docs/secret.txt": {Data: []byte("secret")},
 	}
 	statOKFS := statOKOpenDeniedFS{fsys: docsBase, denied: "docs/index.html"}
-	statPermFS := permDeniedFS{fsys: docsBase, denied: "docs/index.html"}
-	statIOFS := permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: errors.New("disk io")}
+	statPermFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html"}
+	statIOFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: errors.New("disk io")}
+	permSubFS := &permDeniedFS{fsys: docsBase, denied: "index.html/sub"}
+	toctouFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: fs.ErrNotExist, after: 1}
 
 	rErr := New()
 	rErr.Static("/closed", statOKFS, "")
@@ -458,6 +463,8 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	rErr.Static("/perm-closed", statPermFS, "")
 	rErr.Static("/perm-spa", statPermFS, "", StaticConfig{Fallback: "index.html"})
 	rErr.Static("/io-closed", statIOFS, "")
+	rErr.Static("/perm-sub", permSubFS, "")
+	rErr.Static("/toctou", toctouFS, "")
 
 	for _, tc := range []struct {
 		path   string
@@ -471,6 +478,8 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		{"/perm-spa/docs/", "text/html", http.StatusForbidden},
 		{"/perm-spa/docs/", "application/json", http.StatusForbidden},
 		{"/io-closed/docs/", "", http.StatusInternalServerError},
+		{"/perm-sub/index.html/sub", "", http.StatusForbidden},
+		{"/toctou/docs/", "", http.StatusInternalServerError},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
