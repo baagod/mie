@@ -266,20 +266,27 @@ func (p *permDeniedFS) Open(name string) (f fs.File, err error) {
 }
 
 type countFS struct {
-	fsys   fs.FS
-	opens  int
-	closes int
-	stats  int
+	fsys      fs.FS
+	opens     int
+	closes    int
+	stats     int
+	fileStats int
 }
 
 type countFile struct {
 	fs.File
 	closes *int
+	stats  *int
 }
 
 func (f countFile) Close() error {
 	*f.closes++
 	return f.File.Close()
+}
+
+func (f countFile) Stat() (fs.FileInfo, error) {
+	*f.stats++
+	return f.File.Stat()
 }
 
 func (f countFile) Seek(offset int64, whence int) (int64, error) {
@@ -289,7 +296,7 @@ func (f countFile) Seek(offset int64, whence int) (int64, error) {
 func (c *countFS) Open(name string) (f fs.File, err error) {
 	c.opens++
 	if f, err = c.fsys.Open(name); err == nil {
-		f = countFile{File: f, closes: &c.closes}
+		f = countFile{File: f, closes: &c.closes, stats: &c.fileStats}
 	}
 	return
 }
@@ -544,30 +551,37 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	rCount.Static("/spa", cfs, "", StaticConfig{Fallback: "index.html"})
 	rCount.Static("/one", cfs, "app.js")
 	for _, target := range []string{"/closed/app.js", "/spa/app.js", "/one"} {
-		cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
+		cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
 		rec := httptest.NewRecorder()
 		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		if rec.Code != http.StatusOK || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 {
 			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d, want 200 opens=1 closes=1 stats=0", target, rec.Code, cfs.opens, cfs.closes, cfs.stats)
 		}
-	}
-	// SPA 目录入口直走 serveFile，与默认目录模式持平（3 次 Open、3 次 Close、0 次额外 fs.Stat），不再重复打开目录；
-	// 普通文件误带斜杠（/spa/app.js/）仍交由 fsHandler 返回 301 重定向。
-	for _, target := range []string{"/closed/withidx/", "/spa/withidx/"} {
-		cfs.opens, cfs.closes, cfs.stats = 0, 0, 0
-		rec := httptest.NewRecorder()
-		rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
-		if rec.Code != http.StatusOK || cfs.opens != 3 || cfs.closes != 3 || cfs.stats != 0 {
-			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d, want 200 opens=3 closes=3 stats=0", target, rec.Code, cfs.opens, cfs.closes, cfs.stats)
+		if target == "/spa/app.js" && cfs.fileStats != 1 {
+			t.Fatalf("GET /spa/app.js: fileStats=%d, want 1", cfs.fileStats)
 		}
+	}
+	// 默认目录入口由 FileServerFS 走 3 次 Open；SPA 目录入口在 openStat 直接交付已打开的 index.html 句柄，
+	// 仅需 2 次 Open、2 次 f.Stat() 且零堆逃逸；普通文件误带斜杠与无斜杠目录仍交由 fsHandler 返回 301。
+	cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
+	recClosedIdx := httptest.NewRecorder()
+	rCount.ServeHTTP(recClosedIdx, httptest.NewRequest(http.MethodGet, "/closed/withidx/", nil))
+	if recClosedIdx.Code != http.StatusOK || cfs.opens != 3 || cfs.closes != 3 || cfs.stats != 0 {
+		t.Fatalf("GET /closed/withidx/: status=%d opens=%d closes=%d stats=%d, want 200 opens=3 closes=3 stats=0", recClosedIdx.Code, cfs.opens, cfs.closes, cfs.stats)
+	}
+	cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
+	recSPAIdx := httptest.NewRecorder()
+	rCount.ServeHTTP(recSPAIdx, httptest.NewRequest(http.MethodGet, "/spa/withidx/", nil))
+	if recSPAIdx.Code != http.StatusOK || cfs.opens != 2 || cfs.closes != 2 || cfs.stats != 0 || cfs.fileStats != 2 {
+		t.Fatalf("GET /spa/withidx/: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=2 closes=2 stats=0 fileStats=2", recSPAIdx.Code, cfs.opens, cfs.closes, cfs.stats, cfs.fileStats)
 	}
 	spaRootCFS := &countFS{fsys: spaFS}
 	rRootCount := New()
 	rRootCount.Static("/", spaRootCFS, "", StaticConfig{Fallback: "index.html"})
 	recRoot := httptest.NewRecorder()
 	rRootCount.ServeHTTP(recRoot, httptest.NewRequest(http.MethodGet, "/", nil))
-	if recRoot.Code != http.StatusOK || spaRootCFS.opens != 3 || spaRootCFS.closes != 3 || spaRootCFS.stats != 0 {
-		t.Fatalf("GET /: status=%d opens=%d closes=%d stats=%d, want 200 opens=3 closes=3 stats=0", recRoot.Code, spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.stats)
+	if recRoot.Code != http.StatusOK || spaRootCFS.opens != 2 || spaRootCFS.closes != 2 || spaRootCFS.stats != 0 || spaRootCFS.fileStats != 2 {
+		t.Fatalf("GET /: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=2 closes=2 stats=0 fileStats=2", recRoot.Code, spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.stats, spaRootCFS.fileStats)
 	}
 	for _, tc := range []struct{ path, loc string }{
 		{"/spa/app.js/", "../app.js"},

@@ -31,33 +31,46 @@ type staticFS struct {
 	browse, index bool
 }
 
-// Open 校验并打开目标路径：普通文件（或 browse 模式）原样返回以保留 io.ReadSeeker/fs.ReadDirFile；
-// 底层非 ErrNotExist/ErrPermission 错误经 mapNotDir 归一（如非法文件名与 Linux ENOTDIR）。
+// Open 实现 fs.FS 接口，委托 openStat 校验并打开目标路径。
 func (s staticFS) Open(name string) (f fs.File, err error) {
+	f, _, err = s.stat(name, false)
+	return
+}
+
+// stat 校验并打开目标路径；当返回句柄可直接走 http.ServeContent 时同步返回其 FileInfo（非 nil），
+// 否则 fi 为 nil 交由调用方走 fsHandler（如普通文件误带斜杠、无斜杠目录重定向或 browse 模式）。
+func (s staticFS) stat(name string, hasSlash bool) (f fs.File, fi fs.FileInfo, err error) {
 	if f, err = s.FS.Open(name); err != nil {
-		return nil, mapNotDir(s.FS, name, err)
+		return nil, nil, mapNotDir(s.FS, name, err)
 	}
 
 	if s.browse {
 		return
 	}
 
-	if fi, sErr := f.Stat(); sErr != nil || fi.IsDir() {
-		if sErr == nil && s.index {
+	if fi, err = f.Stat(); err != nil || fi.IsDir() {
+		if err == nil && s.index {
 			// 递归用 index: false 校验 index.html 必须是可读普通文件（拒绝同名 index.html/ 目录），
-			// 同时透传 403/500 权限与 IO 错误，避免被误判 404 或错误落入 SPA 回退。
-			if idx, iErr := (staticFS{FS: s.FS}).Open(path.Join(name, "index.html")); iErr == nil {
+			// 同时透传 403/500 权限与 IO 错误；hasSlash 时直接交付已打开的 idx 避免二次 Open/Stat 与 TOCTOU。
+			if idx, idxFi, iErr := (staticFS{FS: s.FS}).stat(path.Join(name, "index.html"), false); iErr == nil {
+				if hasSlash {
+					_ = f.Close()
+					return idx, idxFi, nil
+				}
 				_ = idx.Close()
 				// 匿名结构体仅暴露 fs.File，遮蔽 fs.ReadDirFile；
 				// 即使放行后 index.html 被删（TOCTOU），FileServerFS 也无法退化成列目录。
-				return struct{ fs.File }{f}, nil
+				return struct{ fs.File }{f}, nil, nil
 			} else {
-				sErr = iErr
+				err = iErr
 			}
 		}
 		_ = f.Close()
 		// Stat 或 index.html 失败时透传原错（403/500）；单纯命中无 index.html 的目录时归一为 ErrNotExist。
-		return nil, cmp.Or(sErr, fs.ErrNotExist)
+		return nil, nil, cmp.Or(err, fs.ErrNotExist)
+	}
+	if hasSlash {
+		fi = nil
 	}
 	return
 }
@@ -100,19 +113,18 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 	}
 
 	var serve http.HandlerFunc
-	serveFS := fs.FS(staticFS{FS: fsys, browse: sc.Browse, index: true})
-	fsHandler := http.FileServerFS(serveFS).ServeHTTP
+	sfs := staticFS{FS: fsys, browse: sc.Browse, index: true}
+	fsHandler := http.FileServerFS(sfs).ServeHTTP
 
 	if sc.Fallback != "" {
 		// 注册期预装箱 fileFS（index: false 禁止 Fallback 指向目录）。
 		fallback, fileFS := cleanFSPath(sc.Fallback), fs.FS(staticFS{FS: fsys})
 		serve = func(w http.ResponseWriter, req *http.Request) {
-			name, f, openErr := "", fs.File(nil), fs.ErrNotExist
+			f, fi, openErr := fs.File(nil), fs.FileInfo(nil), fs.ErrNotExist
 			// RawPath 含编码斜杠或解码后出现 ./.. 时跳过文件系统查找，直接视作不存在：
 			// 既封死双视图绕过读取受保护文件（零存在性侧信道），又保留 SPA 客户端路由回退能力。
 			if !hasUnsafeRawPath(req.URL) {
-				name = cleanFSPath(req.URL.Path)
-				f, openErr = serveFS.Open(name)
+				f, fi, openErr = sfs.stat(cleanFSPath(req.URL.Path), strings.HasSuffix(req.URL.Path, "/"))
 			}
 			if errors.Is(openErr, fs.ErrNotExist) {
 				// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
@@ -137,22 +149,13 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 				}
 				return
 			}
-			// 普通文件直接复用预检句柄走 ServeContent（零逃逸、不二次 Open）；
-			// 非 Browse 目录入口直接 serveFile 读 index.html，避免再走 fsHandler 重复 Open/Stat；
+			// 命中普通文件或目录入口 index.html 时直接复用预检句柄与 fi 走 ServeContent（零逃逸、不二次 Open/Stat）；
 			// 其余（*/index.html、Browse 列目录、无斜杠目录或普通文件误带斜杠重定向）交给 fsHandler。
-			if !strings.HasSuffix(req.URL.Path, "/index.html") {
-				if fi, sErr := f.Stat(); sErr == nil {
-					hasSlash := strings.HasSuffix(req.URL.Path, "/")
-					if rs, ok := f.(io.ReadSeeker); ok && !fi.IsDir() && !hasSlash {
-						defer f.Close()
-						http.ServeContent(w, req, fi.Name(), fi.ModTime(), rs)
-						return
-					}
-					if fi.IsDir() && !sc.Browse && hasSlash {
-						_ = f.Close()
-						serveFile(w, req, fileFS, path.Join(name, "index.html"))
-						return
-					}
+			if fi != nil && !strings.HasSuffix(req.URL.Path, "/index.html") {
+				if rs, ok := f.(io.ReadSeeker); ok {
+					defer f.Close()
+					http.ServeContent(w, req, fi.Name(), fi.ModTime(), rs)
+					return
 				}
 			}
 			_ = f.Close()
