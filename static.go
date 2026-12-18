@@ -20,113 +20,6 @@ type StaticConfig struct {
 	Fallback string
 }
 
-// Static 挂静态目录（file 为 ""）或单个文件（file 非空）。
-// 目录模式默认禁止列出无 index.html 的目录，可通过可选的 StaticConfig 开启 Browse 或配置 SPA Fallback；
-// 仅传公开资源目录（如 embed.FS 或 os.Root.FS，避免用会跟随越界符号链接的 os.DirFS），勿传工作区根目录。
-func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticConfig) *Router {
-	if fsys == nil || len(cfg) > 1 {
-		panic("mie: Static requires a non-nil fs.FS and at most one StaticConfig")
-	}
-
-	sc := xslices.First(cfg)
-	if file == "" {
-		return r.staticDir(pattern, fsys, sc)
-	}
-	if sc != (StaticConfig{}) {
-		panic("mie: StaticConfig is only supported in directory mode")
-	}
-
-	fileFS, name := staticFS{FS: fsys}, cleanFSPath(file)
-	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
-		serveFile(c.W, c.R, fileFS, name)
-		return
-	})
-}
-
-func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router {
-	// 目录模式需以 "/" 结尾才能在 ServeMux 中匹配整棵子树；前缀含通配符无法按字面剥离。
-	if !strings.HasSuffix(pattern, "/") {
-		pattern += "/"
-	}
-
-	p := r.join(pattern)
-	if strings.ContainsAny(p, "{}") {
-		panic("mie: Static directory pattern must not contain wildcards: " + p)
-	}
-
-	serveFS := fsys
-	if !sc.Browse {
-		serveFS = staticFS{FS: fsys, index: true}
-	}
-
-	var h http.Handler
-	if sc.Fallback != "" {
-		sc.Fallback = cleanFSPath(sc.Fallback)
-	} else {
-		h = http.FileServerFS(serveFS)
-	}
-
-	// 不用 http.StripPrefix：它要求 RawPath 也字面匹配前缀，会把 /v1%2E0/ 这类等价编码误判 404。
-	// ServeMux 注册时逐段解码模式字面段（单段非法转义仅保留该段原文），裁剪 u.Path 用解码后的 prefix；
-	// RawPath 仍按原始 p 计段数，避免 /a%2Fb/ 多切一段。
-	segs := strings.Split(p, "/")
-	for i, seg := range segs {
-		if u, err := url.PathUnescape(seg); err == nil {
-			segs[i] = u
-		}
-	}
-	prefix, slashes := strings.Join(segs, "/"), len(segs)-1
-
-	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
-		req := c.R
-		if p != "/" {
-			// 浅拷贝 Request 和 URL 指向新副本，保证不修改原始 c.R。
-			r2, u := *req, *req.URL
-			if u.Path = "/" + strings.TrimPrefix(u.Path, prefix); u.RawPath != "" {
-				// 按前缀里 "/" 的个数逐段裁 RawPath（如 "/v1%2E0/app.js" 切 2 次得 "app.js"），
-				// 保留后缀里的 %2F 供 FileServerFS 重定向防护检测，并补回前导 "/" 与 u.Path 对齐。
-				for range slashes {
-					_, u.RawPath, _ = strings.Cut(u.RawPath, "/")
-				}
-				u.RawPath = "/" + u.RawPath
-			}
-			r2.URL, req = &u, &r2
-		}
-
-		if sc.Fallback != "" {
-			name := cleanFSPath(req.URL.Path)
-			f, openErr := serveFS.Open(name)
-
-			if openErr = mapNotDir(fsys, name, openErr); errors.Is(openErr, fs.ErrNotExist) {
-				c.W.Header().Add(HeaderVary, HeaderAccept)
-				for _, hdr := range req.Header[HeaderAccept] {
-					for part := range strings.SplitSeq(hdr, ",") {
-						if baseMedia(part) == "text/html" {
-							serveFile(c.W, req, staticFS{FS: fsys}, sc.Fallback)
-							return
-						}
-					}
-				}
-				http.NotFound(c.W, req)
-				return
-			}
-
-			once := onceFS{FS: serveFS, name: name, f: f, err: openErr}
-			defer func() {
-				if once.f != nil {
-					_ = once.f.Close()
-				}
-			}()
-
-			http.FileServerFS(&once).ServeHTTP(c.W, req)
-			return
-		}
-
-		h.ServeHTTP(c.W, req)
-		return
-	})
-}
-
 // staticFS 包装 fs.FS 禁止列目录：index 为 false 时拒绝一切目录；
 // 为 true 时仅放行含可读普通文件 index.html 的目录，并遮蔽 ReadDirFile 防 TOCTOU 列目录。
 type staticFS struct {
@@ -168,6 +61,115 @@ func (o *onceFS) Open(name string) (f fs.File, err error) {
 		return
 	}
 	return o.FS.Open(name)
+}
+
+// Static 挂静态目录（file 为 ""）或单个文件（file 非空）。
+// 目录模式默认禁止列出无 index.html 的目录，可通过可选的 StaticConfig 开启 Browse 或配置 SPA Fallback；
+// 仅传公开资源目录（如 embed.FS 或 os.Root.FS，避免用会跟随越界符号链接的 os.DirFS），勿传工作区根目录。
+func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticConfig) *Router {
+	if fsys == nil || len(cfg) > 1 {
+		panic("mie: Static requires a non-nil fs.FS and at most one StaticConfig")
+	}
+
+	sc := xslices.First(cfg)
+	if file == "" {
+		return r.staticDir(pattern, fsys, sc)
+	}
+	if sc != (StaticConfig{}) {
+		panic("mie: StaticConfig is only supported in directory mode")
+	}
+
+	fileFS, name := staticFS{FS: fsys}, cleanFSPath(file)
+	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
+		serveFile(c.W, c.R, fileFS, name)
+		return
+	})
+}
+
+func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router {
+	// 目录模式需以 "/" 结尾才能在 ServeMux 中匹配整棵子树；前缀含通配符无法按字面剥离。
+	if !strings.HasSuffix(pattern, "/") {
+		pattern += "/"
+	}
+
+	p := r.join(pattern)
+	if strings.ContainsAny(p, "{}") {
+		panic("mie: Static directory pattern must not contain wildcards: " + p)
+	}
+
+	serveFS := fsys
+	if !sc.Browse {
+		serveFS = staticFS{FS: fsys, index: true}
+	}
+
+	var serve http.HandlerFunc
+	if sc.Fallback != "" {
+		fallback, fileFS := cleanFSPath(sc.Fallback), staticFS{FS: fsys}
+		serve = func(w http.ResponseWriter, req *http.Request) {
+			name := cleanFSPath(req.URL.Path)
+			f, openErr := serveFS.Open(name)
+			if sc.Browse {
+				openErr = mapNotDir(fsys, name, openErr)
+			}
+			if errors.Is(openErr, fs.ErrNotExist) {
+				w.Header().Add(HeaderVary, HeaderAccept)
+				for _, hdr := range req.Header[HeaderAccept] {
+					for part := range strings.SplitSeq(hdr, ",") {
+						if baseMedia(part) == "text/html" {
+							serveFile(w, req, fileFS, fallback)
+							return
+						}
+					}
+				}
+				http.NotFound(w, req)
+				return
+			}
+
+			once := onceFS{FS: serveFS, name: name, f: f, err: openErr}
+			defer func() {
+				if once.f != nil {
+					_ = once.f.Close()
+				}
+			}()
+			http.FileServerFS(&once).ServeHTTP(w, req)
+		}
+	} else {
+		serve = http.FileServerFS(serveFS).ServeHTTP
+	}
+
+	if p == "/" {
+		return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
+			serve(c.W, c.R)
+			return
+		})
+	}
+
+	// 不用 http.StripPrefix：它要求 RawPath 也字面匹配前缀，会把 /v1%2E0/ 这类等价编码误判 404。
+	// ServeMux 注册时逐段解码模式字面段（单段非法转义仅保留该段原文），裁剪 u.Path 用解码后的 prefix；
+	// RawPath 仍按原始 p 计段数，避免 /a%2Fb/ 多切一段。
+	segs := strings.Split(p, "/")
+	for i, seg := range segs {
+		if u, err := url.PathUnescape(seg); err == nil {
+			segs[i] = u
+		}
+	}
+	prefix, slashes := strings.Join(segs, "/"), len(segs)-1
+
+	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
+		// 浅拷贝 Request 和 URL 指向新副本，保证不修改原始 c.R。
+		r2, u := *c.R, *c.R.URL
+		if u.Path = "/" + strings.TrimPrefix(u.Path, prefix); u.RawPath != "" {
+			// 按前缀里 "/" 的个数逐段裁 RawPath（如 "/v1%2E0/app.js" 切 2 次得 "app.js"），
+			// 保留后缀里的 %2F 供 FileServerFS 重定向防护检测，并补回前导 "/" 与 u.Path 对齐。
+			for range slashes {
+				_, u.RawPath, _ = strings.Cut(u.RawPath, "/")
+			}
+			u.RawPath = "/" + u.RawPath
+		}
+		r2.URL = &u
+		serve(c.W, &r2)
+		return
+	})
 }
 
 // mapNotDir 在底层 Open 返回非 ErrNotExist/ErrPermission 错误时，按 net/http 规则检查路径前缀是否含普通文件（如 Linux ENOTDIR），命中则归一为 fs.ErrNotExist。
