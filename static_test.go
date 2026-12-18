@@ -525,6 +525,14 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	if rec.Code != http.StatusMovedPermanently || cfs.opens != 1 || cfs.closes != 1 || cfs.stats != 0 {
 		t.Fatalf("GET /spa/withidx/index.html: status=%d opens=%d closes=%d stats=%d, want 301 opens=1 closes=1 stats=0", rec.Code, cfs.opens, cfs.closes, cfs.stats)
 	}
+	// Fallback 命中权限错误时，onceFS 缓存 o.err，FileServerFS 不得二次 Open。
+	errCountFS := &countFS{fsys: &permDeniedFS{fsys: dirFS, denied: "secret.txt"}}
+	rCount.Static("/spa-err", errCountFS, "", StaticConfig{Fallback: "index.html"})
+	rec = httptest.NewRecorder()
+	rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/spa-err/secret.txt", nil))
+	if rec.Code != http.StatusForbidden || errCountFS.opens != 1 || errCountFS.closes != 0 || errCountFS.stats != 0 {
+		t.Fatalf("GET /spa-err/secret.txt: status=%d opens=%d closes=%d stats=%d, want 403 opens=1 closes=0 stats=0", rec.Code, errCountFS.opens, errCountFS.closes, errCountFS.stats)
+	}
 
 	// 5. 真实 os.Root.FS 下把普通文件当目录继续拼路径（ENOTDIR）须归一为 404 或 SPA 回退，不得透出 500。
 	tmp := t.TempDir()

@@ -34,6 +34,8 @@ func TestNegotiate(t *testing.T) {
 		{"quoted escaped quote then match", `text/csv;foo="a\"b", application/xml`, "", offered, MIMEXML},
 		{"quoted comma then match", `text/csv;foo="x, y", application/xml`, "", offered, MIMEXML},
 		{"quoted first match early stop", `application/json;foo="x, y", application/xml`, "", offered, MIMEJSON},
+		{"empty segment", ", application/json", "", offered, MIMEJSON},
+		{"unquoted backslash before comma", `text/csv;foo=a\,application/json`, "", offered, MIMEJSON},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
