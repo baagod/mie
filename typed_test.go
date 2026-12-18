@@ -531,15 +531,20 @@ func TestTypedRouterStatic(t *testing.T) {
 		Static("/favicon.ico", fsys, "assets/icon.txt")
 
 	for _, tc := range []struct {
-		path string
-		body string
+		path   string
+		accept string
+		body   string
 	}{
-		{"/static/app.js", "typed"},
-		{"/spa/users/1", "spa"},
-		{"/favicon.ico", "icon"},
+		{"/static/app.js", "", "typed"},
+		{"/spa/users/1", "text/html", "spa"},
+		{"/favicon.ico", "", "icon"},
 	} {
 		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if tc.accept != "" {
+			req.Header.Set("Accept", tc.accept)
+		}
+		r.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK || rec.Body.String() != tc.body {
 			t.Fatalf("GET %s: status=%d body=%q, want 200 %q", tc.path, rec.Code, rec.Body.String(), tc.body)
 		}

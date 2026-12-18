@@ -142,13 +142,13 @@ func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, O
 type StaticConfig struct {
 	// Browse 允许列举不含 index.html 的目录内容；默认 false 返回 404。
 	Browse bool
-	// Fallback 指定目录模式下未命中文件时的回退路径（如 "index.html"），用于 SPA History 模式；默认空返回 404。
+	// Fallback 指定目录模式下未命中文件时的回退路径（如 "index.html"），仅对 Accept 含 text/html 的请求生效；默认空返回 404。
 	Fallback string
 }
 
 // Static 挂静态目录（file 为 ""）或单个文件（file 非空）。
 // 目录模式默认禁止列出无 index.html 的目录，可通过可选的 StaticConfig 开启 Browse 或配置 SPA Fallback；
-// 仅传公开资源目录（如 embed.FS 或独立静态子目录），勿传工作区根目录。
+// 仅传公开资源目录（如 embed.FS 或 os.Root.FS，避免用会跟随越界符号链接的 os.DirFS），勿传工作区根目录。
 func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticConfig) *Router {
 	if fsys == nil || len(cfg) > 1 {
 		panic("mie: Static requires a non-nil fs.FS and at most one StaticConfig")
@@ -222,10 +222,13 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			}
 			if errors.Is(statErr, fs.ErrNotExist) {
 				if sc.Fallback != "" {
-					serveFile(c.W, req, fsys, sc.Fallback)
-				} else {
-					http.NotFound(c.W, req)
+					c.W.Header().Add(HeaderVary, HeaderAccept)
+					if strings.Contains(strings.ToLower(strings.Join(req.Header[HeaderAccept], ",")), "text/html") {
+						serveFile(c.W, req, fsys, sc.Fallback)
+						return
+					}
 				}
+				http.NotFound(c.W, req)
 				return
 			}
 		}

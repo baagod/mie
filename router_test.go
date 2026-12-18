@@ -718,27 +718,35 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 	for _, tc := range []struct {
 		method   string
 		path     string
+		accept   string
 		status   int
 		contains string
 	}{
-		{http.MethodGet, "/app/", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodGet, "/app/assets/app.js", http.StatusOK, "bundle"},
-		{http.MethodGet, "/app/users/42", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodHead, "/app/users/42", http.StatusOK, ""},
-		{http.MethodGet, "/app/empty", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodGet, "/app/empty/", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodGet, "/app/missing/index.html", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodGet, "/app/secret.txt", http.StatusForbidden, ""},
-		{http.MethodGet, "/custom/dashboard", http.StatusOK, "<h1>APP</h1>"},
-		{http.MethodGet, "/browse-spa/empty/", http.StatusOK, "a.txt"},
-		{http.MethodGet, "/browse-spa/users/42", http.StatusOK, "<h1>SPA</h1>"},
-		{http.MethodGet, "/broken/users/42", http.StatusNotFound, ""},
-		{http.MethodGet, "/dir-fb/users/42", http.StatusNotFound, ""},
-		{http.MethodGet, "/dot-fb/users/42", http.StatusNotFound, ""},
-		{http.MethodGet, "/file-is-dir", http.StatusNotFound, ""},
+		{http.MethodGet, "/app/", "", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodGet, "/app/assets/app.js", "", http.StatusOK, "bundle"},
+		{http.MethodGet, "/app/users/42", "text/html,application/xhtml+xml", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodGet, "/app/users/42", "TEXT/HTML", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodHead, "/app/users/42", "text/html", http.StatusOK, ""},
+		{http.MethodGet, "/app/api/typo", "application/json", http.StatusNotFound, ""},
+		{http.MethodGet, "/app/assets/missing.js", "", http.StatusNotFound, ""},
+		{http.MethodGet, "/app/empty", "text/html", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodGet, "/app/empty/", "text/html", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodGet, "/app/missing/index.html", "text/html", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodGet, "/app/secret.txt", "text/html", http.StatusForbidden, ""},
+		{http.MethodGet, "/custom/dashboard", "text/html", http.StatusOK, "<h1>APP</h1>"},
+		{http.MethodGet, "/browse-spa/empty/", "", http.StatusOK, "a.txt"},
+		{http.MethodGet, "/browse-spa/users/42", "text/html", http.StatusOK, "<h1>SPA</h1>"},
+		{http.MethodGet, "/broken/users/42", "text/html", http.StatusNotFound, ""},
+		{http.MethodGet, "/dir-fb/users/42", "text/html", http.StatusNotFound, ""},
+		{http.MethodGet, "/dot-fb/users/42", "text/html", http.StatusNotFound, ""},
+		{http.MethodGet, "/file-is-dir", "", http.StatusNotFound, ""},
 	} {
 		rec := httptest.NewRecorder()
-		rSPA.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		if tc.accept != "" {
+			req.Header.Set("Accept", tc.accept)
+		}
+		rSPA.ServeHTTP(rec, req)
 		if rec.Code != tc.status {
 			t.Fatalf("%s %s: status=%d, want %d (body=%q)", tc.method, tc.path, rec.Code, tc.status, rec.Body.String())
 		}
@@ -747,6 +755,28 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		}
 		if tc.method == http.MethodHead && rec.Body.Len() != 0 {
 			t.Fatalf("HEAD %s: expected empty body, got %q", tc.path, rec.Body.String())
+		}
+	}
+
+	// SPA 回退分支必须带 Vary: Accept（无论 200 还是 404），且支持多行 Accept；已存在静态资源不加 Vary。
+	for _, tc := range []struct {
+		path     string
+		accepts  []string
+		status   int
+		wantVary string
+	}{
+		{"/app/assets/app.js", nil, http.StatusOK, ""},
+		{"/app/users/42", []string{"application/xhtml+xml", "text/html"}, http.StatusOK, HeaderAccept},
+		{"/app/api/typo", []string{"application/json"}, http.StatusNotFound, HeaderAccept},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		for _, a := range tc.accepts {
+			req.Header.Add(HeaderAccept, a)
+		}
+		rSPA.ServeHTTP(rec, req)
+		if rec.Code != tc.status || rec.Header().Get(HeaderVary) != tc.wantVary {
+			t.Fatalf("GET %s accepts=%q: status=%d Vary=%q, want %d %q", tc.path, tc.accepts, rec.Code, rec.Header().Get(HeaderVary), tc.status, tc.wantVary)
 		}
 	}
 }
