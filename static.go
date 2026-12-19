@@ -21,35 +21,6 @@ type readDir interface {
 	ReadDir(int) ([]fs.DirEntry, error)
 }
 
-type noRangeWriter struct {
-	http.ResponseWriter
-	wrote bool
-}
-
-func (w *noRangeWriter) WriteHeader(code int) {
-	if !w.wrote {
-		w.wrote = true
-		delete(w.Header(), HeaderAcceptRanges)
-	}
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *noRangeWriter) Write(p []byte) (int, error) {
-	if !w.wrote {
-		w.WriteHeader(http.StatusOK)
-	}
-	return w.ResponseWriter.Write(p)
-}
-
-func (w *noRangeWriter) ReadFrom(r io.Reader) (int64, error) {
-	if !w.wrote {
-		w.WriteHeader(http.StatusOK)
-	}
-	return io.Copy(w.ResponseWriter, r)
-}
-
-func (w *noRangeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
 // StaticConfig 控制 Router.Static 目录模式的行为。
 type StaticConfig struct {
 	// Browse 允许列举不含 index.html 的目录内容；默认 false 返回 404。
@@ -72,12 +43,20 @@ type cachedDirFile struct {
 }
 
 type cachedServer struct {
+	http.ResponseWriter
 	dirFile cachedDirFile
 	req     http.Request
-	rw      noRangeWriter
 	h       http.Handler
 	opened  bool
 }
+
+func (s *cachedServer) WriteHeader(code int) {
+	delete(s.Header(), HeaderAcceptRanges)
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *cachedServer) ReadFrom(r io.Reader) (int64, error) { return io.Copy(s.ResponseWriter, r) }
+func (s *cachedServer) Unwrap() http.ResponseWriter         { return s.ResponseWriter }
 
 func (s *cachedServer) Open(string) (fs.File, error) {
 	if s.opened {
@@ -279,21 +258,19 @@ func serveOpenFile(w http.ResponseWriter, r *http.Request, cf cachedFile) {
 }
 
 // serveCached 复用池化 cachedServer 处理非 ReadSeeker 文件与目录列表，返回前清空槽位防内存滞留。
-// 非 ReadSeeker 文件不支持随机定位，剥离 Range / If-Range 并清除响应 Accept-Ranges，避免 416、截断 206 或误导客户端续传。
+// 非 ReadSeeker 文件不支持随机定位，剥离 Range 并清除响应 Accept-Ranges，避免 416、截断 206 或误导客户端续传。
 func serveCached(w http.ResponseWriter, r *http.Request, cf cachedFile, u *url.URL) {
 	s := cachedServerPool.Get().(*cachedServer)
 	s.dirFile.cachedFile, s.opened, s.req = cf, false, *r
 	if s.req.URL = u; u == &cachedFileURL {
-		if len(r.Header[HeaderRange]) > 0 || len(r.Header[HeaderIfRange]) > 0 {
+		if len(r.Header[HeaderRange]) > 0 {
 			s.req.Header = r.Header.Clone()
 			delete(s.req.Header, HeaderRange)
-			delete(s.req.Header, HeaderIfRange)
 		}
-		s.rw = noRangeWriter{ResponseWriter: w}
-		w = &s.rw
+		s.ResponseWriter, w = w, s
 	}
 	s.h.ServeHTTP(w, &s.req)
-	s.dirFile, s.req, s.rw = cachedDirFile{}, http.Request{}, noRangeWriter{}
+	s.ResponseWriter, s.dirFile, s.req = nil, cachedDirFile{}, http.Request{}
 	cachedServerPool.Put(s)
 }
 
