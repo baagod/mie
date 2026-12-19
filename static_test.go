@@ -703,6 +703,9 @@ func TestRouterStaticOpenStatCounts(t *testing.T) {
 			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d fileStats=%d, want %d opens=%d closes=%d stats=0 fileStats=%d",
 				tc.target, rec.Code, tc.fs.opens, tc.fs.closes, tc.fs.stats, tc.fs.fileStats, tc.status, tc.opens, tc.closes, tc.fileStat)
 		}
+		if tc.target == "/closed-ns/withidx/" && rec.Body.String() != "<h1>idx</h1>" {
+			t.Fatalf("GET %s: body=%q, want <h1>idx</h1>", tc.target, rec.Body.String())
+		}
 	}
 	spaRootCFS := &countFS{fsys: spaFS}
 	rRootCount := New()
@@ -729,22 +732,25 @@ func TestRouterStaticOpenStatCounts(t *testing.T) {
 	if recDeep.Code != http.StatusInternalServerError || deepCFS.stats != 1 {
 		t.Fatalf("GET /io-deep/a/b/c/d: status=%d stats=%d, want 500 stats=1", recDeep.Code, deepCFS.stats)
 	}
-	// 不实现 io.ReadSeeker 的自定义 fs.FS 回落 ServeFileFS 时，单文件 /index.html 与 SPA 含 ".." 路径均须跳过 301/400 返回 200。
+	// 不实现 io.ReadSeeker 的自定义 fs.FS 回落 ServeFileFS 时，单文件 /index.html 与 SPA 含 ".." 路径均须跳过 301/400 返回 200 且单次打开即关闭。
+	noSeekCFS := &countFS{fsys: nonSeekerFS{spaFS}}
 	rNoSeek := New()
-	rNoSeek.Static("/docs/index.html", nonSeekerFS{spaFS}, "index.html")
-	rNoSeek.Static("/spa", nonSeekerFS{spaFS}, "", StaticConfig{Fallback: "index.html"})
+	rNoSeek.Static("/docs/index.html", noSeekCFS, "index.html")
+	rNoSeek.Static("/spa", noSeekCFS, "", StaticConfig{Fallback: "index.html"})
 	for _, tc := range []struct{ target, accept string }{
 		{"/docs/index.html", ""},
 		{"/spa/sub/%2E%2E/x", "text/html"},
 	} {
+		noSeekCFS.opens, noSeekCFS.closes, noSeekCFS.stats, noSeekCFS.fileStats = 0, 0, 0, 0
 		recNS := httptest.NewRecorder()
 		reqNS := httptest.NewRequest(http.MethodGet, tc.target, nil)
 		if tc.accept != "" {
 			reqNS.Header.Set(HeaderAccept, tc.accept)
 		}
 		rNoSeek.ServeHTTP(recNS, reqNS)
-		if recNS.Code != http.StatusOK || recNS.Body.String() != "<h1>SPA</h1>" {
-			t.Fatalf("GET %s (nonSeekerFS): status=%d body=%q, want 200 <h1>SPA</h1>", tc.target, recNS.Code, recNS.Body.String())
+		if recNS.Code != http.StatusOK || recNS.Body.String() != "<h1>SPA</h1>" || noSeekCFS.opens != 1 || noSeekCFS.closes != 1 || noSeekCFS.stats != 0 || noSeekCFS.fileStats != 1 {
+			t.Fatalf("GET %s (nonSeekerFS): status=%d body=%q opens=%d closes=%d stats=%d fileStats=%d, want 200 <h1>SPA</h1> opens=1 closes=1 stats=0 fileStats=1",
+				tc.target, recNS.Code, recNS.Body.String(), noSeekCFS.opens, noSeekCFS.closes, noSeekCFS.stats, noSeekCFS.fileStats)
 		}
 	}
 	for _, tc := range []struct{ path, loc string }{

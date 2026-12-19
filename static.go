@@ -58,9 +58,7 @@ func (s staticFS) serveOpenFile(w http.ResponseWriter, r *http.Request, name str
 	}
 
 	if strings.HasSuffix(r.URL.Path, "/index.html") || strings.Contains(r.URL.Path, "..") {
-		r2, u := *r, *r.URL
-		u.Path, u.RawPath = "/", ""
-		r2.URL, r = &u, &r2
+		r = withPath(r, "/", "")
 	}
 
 	cfs := cachedFS{FS: s, name: name, file: cf}
@@ -173,97 +171,91 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		panic("mie: Static directory pattern must not contain wildcards: " + p)
 	}
 
+	// 不用 http.StripPrefix：它要求 RawPath 也字面匹配前缀，会把 /v1%2E0/ 这类等价编码误判 404。
+	// ServeMux 注册时逐段解码模式字面段（单段非法转义仅保留该段原文），裁剪 Path 用解码后的 prefix；
+	// RawPath 仍按原始 p 计段数，避免 /a%2Fb/ 多切一段。根挂载 prefix 为空，跳过裁剪与拷贝。
+	prefix, slashes := "", 0
+	if p != "/" {
+		segs := strings.Split(p, "/")
+		for i, seg := range segs {
+			if u, err := url.PathUnescape(seg); err == nil {
+				segs[i] = u
+			}
+		}
+		prefix, slashes = strings.Join(segs[:len(segs)-1], "/"), len(segs)-1
+	}
+
 	sfs := staticFS{FS: fsys, browse: sc.Browse, index: true}
-	var serve http.HandlerFunc
 	if sc.Browse && sc.Fallback == "" {
 		// 纯 Browse 模式不预检直走 fsHandler（Open 不调 f.Stat()），全路径零冗余 Open/Stat。
 		fsHandler := http.FileServerFS(sfs).ServeHTTP
-		serve = func(w http.ResponseWriter, req *http.Request) {
-			if hasUnsafeRawPath(req.URL) {
-				writeFSError(w, fs.ErrNotExist)
-				return
-			}
-			fsHandler(w, req)
-		}
-	} else {
-		// index: false 禁止 Fallback 指向目录；非纯 Browse 模式预检后通过 ServeContent 或 cachedFS 复用句柄，全路径零二次 Open/Stat。
-		fallback, fileFS := cleanFSPath(sc.Fallback), staticFS{FS: fsys}
-		serve = func(w http.ResponseWriter, req *http.Request) {
-			name, cf, direct, openErr := "", cachedFile{}, false, fs.ErrNotExist
-			// RawPath 含编码斜杠或解码后出现 ./.. 时跳过文件系统查找，直接视作不存在：
-			// 既封死双视图绕过读取受保护文件（零存在性侧信道），又保留 SPA 客户端路由回退能力。
-			if !hasUnsafeRawPath(req.URL) {
-				name = cleanFSPath(req.URL.Path)
-				cf, direct, openErr = sfs.stat(name, strings.HasSuffix(req.URL.Path, "/"))
-			}
-
-			if openErr == nil {
-				if direct && !strings.HasSuffix(req.URL.Path, "/index.html") {
-					sfs.serveOpenFile(w, req, name, cf)
-					return
-				}
-				// 列目录、无斜杠目录或普通文件误带斜杠 301、*/index.html 重定向通过 cachedFS 复用已打开句柄与 FileInfo。
-				cfs := cachedFS{FS: sfs, name: name, file: cf}
-				http.FileServerFS(&cfs).ServeHTTP(w, req)
-				if cfs.file.File != nil {
-					_ = cfs.file.Close()
-				}
-				return
-			}
-
-			if sc.Fallback == "" || !errors.Is(openErr, fs.ErrNotExist) {
-				writeFSError(w, openErr)
-				return
-			}
-
-			// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
-			// 仅匹配显式 text/html（不匹配 */*，同 negotiate 忽略 q 权重），防止缺失 .js/.css 或 API 路径误返回 200 HTML。
-			w.Header().Add(HeaderVary, HeaderAccept)
-			for _, hdr := range req.Header[HeaderAccept] {
-				for media, rest := "", hdr; rest != ""; {
-					if media, rest = nextAccept(rest); media == "text/html" {
-						fileFS.serveFile(w, req, fallback)
-						return
-					}
-				}
-			}
-
-			writeFSError(w, fs.ErrNotExist)
-		}
-	}
-
-	// 根路径挂载无需浅拷贝 Request/URL 与裁剪前缀，注册期直接分流。
-	if p == "/" {
 		return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
-			serve(c.W, c.R)
+			req := c.R
+			rel, raw := trimPath(req.URL, prefix, slashes)
+			if hasUnsafeRawPath(rel, raw) {
+				writeFSError(c.W, fs.ErrNotExist)
+				return
+			}
+			if prefix != "" {
+				req = withPath(req, rel, raw)
+			}
+			fsHandler(c.W, req)
 			return
 		})
 	}
 
-	// 不用 http.StripPrefix：它要求 RawPath 也字面匹配前缀，会把 /v1%2E0/ 这类等价编码误判 404。
-	// ServeMux 注册时逐段解码模式字面段（单段非法转义仅保留该段原文），裁剪 u.Path 用解码后的 prefix；
-	// RawPath 仍按原始 p 计段数，避免 /a%2Fb/ 多切一段。
-	segs := strings.Split(p, "/")
-	for i, seg := range segs {
-		if u, err := url.PathUnescape(seg); err == nil {
-			segs[i] = u
-		}
-	}
-	prefix, slashes := strings.Join(segs[:len(segs)-1], "/"), len(segs)-1
-
+	// index: false 禁止 Fallback 指向目录；非纯 Browse 模式预检后通过 ServeContent 或 cachedFS 复用句柄，全路径零二次 Open/Stat。
+	// ServeContent 与 writeFSError 均不读 r.URL，将 r2/u 浅拷贝延迟至 FileServerFS 冷路径，消除前缀挂载热路径 2 次堆分配。
+	fallback, fileFS := cleanFSPath(sc.Fallback), staticFS{FS: fsys}
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
-		// 浅拷贝 Request 和 URL 指向新副本，保证不修改原始 c.R。
-		r2, u := *c.R, *c.R.URL
-		if u.Path = strings.TrimPrefix(u.Path, prefix); u.RawPath != "" {
-			// 按前缀里 "/" 的个数逐段裁 RawPath（如 "/v1%2E0/app.js" 切 2 次得 "app.js"），
-			// 保留后缀里的 %2F 供 FileServerFS 重定向防护检测，并补回前导 "/" 与 u.Path 对齐。
-			for range slashes {
-				_, u.RawPath, _ = strings.Cut(u.RawPath, "/")
-			}
-			u.RawPath = "/" + u.RawPath
+		req := c.R
+		rel, raw := trimPath(req.URL, prefix, slashes)
+		name, cf, direct, openErr := "", cachedFile{}, false, fs.ErrNotExist
+		// RawPath 含编码斜杠或解码后出现 ./.. 时跳过文件系统查找，直接视作不存在：
+		// 既封死双视图绕过读取受保护文件（零存在性侧信道），又保留 SPA 客户端路由回退能力。
+		if !hasUnsafeRawPath(rel, raw) {
+			name = cleanFSPath(rel)
+			cf, direct, openErr = sfs.stat(name, strings.HasSuffix(rel, "/"))
 		}
-		r2.URL = &u
-		serve(c.W, &r2)
+
+		if openErr == nil {
+			if direct && !strings.HasSuffix(rel, "/index.html") {
+				sfs.serveOpenFile(c.W, req, name, cf)
+				return
+			}
+
+			// 列目录、无斜杠目录或普通文件误带斜杠 301、*/index.html 重定向通过 cachedFS 复用已打开句柄与 FileInfo。
+			if prefix != "" {
+				req = withPath(req, rel, raw)
+			}
+
+			cfs := cachedFS{FS: sfs, name: name, file: cf}
+			http.FileServerFS(&cfs).ServeHTTP(c.W, req)
+			if cfs.file.File != nil {
+				_ = cfs.file.Close()
+			}
+
+			return
+		}
+
+		if sc.Fallback == "" || !errors.Is(openErr, fs.ErrNotExist) {
+			writeFSError(c.W, openErr)
+			return
+		}
+
+		// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
+		// 仅匹配显式 text/html（不匹配 */*，同 negotiate 忽略 q 权重），防止缺失 .js/.css 或 API 路径误返回 200 HTML。
+		c.W.Header().Add(HeaderVary, HeaderAccept)
+		for _, hdr := range req.Header[HeaderAccept] {
+			for media, rest := "", hdr; rest != ""; {
+				if media, rest = nextAccept(rest); media == "text/html" {
+					fileFS.serveFile(c.W, req, fallback)
+					return
+				}
+			}
+		}
+
+		writeFSError(c.W, fs.ErrNotExist)
 		return
 	})
 }
@@ -318,16 +310,40 @@ func writeFSError(w http.ResponseWriter, err error) {
 	}
 }
 
+// trimPath 剥离路由前缀并返回裁剪后的 Path 与 RawPath（不拷贝 Request/URL）。
+func trimPath(u *url.URL, prefix string, slashes int) (rel, raw string) {
+	if prefix == "" {
+		return u.Path, u.RawPath
+	}
+	rel, raw = strings.TrimPrefix(u.Path, prefix), u.RawPath
+	if raw != "" {
+		// 按前缀里 "/" 的个数逐段裁 RawPath（如 "/v1%2E0/app.js" 切 2 次得 "app.js"），
+		// 保留后缀里的 %2F 供 FileServerFS 重定向防护检测，并补回前导 "/" 与 rel 对齐。
+		for range slashes {
+			_, raw, _ = strings.Cut(raw, "/")
+		}
+		raw = "/" + raw
+	}
+	return
+}
+
+// withPath 浅拷贝 Request 与 URL 写入裁剪后的路径，保证不修改原始 c.R。
+func withPath(req *http.Request, rel, raw string) *http.Request {
+	r2, u := *req, *req.URL
+	u.Path, u.RawPath = rel, raw
+	r2.URL = &u
+	return &r2
+}
+
 // hasUnsafeRawPath 拦截 RawPath 非常规转义造成的 ServeMux 与文件系统双视图分歧：
 // 正常请求 RawPath 为空或与 Path 相等直接返回 false；否则拒绝解码前后 "/" 数量不等或还原出 ./.. 及空段的路径。
-func hasUnsafeRawPath(u *url.URL) bool {
-	if u.RawPath == "" || u.RawPath == u.Path {
+func hasUnsafeRawPath(p, rawPath string) bool {
+	if rawPath == "" || rawPath == p {
 		return false
 	}
-	rel := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), "/")
-	count := strings.Count(u.Path, "/")
+	rel := strings.TrimSuffix(strings.TrimPrefix(p, "/"), "/")
 	// fs.ValidPath(".") 为 true，必须单独拦 rel == "."（如 /%2E、/%2e/）。
-	return count != strings.Count(u.RawPath, "/") || rel == "." || !fs.ValidPath(rel)
+	return strings.Count(p, "/") != strings.Count(rawPath, "/") || rel == "." || !fs.ValidPath(rel)
 }
 
 // cleanFSPath 将路径规范化为适用于 fs.FS 的相对路径，根路径归一为 "."。
