@@ -431,6 +431,36 @@ func TestRouterStaticDefaultAndBrowse(t *testing.T) {
 			recRange.Code, recRange.Header().Get("Accept-Ranges"), recRange.Body.String())
 	}
 
+	// 不支持 io.ReadSeeker 的 fs.FS 剥离 Range/If-Range 并清除响应 Accept-Ranges，返回完整 200（避免 416、截断 206 或误导续传），且不改写原请求头。
+	r.Static("/closed-ns", nonSeekerFS{staticDirFS}, "")
+	for _, tc := range []struct{ rng, ifRng string }{
+		{"", ""},
+		{"bytes=0-1", ""},
+		{"bytes=0-1, 3-4", ""},
+		{"bytes=0-1", "Wed, 21 Oct 2015 07:28:00 GMT"},
+	} {
+		reqNS := httptest.NewRequest(http.MethodGet, "/closed-ns/sub/hello.txt", nil)
+		if tc.rng != "" {
+			reqNS.Header.Set(HeaderRange, tc.rng)
+		}
+		if tc.ifRng != "" {
+			reqNS.Header.Set(HeaderIfRange, tc.ifRng)
+		}
+		recNS := httptest.NewRecorder()
+		r.ServeHTTP(recNS, reqNS)
+		if recNS.Code != http.StatusOK ||
+			recNS.Body.String() != "hello" ||
+			recNS.Header().Get(HeaderContentLength) != "5" ||
+			recNS.Header().Get(HeaderAcceptRanges) != "" ||
+			recNS.Header().Get(HeaderContentRange) != "" {
+			t.Fatalf("GET /closed-ns/sub/hello.txt (Range=%q): status=%d len=%q ar=%q cr=%q body=%q, want 200 len=5 no Accept-Ranges/Content-Range",
+				tc.rng, recNS.Code, recNS.Header().Get(HeaderContentLength), recNS.Header().Get(HeaderAcceptRanges), recNS.Header().Get(HeaderContentRange), recNS.Body.String())
+		}
+		if reqNS.Header.Get(HeaderRange) != tc.rng || reqNS.Header.Get(HeaderIfRange) != tc.ifRng {
+			t.Fatalf("nonSeekerFS mutated request headers: Range=%q If-Range=%q", reqNS.Header.Get(HeaderRange), reqNS.Header.Get(HeaderIfRange))
+		}
+	}
+
 	// 301 重定向必须保留原始查询参数。
 	recQ := httptest.NewRecorder()
 	r.ServeHTTP(recQ, httptest.NewRequest(http.MethodGet, "/closed/withidx?a=1", nil))
