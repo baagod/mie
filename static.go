@@ -200,11 +200,6 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 
 		// 拦截 RawPath 编码斜杠或 ./.. 双视图绕过，视作不存在（封死存在性侧信道并保留 SPA 回退）。
 		if !hasUnsafeRawPath(rel, raw) {
-			if sc.Browse && sc.Fallback == "" && strings.HasSuffix(rel, "/index.html") {
-				localRedirect(c.W, c.R, "./")
-				return
-			}
-
 			name, hasSlash := cleanFSPath(rel), strings.HasSuffix(rel, "/")
 			cf, direct, sErr := statFS(fsys, name, hasSlash, sc.Browse, true)
 

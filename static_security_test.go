@@ -208,7 +208,7 @@ func TestRouterStaticOpenStatCounts(t *testing.T) {
 		{cfs, "/closed/withidx", "", http.StatusMovedPermanently, 2, 2, 2},
 		{cfs, "/spa/withidx", "", http.StatusMovedPermanently, 2, 2, 2},
 		{cfs, "/closed/withidx/index.html", "", http.StatusMovedPermanently, 1, 1, 1},
-		{cfs, "/open/missing/index.html", "", http.StatusMovedPermanently, 0, 0, 0},
+		{cfs, "/open/missing/index.html", "", http.StatusNotFound, 1, 0, 0},
 		{cfs, "/closed/sub/", "", http.StatusNotFound, 2, 1, 1},
 		{cfs, "/closed/diridx/", "", http.StatusNotFound, 2, 2, 2},
 		{nsCFS, "/closed-ns/app.js", "", http.StatusOK, 1, 1, 1},
@@ -427,12 +427,14 @@ func TestRouterStaticUnsafeRawPath(t *testing.T) {
 	}
 }
 
-// 并发高频命中 cachedServerPool（Browse 目录列表与非 ReadSeeker 普通文件交替复用），
-// 配合 -race 锁定池化槽位重置与跨请求隔离无数据竞争或串响应。
+// 并发高频命中 cachedServerPool（Browse 目录列表、非 ReadSeeker 已知扩展名文件与无扩展名预嗅探文件交替复用），
+// 配合 -race 锁定池化槽位（含 s.sniff 缓冲与 prefix 切片）重置及跨请求隔离无数据竞争或串响应。
 func TestRouterStaticCachedServerConcurrent(t *testing.T) {
+	longBody := strings.Repeat("abcdef01", 90) // 720B > 512B sniff buffer
 	r := New()
 	r.Static("/open", staticDirFS, "", StaticConfig{Browse: true})
 	r.Static("/closed-ns", nonSeekerFS{staticDirFS}, "")
+	r.Static("/sniff-ns", nonSeekerFS{fstest.MapFS{"README": {Data: []byte(longBody)}}}, "")
 
 	const workers = 16
 	const iters = 50
@@ -443,7 +445,8 @@ func TestRouterStaticCachedServerConcurrent(t *testing.T) {
 			defer wg.Done()
 			for i := range iters {
 				rec := httptest.NewRecorder()
-				if (id+i)%2 == 0 {
+				switch (id + i) % 3 {
+				case 0:
 					r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/open/sub/", nil))
 					if rec.Code != http.StatusOK ||
 						!strings.Contains(rec.Header().Get(HeaderContentType), "text/html") ||
@@ -452,13 +455,22 @@ func TestRouterStaticCachedServerConcurrent(t *testing.T) {
 							rec.Code, rec.Header().Get(HeaderContentType), rec.Body.String())
 						return
 					}
-				} else {
+				case 1:
 					r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/closed-ns/app.js", nil))
 					if rec.Code != http.StatusOK ||
 						!strings.Contains(rec.Header().Get(HeaderContentType), "javascript") ||
 						rec.Body.String() != "js" {
 						t.Errorf("GET /closed-ns/app.js: status=%d ct=%q body=%q",
 							rec.Code, rec.Header().Get(HeaderContentType), rec.Body.String())
+						return
+					}
+				default:
+					r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sniff-ns/README", nil))
+					if rec.Code != http.StatusOK ||
+						rec.Header().Get(HeaderContentType) != "text/plain; charset=utf-8" ||
+						rec.Body.String() != longBody {
+						t.Errorf("GET /sniff-ns/README: status=%d ct=%q bodyLen=%d",
+							rec.Code, rec.Header().Get(HeaderContentType), rec.Body.Len())
 						return
 					}
 				}
