@@ -25,6 +25,12 @@
 
 - **四层正交职责**：`handler.go` 只做 `IN → h → error / c.send` 包装；`send.go` 承载唯一泛型流水线 `send[T]` / `sendAny[T]`；`negotiate.go` 只做纯 MIME 协商；`codecs.go` 只做固定 8 种结构化媒体表，不维护 `Send`/`sendRaw` 平行流水线。
 - **协商命中 `ownMedia` 天然免查 `Codecs.lookup`**：经 Go 1.27.5 `net/http/internal/sniff.go` 核实，`http.DetectContentType` 返回的所有 `application/*` 均不含 `+json`/`+xml` 且与 8 种 `Codecs` 零交集，因此 `media == ownMedia` 在数学上必然表外，可直接跳过查表。
+- **内容协商（含 `Static` SPA Fallback）显式忽略 `q` 权重，按 `Accept` 书写顺序匹配**：
+  - 现代 API 均由客户端与服务端按契约定制，主流浏览器亦按权重降序发送 `Accept`，按顺序匹配即可覆盖绝大多数真实流量，并保留命中即短路的快路径；
+  - 完整 `q` 语义无法靠简单最大值实现，`application/json;q=0, */*;q=0.8` 会强制引入特异度状态机与全串扫描，且极易背上长期兼容与边界维护债：
+    - Fiber v3 围绕 `Accept` 参数与 `q` 权重多轮返工（`#2387` / `#3383` / `#4993` 的特异度、参数 map 池化污染与 `charset` 误判，`#4915` / `#4935` 的 `-0` / `nan` / `1.` 与 Java `HttpURLConnection` 默认 `q=.2` 冲突）；
+    - Huma `SelectQValueFast` 历经多轮修复（`#961` / `#1128`）后仍实测存在 `q=0` 落回 `1.0`、多参数误切、`q=inf` 生效及 `#1128` 补丁导致末项 `q` 失效等缺陷；
+  - 确需按 `q` 精细协商的多格式开放 API，可在中间件或处理器中自行解析后调用 `c.Type(...)` 绕过内置协商。
 - **零逃逸边界（`-gcflags="-m"` 实证）**：
   - `sendAny` 不可在主路径无条件 `out = v`，必须隔离在 `!isRaw` 与冷路径 `codec.Encode` 内，否则精确 `string`/`[]byte` 会退化为堆装箱；
   - `write(p any)` 的 `default` 必须用静态 `panic` 字符串，写成 `fmt.Sprintf("%T", p)` 会把整个参数 `p` 染成堆逃逸。
