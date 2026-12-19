@@ -581,6 +581,8 @@ func TestRouterStaticSPAFallback(t *testing.T) {
 		{http.MethodGet, "/app/users/42", []string{"application/xhtml+xml", "text/html"}, http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
 		{http.MethodHead, "/app/users/42", []string{"text/html"}, http.StatusOK, "", HeaderAccept},
 		{http.MethodGet, "/app/api/typo", []string{"application/json"}, http.StatusNotFound, "", HeaderAccept},
+		{http.MethodGet, "/app/users/42", []string{"*/*"}, http.StatusNotFound, "", HeaderAccept},
+		{http.MethodGet, "/app/users/42", []string{"text/*"}, http.StatusNotFound, "", HeaderAccept},
 		{http.MethodGet, "/app/assets/missing.js", nil, http.StatusNotFound, "", HeaderAccept},
 		{http.MethodGet, "/app/empty", []string{"text/html"}, http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
 		{http.MethodGet, "/app/empty/", []string{"text/html"}, http.StatusOK, "<h1>SPA</h1>", HeaderAccept},
