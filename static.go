@@ -24,64 +24,117 @@ type StaticConfig struct {
 	Fallback string
 }
 
-// staticFS 包装 fs.FS 统一归一打开错误并控制目录访问：browse 为 true 时原样放行；
-// 否则 index 为 false 时拒绝一切目录，为 true 时仅放行含可读普通文件 index.html 的目录，并遮蔽 ReadDirFile 防 TOCTOU 列目录。
+// staticFS 包装 fs.FS：目录访问控制由 stat 执行（browse 为 true 时放行目录；否则 index 为 false 时拒绝一切目录，
+// 为 true 时仅放行含可读普通文件 index.html 的目录并在 301 路径遮蔽 ReadDirFile）；Open 仅对纯 Browse / 已放行路径做错误归一。
 type staticFS struct {
 	fs.FS
 	browse, index bool
 }
 
-// Open 实现 fs.FS 接口：browse 模式直接打开并归一错误（避免与 FileServerFS 重复 Stat），其余委托 stat 校验。
+// Open 实现 fs.FS 接口，统一归一打开错误（供纯 Browse 及 Browse+Fallback 读目录入口 index.html 使用）。
 func (s staticFS) Open(name string) (f fs.File, err error) {
-	if s.browse {
-		if f, err = s.FS.Open(name); err != nil {
-			err = mapNotDir(s.FS, name, err)
-		}
-		return
+	if f, err = s.FS.Open(name); err != nil {
+		err = mapNotDir(s.FS, name, err)
 	}
-	f, _, err = s.stat(name, false)
 	return
 }
 
-// stat 校验并打开目标路径；当返回句柄可直接走 http.ServeContent 时同步返回其 FileInfo（非 nil），
-// 否则 fi 为 nil 交由调用方走 fsHandler（如普通文件误带斜杠、无斜杠目录重定向或 browse 模式）。
-func (s staticFS) stat(name string, hasSlash bool) (f fs.File, fi fs.FileInfo, err error) {
-	if f, err = s.FS.Open(name); err != nil {
-		return nil, nil, mapNotDir(s.FS, name, err)
+// serveFile 打开并发送单个普通文件（单文件模式与 SPA Fallback 共用）。
+func (s staticFS) serveFile(w http.ResponseWriter, r *http.Request, name string) {
+	if cf, _, err := s.stat(name, false); err != nil {
+		writeFSError(w, err)
+	} else {
+		s.serveOpenFile(w, r, name, cf)
+	}
+}
+
+// serveOpenFile 发送已打开的普通文件：实现 io.ReadSeeker 时直走 http.ServeContent（零逃逸、免 URL 拷贝），
+// 否则通过 cachedFS 将已打开句柄与 FileInfo 交给 http.ServeFileFS（同样单次 Open/Stat），并重置路径跳过 */index.html 301 与 ".." 400。
+func (s staticFS) serveOpenFile(w http.ResponseWriter, r *http.Request, name string, cf cachedFile) {
+	if rs, ok := cf.File.(io.ReadSeeker); ok {
+		defer cf.Close()
+		http.ServeContent(w, r, cf.fi.Name(), cf.fi.ModTime(), rs)
+		return
 	}
 
-	if fi, err = f.Stat(); err != nil || fi.IsDir() {
+	if strings.HasSuffix(r.URL.Path, "/index.html") || strings.Contains(r.URL.Path, "..") {
+		r2, u := *r, *r.URL
+		u.Path, u.RawPath = "/", ""
+		r2.URL, r = &u, &r2
+	}
+
+	cfs := cachedFS{FS: s, name: name, file: cf}
+	http.ServeFileFS(w, r, &cfs, name)
+}
+
+// cachedFile 复用预检阶段已取得的 FileInfo，避免标准库回落时对同一句柄再次调用 f.Stat()。
+type cachedFile struct {
+	fs.File
+	fi fs.FileInfo
+}
+
+func (f cachedFile) Stat() (fs.FileInfo, error) { return f.fi, nil }
+
+// cachedFS 将预检阶段已打开的单个句柄与 FileInfo 一次性交付给标准库 FileServerFS / ServeFileFS，
+// 消除非 Seek 文件、Browse+Fallback 目录与 301 重定向上的二次 Open/Stat；其余路径委托底层 FS。
+type cachedFS struct {
+	fs.FS
+	name string
+	file cachedFile
+}
+
+func (c *cachedFS) Open(name string) (fs.File, error) {
+	if f := c.file; f.File != nil && name == c.name {
+		c.file.File = nil
+		type readDir interface {
+			ReadDir(int) ([]fs.DirEntry, error)
+		}
+		if rdf, ok := f.File.(readDir); ok {
+			return struct {
+				cachedFile
+				readDir
+			}{f, rdf}, nil
+		}
+		return f, nil
+	}
+	return c.FS.Open(name)
+}
+
+// stat 校验并打开目标路径，始终保留已读取的 FileInfo；direct 为 true 表示返回句柄为可直接发送的普通文件
+// （含已切换好的目录入口 index.html），false 表示需交由 FileServerFS 处理列目录或 301 重定向。
+func (s staticFS) stat(name string, hasSlash bool) (cf cachedFile, direct bool, err error) {
+	if cf.File, err = s.FS.Open(name); err != nil {
+		return cachedFile{}, false, mapNotDir(s.FS, name, err)
+	}
+
+	if cf.fi, err = cf.File.Stat(); err != nil || cf.fi.IsDir() {
 		if err == nil && s.browse {
-			return f, nil, nil
+			return
 		}
 
 		if err == nil && s.index {
 			// 递归用 index: false 校验 index.html 必须是可读普通文件（拒绝同名 index.html/ 目录），
 			// 同时透传 403/500 权限与 IO 错误；hasSlash 时直接交付已打开的 idx 避免二次 Open/Stat 与 TOCTOU。
-			if idx, idxFi, iErr := (staticFS{FS: s.FS}).stat(path.Join(name, "index.html"), false); iErr == nil {
+			if idx, _, iErr := (staticFS{FS: s.FS}).stat(path.Join(name, "index.html"), false); iErr == nil {
 				if hasSlash {
-					_ = f.Close()
-					return idx, idxFi, nil
+					_ = cf.Close()
+					return idx, true, nil
 				}
 				_ = idx.Close()
-				// 匿名结构体仅暴露 fs.File，遮蔽 fs.ReadDirFile；
-				// 即使放行后 index.html 被删（TOCTOU），FileServerFS 也无法退化成列目录。
-				return struct{ fs.File }{f}, nil, nil
+				// 匿名结构体仅暴露 fs.File，防御性遮蔽 fs.ReadDirFile，确保 301 重定向路径不会暴露列目录能力。
+				cf.File = struct{ fs.File }{cf.File}
+				return
 			} else {
 				err = iErr
 			}
 		}
 
-		_ = f.Close()
+		_ = cf.Close()
 		// Stat 或 index.html 失败时透传原错（403/500）；单纯命中无 index.html 的目录时归一为 ErrNotExist。
-		return nil, nil, cmp.Or(err, fs.ErrNotExist)
+		return cachedFile{}, false, cmp.Or(err, fs.ErrNotExist)
 	}
 
-	if hasSlash {
-		fi = nil
-	}
-
-	return
+	return cf, !hasSlash, nil
 }
 
 // Static 挂静态目录（file 为 ""）或单个文件（file 非空）。
@@ -121,38 +174,40 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 	}
 
 	sfs := staticFS{FS: fsys, browse: sc.Browse, index: true}
-	fsHandler := http.FileServerFS(sfs).ServeHTTP
-
-	// 纯 Browse 模式不预检直走 fsHandler（Open 已跳过 f.Stat()），保住列目录与非 Seek 文件的最小 Open/Stat 次数。
-	serve := func(w http.ResponseWriter, req *http.Request) {
-		if hasUnsafeRawPath(req.URL) {
-			writeFSError(w, fs.ErrNotExist)
-			return
+	var serve http.HandlerFunc
+	if sc.Browse && sc.Fallback == "" {
+		// 纯 Browse 模式不预检直走 fsHandler（Open 不调 f.Stat()），全路径零冗余 Open/Stat。
+		fsHandler := http.FileServerFS(sfs).ServeHTTP
+		serve = func(w http.ResponseWriter, req *http.Request) {
+			if hasUnsafeRawPath(req.URL) {
+				writeFSError(w, fs.ErrNotExist)
+				return
+			}
+			fsHandler(w, req)
 		}
-		fsHandler(w, req)
-	}
-
-	if !sc.Browse || sc.Fallback != "" {
-		// index: false 禁止 Fallback 指向目录；非纯 Browse 模式共用 stat + ServeContent 直出快路径。
+	} else {
+		// index: false 禁止 Fallback 指向目录；非纯 Browse 模式预检后通过 ServeContent 或 cachedFS 复用句柄，全路径零二次 Open/Stat。
 		fallback, fileFS := cleanFSPath(sc.Fallback), staticFS{FS: fsys}
 		serve = func(w http.ResponseWriter, req *http.Request) {
-			f, fi, openErr := fs.File(nil), fs.FileInfo(nil), fs.ErrNotExist
+			name, cf, direct, openErr := "", cachedFile{}, false, fs.ErrNotExist
 			// RawPath 含编码斜杠或解码后出现 ./.. 时跳过文件系统查找，直接视作不存在：
 			// 既封死双视图绕过读取受保护文件（零存在性侧信道），又保留 SPA 客户端路由回退能力。
 			if !hasUnsafeRawPath(req.URL) {
-				f, fi, openErr = sfs.stat(cleanFSPath(req.URL.Path), strings.HasSuffix(req.URL.Path, "/"))
+				name = cleanFSPath(req.URL.Path)
+				cf, direct, openErr = sfs.stat(name, strings.HasSuffix(req.URL.Path, "/"))
 			}
 
 			if openErr == nil {
-				// 命中普通文件或目录入口 index.html 时直接复用预检句柄与 fi 走 ServeContent（零逃逸、不二次 Open/Stat）；
-				// 其余（*/index.html、Browse 列目录、无斜杠目录或普通文件误带斜杠重定向）交给 fsHandler。
-				if rs, ok := f.(io.ReadSeeker); ok && fi != nil && !strings.HasSuffix(req.URL.Path, "/index.html") {
-					defer f.Close()
-					http.ServeContent(w, req, fi.Name(), fi.ModTime(), rs)
+				if direct && !strings.HasSuffix(req.URL.Path, "/index.html") {
+					sfs.serveOpenFile(w, req, name, cf)
 					return
 				}
-				_ = f.Close()
-				fsHandler(w, req)
+				// 列目录、无斜杠目录或普通文件误带斜杠 301、*/index.html 重定向通过 cachedFS 复用已打开句柄与 FileInfo。
+				cfs := cachedFS{FS: sfs, name: name, file: cf}
+				http.FileServerFS(&cfs).ServeHTTP(w, req)
+				if cfs.file.File != nil {
+					_ = cfs.file.Close()
+				}
 				return
 			}
 
@@ -244,31 +299,6 @@ func mapNotDir(fsys fs.FS, name string, err error) error {
 	}
 
 	return err
-}
-
-// serveFile 优先复用 stat 句柄与 FileInfo 直走 http.ServeContent（单次 Open/Stat、免 URL 拷贝）；
-// 非 io.ReadSeeker 的自定义 fs.FS 回落 http.ServeFileFS，并在副本上重置路径跳过 */index.html 301 与 ".." 400。
-func (s staticFS) serveFile(w http.ResponseWriter, r *http.Request, name string) {
-	f, fi, err := s.stat(name, false)
-	if err != nil {
-		writeFSError(w, err)
-		return
-	}
-
-	if rs, ok := f.(io.ReadSeeker); ok {
-		defer f.Close()
-		http.ServeContent(w, r, fi.Name(), fi.ModTime(), rs)
-		return
-	}
-
-	_ = f.Close()
-	if strings.HasSuffix(r.URL.Path, "/index.html") || strings.Contains(r.URL.Path, "..") {
-		r2, u := *r, *r.URL
-		u.Path, u.RawPath = "/", ""
-		r2.URL, r = &u, &r2
-	}
-
-	http.ServeFileFS(w, r, s, name)
 }
 
 // writeFSError 清理预置缓存与编码头（对齐 net/http.serveError）后，按标准 HTTP 状态码写出文件系统错误（404 / 403 / 500）。
