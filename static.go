@@ -25,14 +25,7 @@ type StaticConfig struct {
 	Fallback string
 }
 
-// staticFS 包装 fs.FS：目录访问控制由 stat 统一执行（index 为 false 时拒绝一切目录；
-// 为 true 时优先放行含可读普通文件 index.html 的目录，browse 为 true 时回落放行目录列表）。
-type staticFS struct {
-	fs.FS
-	browse, index bool
-}
-
-// cachedFile 复用预检阶段已取得的 FileInfo，避免标准库回落时对同一句柄再次调用 f.Stat()。
+// cachedFile 复用预检阶段已取得的 FileInfo，避免标准库回落时二次 Stat。
 type cachedFile struct {
 	fs.File
 	fi fs.FileInfo
@@ -49,9 +42,8 @@ type cachedDirFile struct {
 	readDir
 }
 
-// cachedServer 预绑定 http.FileServerFS 与复用槽位并由 sync.Pool 池化：
-// 首次 Open 零分配返回已打开句柄与 FileInfo，后续探测（如列目录时的二次 index.html Open）直接返回 ErrNotExist；
-// 搭配内置 req 槽位与共享只读 URL 零堆分配重写路径为 "/"（列目录免二次拼接 index.html）或 "/_"（普通文件跳过 301）。
+// cachedServer 预绑定 http.FileServerFS 与复用槽位，由 sync.Pool 池化供 serveCached 复用；
+// 首次 Open 返回已打开句柄，后续探测直接返回 ErrNotExist，配合只读 URL 零分配切到 "/"（列目录）或 "/_"（普通文件）。
 var (
 	cachedDirURL  = url.URL{Path: "/"}
 	cachedFileURL = url.URL{Path: "/_"}
@@ -86,34 +78,32 @@ func (s *cachedServer) Open(string) (fs.File, error) {
 	return &s.dirFile.cachedFile, nil
 }
 
-// stat 校验并打开目标路径，始终保留已读取的 FileInfo；direct 为 true 表示返回句柄为可直接发送的普通文件
-// （含已切换好的目录入口 index.html），false 表示需交由上层处理 301 重定向或列目录。
-func (s staticFS) stat(name string, hasSlash bool) (cf cachedFile, direct bool, err error) {
-	if cf.File, err = s.FS.Open(name); err != nil {
-		return cachedFile{}, false, mapNotDir(s.FS, name, err)
+// statFS 打开并预检路径；direct 为 true 表示可直接发送普通文件（含已切换的 index.html），false 交上层 301 或列目录。
+func statFS(fsys fs.FS, name string, hasSlash, browse, index bool) (cf cachedFile, direct bool, err error) {
+	if cf.File, err = fsys.Open(name); err != nil {
+		return cachedFile{}, false, mapNotDir(fsys, name, err)
 	}
 
 	if cf.fi, err = cf.File.Stat(); err != nil || cf.fi.IsDir() {
-		if err == nil && s.index {
-			if !hasSlash && s.browse {
+		if err == nil && index {
+			if !hasSlash && browse {
 				return
 			}
 
-			// 递归用 index: false 校验 index.html 必须是可读普通文件（拒绝同名 index.html/ 目录），
-			// 同时透传 403/500 权限与 IO 错误；hasSlash 时直接交付已打开的 idx 避免二次 Open/Stat 与 TOCTOU。
+			// index=false 递归校验 index.html 必为可读普通文件并透传 403/500；hasSlash 直接交付 idx 消除二次 Open 与 TOCTOU。
 			idxName := "index.html"
 			if name != "." {
 				idxName = name + "/index.html"
 			}
 
-			if idx, _, iErr := (staticFS{FS: s.FS}).stat(idxName, false); iErr == nil {
+			if idx, _, iErr := statFS(fsys, idxName, false, false, false); iErr == nil {
 				if hasSlash {
 					_ = cf.Close()
 					return idx, true, nil
 				}
 				_ = idx.Close()
 				return
-			} else if s.browse && errors.Is(iErr, fs.ErrNotExist) {
+			} else if browse && errors.Is(iErr, fs.ErrNotExist) {
 				return
 			} else {
 				err = iErr
@@ -121,7 +111,7 @@ func (s staticFS) stat(name string, hasSlash bool) (cf cachedFile, direct bool, 
 		}
 
 		_ = cf.Close()
-		// Stat 或 index.html 失败时透传原错（403/500）；单纯命中无 index.html 的目录时归一为 ErrNotExist。
+		// 透传 403/500 原错；无 index.html 的目录归一为 ErrNotExist。
 		return cachedFile{}, false, cmp.Or(err, fs.ErrNotExist)
 	}
 
@@ -153,10 +143,9 @@ func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticCo
 	})
 }
 
-// staticDir 注册目录模式静态路由：4 种模式（默认、Browse、SPA、Browse+SPA）统一经单次 Open/Stat 预检，
-// 普通文件与目录入口 index.html 直走 ServeContent，301 直接写出 Location，列目录与非 Seek 复用池化 cachedServer。
+// staticDir 注册目录模式静态路由（默认、Browse、SPA、Browse+SPA）。
 func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router {
-	// 目录模式需以 "/" 结尾才能在 ServeMux 中匹配整棵子树；前缀含通配符无法按字面剥离。
+	// 目录模式需以 "/" 结尾以匹配子树；前缀含通配符无法字面剥离。
 	if !strings.HasSuffix(pattern, "/") {
 		pattern += "/"
 	}
@@ -166,9 +155,8 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		panic("mie: Static directory pattern must not contain wildcards: " + p)
 	}
 
-	// 不用 http.StripPrefix：它要求 RawPath 也字面匹配前缀，会把 /v1%2E0/ 这类等价编码误判 404。
-	// ServeMux 注册时逐段解码模式字面段（单段非法转义仅保留该段原文），裁剪 Path 用解码后的 prefix；
-	// RawPath 仍按原始 p 计段数，避免 /a%2Fb/ 多切一段。根挂载 prefix 为空，跳过裁剪。
+	// 不用 http.StripPrefix（要求 RawPath 字面匹配会误杀 /v1%2E0/）：Path 按逐段解码后的 prefix 裁剪，
+	// RawPath 按原始段数 slashes 裁剪以防 /a%2Fb/ 多切；根挂载跳过裁剪。
 	prefix, slashes := "", 0
 	if p != "/" {
 		segs := strings.Split(p[:len(p)-1], "/")
@@ -180,13 +168,12 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		prefix, slashes = strings.Join(segs, "/"), len(segs)
 	}
 
-	sfs, fallback := staticFS{FS: fsys, browse: sc.Browse, index: true}, cleanFSPath(sc.Fallback)
+	fallback := cleanFSPath(sc.Fallback)
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
 		rel, raw := trimPath(c.R.URL, prefix, slashes)
 		openErr := fs.ErrNotExist
 
-		// RawPath 含编码斜杠或解码后出现 ./.. 时跳过文件系统查找，直接视作不存在：
-		// 既封死双视图绕过读取受保护文件（零存在性侧信道），又保留 SPA 客户端路由回退能力。
+		// 拦截 RawPath 编码斜杠或 ./.. 双视图绕过，视作不存在（封死存在性侧信道并保留 SPA 回退）。
 		if !hasUnsafeRawPath(rel, raw) {
 			if sc.Browse && sc.Fallback == "" && strings.HasSuffix(rel, "/index.html") {
 				localRedirect(c.W, c.R, "./")
@@ -194,7 +181,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			}
 
 			name, hasSlash := cleanFSPath(rel), strings.HasSuffix(rel, "/")
-			cf, direct, sErr := sfs.stat(name, hasSlash)
+			cf, direct, sErr := statFS(fsys, name, hasSlash, sc.Browse, true)
 
 			if openErr = sErr; sErr == nil {
 				switch {
@@ -225,8 +212,8 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			return
 		}
 
-		// 无论回退 200 HTML 还是返回 404，结果均取决于 Accept，必须一律带 Vary: Accept 防代理串缓存；
-		// 仅匹配显式 text/html（不匹配 */*，同 negotiate 忽略 q 权重），防止缺失 .js/.css 或 API 路径误返回 200 HTML。
+		// 结果取决于 Accept，无论回退 200 HTML 或 404 均须带 Vary: Accept 防代理串缓存；
+		// 仅匹配显式 text/html（不匹配 */*，同 negotiate 忽略 q 权重），防止缺失静态资源或 API 误返 HTML。
 		c.W.Header().Add(HeaderVary, HeaderAccept)
 		for _, hdr := range c.R.Header[HeaderAccept] {
 			for media, rest := "", hdr; rest != ""; {
@@ -244,15 +231,14 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 
 // serveFile 打开并发送单个普通文件（单文件模式与 SPA Fallback 共用）。
 func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) {
-	if cf, _, err := (staticFS{FS: fsys}).stat(name, false); err != nil {
+	if cf, _, err := statFS(fsys, name, false, false, false); err != nil {
 		writeFSError(w, err)
 	} else {
 		serveOpenFile(w, r, cf)
 	}
 }
 
-// serveOpenFile 发送已打开的普通文件：实现 io.ReadSeeker 时直走 http.ServeContent（零逃逸、免 URL 拷贝），
-// 否则通过池化的 cachedServer 复用已打开句柄与 FileInfo（零额外堆分配）。
+// serveOpenFile 优先直走 http.ServeContent（io.ReadSeeker），否则回落池化 serveCached。
 func serveOpenFile(w http.ResponseWriter, r *http.Request, cf cachedFile) {
 	if rs, ok := cf.File.(io.ReadSeeker); ok {
 		defer cf.Close()
@@ -262,8 +248,7 @@ func serveOpenFile(w http.ResponseWriter, r *http.Request, cf cachedFile) {
 	serveCached(w, r, cf, &cachedFileURL)
 }
 
-// serveCached 借助池化的 http.FileServerFS 处理非 ReadSeeker 普通文件与 Browse 目录列表，
-// 消除每次请求的 cachedServer / fileHandler / ioFS / URL / 接口装箱分配，并在返回后清空槽位防止内存滞留。
+// serveCached 复用池化 cachedServer 处理非 ReadSeeker 文件与目录列表，返回前清空槽位防内存滞留。
 func serveCached(w http.ResponseWriter, r *http.Request, cf cachedFile, u *url.URL) {
 	s := cachedServerPool.Get().(*cachedServer)
 	s.dirFile.cachedFile, s.opened, s.req = cf, false, *r
@@ -274,8 +259,7 @@ func serveCached(w http.ResponseWriter, r *http.Request, cf cachedFile, u *url.U
 	cachedServerPool.Put(s)
 }
 
-// localRedirect 写出相对路径 301 重定向并保留原始查询参数（对齐 net/http.localRedirect；
-// 调用前提：已通过 hasUnsafeRawPath 过滤 %2f/%2F）。
+// localRedirect 写出相对 301 并保留 RawQuery（调用前已过滤 %2f/%2F）。
 func localRedirect(w http.ResponseWriter, r *http.Request, target string) {
 	if q := r.URL.RawQuery; q != "" {
 		target += "?" + q
@@ -284,26 +268,23 @@ func localRedirect(w http.ResponseWriter, r *http.Request, target string) {
 	w.WriteHeader(http.StatusMovedPermanently)
 }
 
-// mapNotDir 在底层 Open 返回非 ErrNotExist/ErrPermission 错误时，将非法本地路径
-// （filepath.Localize、fs.ErrInvalid、ENAMETOOLONG 及 Windows ERROR_INVALID_NAME=123 / ERROR_FILENAME_EXCED_RANGE=206）
-// 及含普通文件前缀的路径（如 Linux ENOTDIR）归一为 fs.ErrNotExist；真实 IO 错误原样透传。
-// 不变量：name 已由 cleanFSPath 规范化（无首尾 "/" 与 ".."），故可按 "/" 下标零分配切片；任一前缀 Stat 报错立即透传原错，避免深路径 Stat 放大。
+// mapNotDir 将非法本地路径及普通文件中间段错误归一为 fs.ErrNotExist，真实 IO 错误原样透传。
+// 不变量：name 已经 cleanFSPath 规范化；任一前缀 Stat 报错立即透传原错，防深路径放大。
 func mapNotDir(fsys fs.FS, name string, err error) error {
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return err
 	}
 
-	if _, lErr := filepath.Localize(name); lErr != nil || // 非法本地路径（如 NUL 字节、Windows 保留设备名 CON/NUL）
-		errors.Is(err, fs.ErrInvalid) || // 自定义或标准 fs.FS 返回的非法路径名
-		errors.Is(err, syscall.ENOTDIR) || // 路径中间段为普通文件（短路避免后续逐段 Stat）
-		errors.Is(err, syscall.ENAMETOOLONG) || // 文件名或路径超出文件系统长度上限
-		// 123: ERROR_INVALID_NAME（Windows 非法字符如 * ? : < > | 或控制字符）
-		// 206: ERROR_FILENAME_EXCED_RANGE（Windows 路径超出 MAX_PATH 上限）
+	if _, lErr := filepath.Localize(name); lErr != nil ||
+		errors.Is(err, fs.ErrInvalid) ||
+		errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.ENAMETOOLONG) ||
+		// 123: ERROR_INVALID_NAME, 206: ERROR_FILENAME_EXCED_RANGE
 		(runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(123)) || errors.Is(err, syscall.Errno(206)))) {
 		return fs.ErrNotExist
 	}
 
-	// 兜底不返回 syscall.ENOTDIR 的自定义 fs.FS，逐段检查前缀是否为普通文件。
+	// 兜底不返回 ENOTDIR 的自定义 fs.FS。
 	for i := range len(name) {
 		if name[i] == '/' {
 			if fi, sErr := fs.Stat(fsys, name[:i]); sErr != nil {
@@ -317,7 +298,7 @@ func mapNotDir(fsys fs.FS, name string, err error) error {
 	return err
 }
 
-// writeFSError 清理预置缓存与编码头（对齐 net/http.serveError）后，按标准 HTTP 状态码写出文件系统错误（404 / 403 / 500）。
+// writeFSError 清理预置缓存与编码头（对齐 net/http.serveError）后写出 404 / 403 / 500。
 func writeFSError(w http.ResponseWriter, err error) {
 	h := w.Header()
 	delete(h, HeaderCacheControl)
@@ -340,8 +321,7 @@ func trimPath(u *url.URL, prefix string, slashes int) (rel, raw string) {
 		return
 	}
 	if rel = strings.TrimPrefix(rel, prefix); raw != "" {
-		// 按前缀里 "/" 的个数逐段裁 RawPath（如 "/v1%2E0/app.js" 切 2 次得 "app.js"），
-		// 保留后缀里的 %2F 供安全校验检测，并补回前导 "/" 与 rel 对齐。
+		// 按前缀 "/" 个数逐段裁 RawPath，保留后缀 %2F 供安全校验，并补回前导 "/" 与 rel 对齐。
 		for range slashes {
 			_, raw, _ = strings.Cut(raw, "/")
 		}
@@ -350,8 +330,7 @@ func trimPath(u *url.URL, prefix string, slashes int) (rel, raw string) {
 	return
 }
 
-// hasUnsafeRawPath 拦截 RawPath 非常规转义造成的 ServeMux 与文件系统双视图分歧：
-// 正常请求 RawPath 为空或与 Path 相等直接返回 false；否则拒绝解码前后 "/" 数量不等或还原出 ./.. 及空段的路径。
+// hasUnsafeRawPath 拦截 RawPath 非常规转义造成的 ServeMux 与文件系统双视图分歧。
 func hasUnsafeRawPath(p, rawPath string) bool {
 	if rawPath == "" || rawPath == p {
 		return false
@@ -361,9 +340,8 @@ func hasUnsafeRawPath(p, rawPath string) bool {
 	return strings.Count(p, "/") != strings.Count(rawPath, "/") || rel == "." || !fs.ValidPath(rel)
 }
 
-// cleanFSPath 将路径规范化为适用于 fs.FS 的相对路径，根路径归一为 "."。
+// cleanFSPath 补前导 "/" 并 path.Clean 将 ".." 钳制在根内，根路径归一为 "."。
 func cleanFSPath(p string) string {
-	// 先补前导 "/" 再 path.Clean，把相对路径里的 ".." 钳制在根目录内（如 "../index.html" -> "/index.html"）。
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
