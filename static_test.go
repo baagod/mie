@@ -289,14 +289,31 @@ func (f countFile) Stat() (fs.FileInfo, error) {
 	return f.File.Stat()
 }
 
-func (f countFile) Seek(offset int64, whence int) (int64, error) {
-	return f.File.(io.Seeker).Seek(offset, whence)
+type countReadDirFile struct {
+	countFile
+	rdf fs.ReadDirFile
+}
+
+func (f countReadDirFile) ReadDir(n int) ([]fs.DirEntry, error) {
+	return f.rdf.ReadDir(n)
+}
+
+type countSeekerFile struct {
+	countFile
+	io.Seeker
 }
 
 func (c *countFS) Open(name string) (f fs.File, err error) {
 	c.opens++
 	if f, err = c.fsys.Open(name); err == nil {
-		f = countFile{File: f, closes: &c.closes, stats: &c.fileStats}
+		cf := countFile{File: f, closes: &c.closes, stats: &c.fileStats}
+		if rdf, ok := f.(fs.ReadDirFile); ok {
+			return countReadDirFile{countFile: cf, rdf: rdf}, nil
+		}
+		if s, ok := f.(io.Seeker); ok {
+			return countSeekerFile{countFile: cf, Seeker: s}, nil
+		}
+		return cf, nil
 	}
 	return
 }
@@ -569,9 +586,11 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		cfs := &countFS{fsys: dirFS}
 		rCount := New()
 		rCount.Static("/closed", cfs, "")
+		rCount.Static("/open", cfs, "", StaticConfig{Browse: true})
 		rCount.Static("/spa", cfs, "", StaticConfig{Fallback: "index.html"})
+		rCount.Static("/browse-spa", cfs, "", StaticConfig{Browse: true, Fallback: "index.html"})
 		rCount.Static("/one", cfs, "app.js")
-		for _, target := range []string{"/closed/app.js", "/spa/app.js", "/one"} {
+		for _, target := range []string{"/closed/app.js", "/open/app.js", "/spa/app.js", "/browse-spa/app.js", "/one"} {
 			cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
 			rec := httptest.NewRecorder()
 			rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
@@ -581,13 +600,27 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		}
 		// 默认目录与 SPA 目录入口均在 stat 直接交付已打开的 index.html 句柄，
 		// 仅需 2 次 Open、2 次 f.Stat() 且零堆逃逸；普通文件误带斜杠与无斜杠目录仍交由 fsHandler 返回 301。
-		for _, target := range []string{"/closed/withidx/", "/spa/withidx/"} {
+		for _, target := range []string{"/closed/withidx/", "/open/withidx/", "/spa/withidx/"} {
 			cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
 			rec := httptest.NewRecorder()
 			rCount.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 			if rec.Code != http.StatusOK || cfs.opens != 2 || cfs.closes != 2 || cfs.stats != 0 || cfs.fileStats != 2 {
 				t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=2 closes=2 stats=0 fileStats=2", target, rec.Code, cfs.opens, cfs.closes, cfs.stats, cfs.fileStats)
 			}
+		}
+		// 纯 Browse 目录列表与非 Seek 普通文件不经预检直走 fsHandler，保持最小 Open/Stat 次数。
+		cfs.opens, cfs.closes, cfs.stats, cfs.fileStats = 0, 0, 0, 0
+		recBrowseDir := httptest.NewRecorder()
+		rCount.ServeHTTP(recBrowseDir, httptest.NewRequest(http.MethodGet, "/open/sub/", nil))
+		if recBrowseDir.Code != http.StatusOK || cfs.opens != 2 || cfs.closes != 1 || cfs.stats != 0 || cfs.fileStats != 1 {
+			t.Fatalf("GET /open/sub/: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=2 closes=1 stats=0 fileStats=1", recBrowseDir.Code, cfs.opens, cfs.closes, cfs.stats, cfs.fileStats)
+		}
+		openNSCFS := &countFS{fsys: nonSeekerFS{dirFS}}
+		rCount.Static("/open-ns", openNSCFS, "", StaticConfig{Browse: true})
+		recOpenNS := httptest.NewRecorder()
+		rCount.ServeHTTP(recOpenNS, httptest.NewRequest(http.MethodGet, "/open-ns/app.js", nil))
+		if recOpenNS.Code != http.StatusOK || openNSCFS.opens != 1 || openNSCFS.closes != 1 || openNSCFS.stats != 0 || openNSCFS.fileStats != 1 {
+			t.Fatalf("GET /open-ns/app.js: status=%d opens=%d closes=%d stats=%d fileStats=%d, want 200 opens=1 closes=1 stats=0 fileStats=1", recOpenNS.Code, openNSCFS.opens, openNSCFS.closes, openNSCFS.stats, openNSCFS.fileStats)
 		}
 		spaRootCFS := &countFS{fsys: spaFS}
 		rRootCount := New()

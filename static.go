@@ -31,8 +31,14 @@ type staticFS struct {
 	browse, index bool
 }
 
-// Open 实现 fs.FS 接口，委托 stat 校验并打开目标路径。
+// Open 实现 fs.FS 接口：browse 模式直接打开并归一错误（避免与 FileServerFS 重复 Stat），其余委托 stat 校验。
 func (s staticFS) Open(name string) (f fs.File, err error) {
+	if s.browse {
+		if f, err = s.FS.Open(name); err != nil {
+			err = mapNotDir(s.FS, name, err)
+		}
+		return
+	}
 	f, _, err = s.stat(name, false)
 	return
 }
@@ -44,11 +50,11 @@ func (s staticFS) stat(name string, hasSlash bool) (f fs.File, fi fs.FileInfo, e
 		return nil, nil, mapNotDir(s.FS, name, err)
 	}
 
-	if s.browse {
-		return
-	}
-
 	if fi, err = f.Stat(); err != nil || fi.IsDir() {
+		if err == nil && s.browse {
+			return f, nil, nil
+		}
+
 		if err == nil && s.index {
 			// 递归用 index: false 校验 index.html 必须是可读普通文件（拒绝同名 index.html/ 目录），
 			// 同时透传 403/500 权限与 IO 错误；hasSlash 时直接交付已打开的 idx 避免二次 Open/Stat 与 TOCTOU。
@@ -65,13 +71,16 @@ func (s staticFS) stat(name string, hasSlash bool) (f fs.File, fi fs.FileInfo, e
 				err = iErr
 			}
 		}
+
 		_ = f.Close()
 		// Stat 或 index.html 失败时透传原错（403/500）；单纯命中无 index.html 的目录时归一为 ErrNotExist。
 		return nil, nil, cmp.Or(err, fs.ErrNotExist)
 	}
+
 	if hasSlash {
 		fi = nil
 	}
+
 	return
 }
 
@@ -111,12 +120,20 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		panic("mie: Static directory pattern must not contain wildcards: " + p)
 	}
 
-	var serve http.HandlerFunc
 	sfs := staticFS{FS: fsys, browse: sc.Browse, index: true}
 	fsHandler := http.FileServerFS(sfs).ServeHTTP
 
+	// 纯 Browse 模式不预检直走 fsHandler（Open 已跳过 f.Stat()），保住列目录与非 Seek 文件的最小 Open/Stat 次数。
+	serve := func(w http.ResponseWriter, req *http.Request) {
+		if hasUnsafeRawPath(req.URL) {
+			http.NotFound(w, req)
+			return
+		}
+		fsHandler(w, req)
+	}
+
 	if !sc.Browse || sc.Fallback != "" {
-		// index: false 禁止 Fallback 指向目录；默认目录模式与 SPA 共用 stat + ServeContent 直出快路径。
+		// index: false 禁止 Fallback 指向目录；非纯 Browse 模式共用 stat + ServeContent 直出快路径。
 		fallback, fileFS := cleanFSPath(sc.Fallback), staticFS{FS: fsys}
 		serve = func(w http.ResponseWriter, req *http.Request) {
 			f, fi, openErr := fs.File(nil), fs.FileInfo(nil), fs.ErrNotExist
@@ -157,15 +174,6 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			}
 
 			http.NotFound(w, req)
-		}
-	} else {
-		// 纯 Browse 模式下 staticFS.Open 已跳过 f.Stat()，直走 fsHandler 即最优路径，无需先 stat 再二次 Open。
-		serve = func(w http.ResponseWriter, req *http.Request) {
-			if hasUnsafeRawPath(req.URL) {
-				http.NotFound(w, req)
-				return
-			}
-			fsHandler(w, req)
 		}
 	}
 
@@ -246,17 +254,20 @@ func (s staticFS) serveFile(w http.ResponseWriter, r *http.Request, name string)
 		writeFSError(w, err)
 		return
 	}
+
 	if rs, ok := f.(io.ReadSeeker); ok {
 		defer f.Close()
 		http.ServeContent(w, r, fi.Name(), fi.ModTime(), rs)
 		return
 	}
+
 	_ = f.Close()
 	if strings.HasSuffix(r.URL.Path, "/index.html") || strings.Contains(r.URL.Path, "..") {
 		r2, u := *r, *r.URL
 		u.Path, u.RawPath = "/", ""
 		r2.URL, r = &u, &r2
 	}
+
 	http.ServeFileFS(w, r, s, name)
 }
 
