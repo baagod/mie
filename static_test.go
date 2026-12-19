@@ -544,6 +544,18 @@ func TestRouterStaticDefaultAndBrowse(t *testing.T) {
 		}
 	}
 
+	// 非 io.ReadSeeker 无扩展名文件命中 304 Not Modified 时，响应不得携带 Content-Type 或 Accept-Ranges。
+	rCond304 := New()
+	rCond304.Static("/cond", condFS, "")
+	rec304 := httptest.NewRecorder()
+	req304 := httptest.NewRequest(http.MethodGet, "/cond/README", nil)
+	req304.Header.Set("If-Modified-Since", modTime.Add(time.Hour).Format(http.TimeFormat))
+	rCond304.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified || rec304.Header().Get(HeaderContentType) != "" || rec304.Header().Get(HeaderAcceptRanges) != "" || rec304.Body.Len() != 0 {
+		t.Fatalf("nonSeekerFS 304: status=%d ct=%q ar=%q bodyLen=%d, want 304 \"\" \"\" 0",
+			rec304.Code, rec304.Header().Get(HeaderContentType), rec304.Header().Get(HeaderAcceptRanges), rec304.Body.Len())
+	}
+
 	// 301 重定向必须保留原始查询参数。
 	recQ := httptest.NewRecorder()
 	r.ServeHTTP(recQ, httptest.NewRequest(http.MethodGet, "/closed/withidx?a=1", nil))
