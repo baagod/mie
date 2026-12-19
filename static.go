@@ -64,7 +64,11 @@ type cachedServer struct {
 }
 
 func (s *cachedServer) WriteHeader(code int) {
-	delete(s.Header(), HeaderAcceptRanges)
+	h := s.Header()
+	delete(h, HeaderAcceptRanges)
+	if code == http.StatusPreconditionFailed && s.dirFile.prefix != nil {
+		delete(h, HeaderContentType)
+	}
 	s.ResponseWriter.WriteHeader(code)
 }
 

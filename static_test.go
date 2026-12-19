@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestRouterStaticDirectory(t *testing.T) {
@@ -507,6 +508,39 @@ func TestRouterStaticDefaultAndBrowse(t *testing.T) {
 		if recP.Code != http.StatusOK || recP.Header().Get(HeaderContentType) != tc.wantCT || recP.Body.String() != htmlBody {
 			t.Fatalf("nonSeekerFS %s Content-Type: status=%d ct=%q body=%q, want 200 %q %q",
 				tc.name, recP.Code, recP.Header().Get(HeaderContentType), recP.Body.String(), tc.wantCT, htmlBody)
+		}
+	}
+
+	// 非 io.ReadSeeker 无扩展名文件命中 412 Precondition Failed 时，必须清理预嗅探写入的 Content-Type，且不误删中间件预置头。
+	modTime := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	condFS := nonSeekerFS{fstest.MapFS{
+		"README": {Data: []byte("hello"), ModTime: modTime},
+		"empty":  {Data: nil, ModTime: modTime},
+	}}
+	for _, tc := range []struct {
+		name   string
+		path   string
+		preset string
+	}{
+		{"sniffed", "/cond/README", ""},
+		{"sniffed-empty", "/cond/empty", ""},
+		{"preset", "/cond/README", "application/octet-stream"},
+	} {
+		rCond := New()
+		if tc.preset != "" {
+			rCond.Use(func(c *Ctx, _ struct{}) error {
+				c.W.Header().Set(HeaderContentType, tc.preset)
+				return c.Next()
+			})
+		}
+		rCond.Static("/cond", condFS, "")
+		recC := httptest.NewRecorder()
+		reqC := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		reqC.Header.Set("If-Unmodified-Since", modTime.Add(-time.Hour).Format(http.TimeFormat))
+		rCond.ServeHTTP(recC, reqC)
+		if recC.Code != http.StatusPreconditionFailed || recC.Header().Get(HeaderContentType) != tc.preset || recC.Body.Len() != 0 {
+			t.Fatalf("nonSeekerFS 412 (%s): status=%d ct=%q bodyLen=%d, want 412 %q 0",
+				tc.name, recC.Code, recC.Header().Get(HeaderContentType), recC.Body.Len(), tc.preset)
 		}
 	}
 
