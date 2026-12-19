@@ -126,7 +126,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 	// 纯 Browse 模式不预检直走 fsHandler（Open 已跳过 f.Stat()），保住列目录与非 Seek 文件的最小 Open/Stat 次数。
 	serve := func(w http.ResponseWriter, req *http.Request) {
 		if hasUnsafeRawPath(req.URL) {
-			http.NotFound(w, req)
+			writeFSError(w, fs.ErrNotExist)
 			return
 		}
 		fsHandler(w, req)
@@ -173,7 +173,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 				}
 			}
 
-			http.NotFound(w, req)
+			writeFSError(w, fs.ErrNotExist)
 		}
 	}
 
@@ -271,8 +271,13 @@ func (s staticFS) serveFile(w http.ResponseWriter, r *http.Request, name string)
 	http.ServeFileFS(w, r, s, name)
 }
 
-// writeFSError 按标准 HTTP 状态码写出文件系统错误（404 / 403 / 500）
+// writeFSError 清理预置缓存与编码头（对齐 net/http.serveError）后，按标准 HTTP 状态码写出文件系统错误（404 / 403 / 500）。
 func writeFSError(w http.ResponseWriter, err error) {
+	h := w.Header()
+	delete(h, HeaderCacheControl)
+	delete(h, HeaderContentEncoding)
+	delete(h, HeaderETag)
+	delete(h, HeaderLastModified)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		http.Error(w, "404 page not found", http.StatusNotFound)

@@ -576,6 +576,61 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		}
 	})
 
+	// 3b. 静态文件 404/403/500 错误响应必须清理中间件预置的缓存与编码头（对齐 net/http.serveError），保留无关自定义头与 Vary。
+	t.Run("error_clears_preset_headers", func(t *testing.T) {
+		rHdr := New()
+		rHdr.Use(func(c *Ctx, _ struct{}) error {
+			h := c.W.Header()
+			h.Set(HeaderCacheControl, "public, max-age=31536000, immutable")
+			h.Set(HeaderContentEncoding, "gzip")
+			h.Set(HeaderETag, `"v1"`)
+			h.Set(HeaderLastModified, "Wed, 21 Oct 2026 07:28:00 GMT")
+			h.Set("X-Keep", "1")
+			return c.Next()
+		})
+		rHdr.Static("/closed", dirFS, "")
+		rHdr.Static("/open", dirFS, "", StaticConfig{Browse: true})
+		rHdr.Static("/spa", spaFS, "", StaticConfig{Fallback: "index.html"})
+		rHdr.Static("/perm", &permDeniedFS{fsys: dirFS, denied: "withidx/index.html"}, "")
+		rHdr.Static("/ioerr", &permDeniedFS{fsys: dirFS, denied: "withidx/index.html", err: errors.New("disk io")}, "")
+		rHdr.Static("/one-missing", dirFS, "missing.js")
+
+		for _, tc := range []struct {
+			target   string
+			accept   string
+			status   int
+			wantVary bool
+		}{
+			{"/closed/missing.js", "", http.StatusNotFound, false},
+			{"/open/%2e", "", http.StatusNotFound, false},
+			{"/spa/missing.js", "application/json", http.StatusNotFound, true},
+			{"/perm/withidx/", "", http.StatusForbidden, false},
+			{"/ioerr/withidx/", "", http.StatusInternalServerError, false},
+			{"/one-missing", "", http.StatusNotFound, false},
+		} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			if tc.accept != "" {
+				req.Header.Set(HeaderAccept, tc.accept)
+			}
+			rHdr.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("GET %s: status=%d, want %d", tc.target, rec.Code, tc.status)
+			}
+			for _, k := range []string{HeaderCacheControl, HeaderContentEncoding, HeaderETag, HeaderLastModified} {
+				if got := rec.Header().Get(k); got != "" {
+					t.Fatalf("GET %s: header %s leaked=%q, want empty", tc.target, k, got)
+				}
+			}
+			if got := rec.Header().Get("X-Keep"); got != "1" {
+				t.Fatalf("GET %s: X-Keep=%q, want 1", tc.target, got)
+			}
+			if tc.wantVary && rec.Header().Get(HeaderVary) != HeaderAccept {
+				t.Fatalf("GET %s: Vary=%q, want %q", tc.target, rec.Header().Get(HeaderVary), HeaderAccept)
+			}
+		}
+	})
+
 	// 4. 默认目录模式、SPA 回退模式与单文件模式命中普通文件均只做 1 次 Open、1 次 f.Stat()、0 次额外 fs.Stat。
 	t.Run("open_stat_counts", func(t *testing.T) {
 		cfs := &countFS{fsys: dirFS}
