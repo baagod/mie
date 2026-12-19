@@ -51,7 +51,7 @@ type cachedDirFile struct {
 
 // cachedServer 预绑定 http.FileServerFS 与复用槽位并由 sync.Pool 池化：
 // 首次 Open 零分配返回已打开句柄与 FileInfo，后续探测（如列目录时的二次 index.html Open）直接返回 ErrNotExist；
-// 内置 req/u 槽位零堆分配重写路径为 "/"（列目录免二次拼接 index.html）或 "/_"（普通文件跳过 301）。
+// 搭配内置 req 槽位与共享只读 URL 零堆分配重写路径为 "/"（列目录免二次拼接 index.html）或 "/_"（普通文件跳过 301）。
 var (
 	cachedDirURL  = url.URL{Path: "/"}
 	cachedFileURL = url.URL{Path: "/_"}
@@ -263,7 +263,7 @@ func serveOpenFile(w http.ResponseWriter, r *http.Request, cf cachedFile) {
 }
 
 // serveCached 借助池化的 http.FileServerFS 处理非 ReadSeeker 普通文件与 Browse 目录列表，
-// 消除每次请求的 cachedFS / fileHandler / ioFS / URL / 接口装箱分配，并在返回后清空槽位防止内存滞留。
+// 消除每次请求的 cachedServer / fileHandler / ioFS / URL / 接口装箱分配，并在返回后清空槽位防止内存滞留。
 func serveCached(w http.ResponseWriter, r *http.Request, cf cachedFile, u *url.URL) {
 	s := cachedServerPool.Get().(*cachedServer)
 	s.dirFile.cachedFile, s.opened, s.req = cf, false, *r

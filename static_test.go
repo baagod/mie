@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -151,7 +152,7 @@ func TestRouterStaticEdgeCases(t *testing.T) {
 		t.Fatalf("GET /api: status=%d location=%q", rec.Code, rec.Header().Get("Location"))
 	}
 
-	// 2. 目录模式下缺失文件返回 FileServerFS 的 404，不触发 NoMatchHandler。
+	// 2. 目录模式下缺失文件返回静态文件的 404，不触发 NoMatchHandler。
 	noMatchCalled := false
 	r2 := New(Config{NoMatchHandler: func(*Ctx) error {
 		noMatchCalled = true
@@ -424,6 +425,18 @@ func TestRouterStaticDefaultAndBrowse(t *testing.T) {
 		}
 	}
 
+	// 支持 io.ReadSeeker 的文件走 serveOpenFile 快路径，必须支持 Range 断点续传（206 Partial Content）。
+	reqRange := httptest.NewRequest(http.MethodGet, "/closed/sub/hello.txt", nil)
+	reqRange.Header.Set("Range", "bytes=0-1")
+	recRange := httptest.NewRecorder()
+	r.ServeHTTP(recRange, reqRange)
+	if recRange.Code != http.StatusPartialContent ||
+		recRange.Header().Get("Accept-Ranges") != "bytes" ||
+		recRange.Body.String() != "he" {
+		t.Fatalf("GET /closed/sub/hello.txt (Range): status=%d accept-ranges=%q body=%q, want 206 bytes \"he\"",
+			recRange.Code, recRange.Header().Get("Accept-Ranges"), recRange.Body.String())
+	}
+
 	// 301 重定向必须保留原始查询参数。
 	recQ := httptest.NewRecorder()
 	r.ServeHTTP(recQ, httptest.NewRequest(http.MethodGet, "/closed/withidx?a=1", nil))
@@ -557,7 +570,7 @@ func TestRouterStaticErrorPropagation(t *testing.T) {
 	statIOFS := &permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: errors.New("disk io")}
 	statMissingParentFS := &permDeniedFS{fsys: docsBase, denied: "missing/sub", err: errors.New("disk io")}
 	permSubFS := &permDeniedFS{fsys: docsBase, denied: "index.html/sub"}
-	// 非 ReadSeeker 带斜杠目录经 cachedFS 复用首次打开的 index.html，不触发二次 Open（after: 1 锁死单次打开，消除 TOCTOU 窗口）。
+	// 非 ReadSeeker 带斜杠目录经 cachedServer 复用首次打开的 index.html，不触发二次 Open（after: 1 锁死单次打开，消除 TOCTOU 窗口）。
 	toctouFS := nonSeekerFS{&permDeniedFS{fsys: docsBase, denied: "docs/index.html", err: fs.ErrNotExist, after: 1}}
 
 	rErr := New()
@@ -765,7 +778,7 @@ func TestRouterStaticOpenStatCounts(t *testing.T) {
 	if recDeep.Code != http.StatusInternalServerError || deepCFS.stats != 1 {
 		t.Fatalf("GET /io-deep/a/b/c/d: status=%d stats=%d, want 500 stats=1", recDeep.Code, deepCFS.stats)
 	}
-	// 不实现 io.ReadSeeker 的自定义 fs.FS 回落 ServeFileFS 时，单文件 /index.html 与 SPA 含 ".." 路径均须跳过 301/400 返回 200 且单次打开即关闭。
+	// 不实现 io.ReadSeeker 的自定义 fs.FS 回落 serveCached 时，单文件 /index.html 与 SPA 含 ".." 路径均须跳过 301/400 返回 200 且单次打开即关闭。
 	noSeekCFS := &countFS{fsys: nonSeekerFS{spaFS}}
 	rNoSeek := New()
 	rNoSeek.Static("/docs/index.html", noSeekCFS, "index.html")
@@ -945,4 +958,45 @@ func TestRouterStaticUnsafeRawPath(t *testing.T) {
 			t.Fatalf("GET %s: body=%q, want %q", tc.target, rec.Body.String(), tc.body)
 		}
 	}
+}
+
+// 并发高频命中 cachedServerPool（Browse 目录列表与非 ReadSeeker 普通文件交替复用），
+// 配合 -race 锁定池化槽位重置与跨请求隔离无数据竞争或串响应。
+func TestRouterStaticCachedServerConcurrent(t *testing.T) {
+	r := New()
+	r.Static("/open", staticDirFS, "", StaticConfig{Browse: true})
+	r.Static("/closed-ns", nonSeekerFS{staticDirFS}, "")
+
+	const workers = 16
+	const iters = 50
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for id := range workers {
+		go func() {
+			defer wg.Done()
+			for i := range iters {
+				rec := httptest.NewRecorder()
+				if (id+i)%2 == 0 {
+					r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/open/sub/", nil))
+					if rec.Code != http.StatusOK ||
+						!strings.Contains(rec.Header().Get(HeaderContentType), "text/html") ||
+						!strings.Contains(rec.Body.String(), "hello.txt") {
+						t.Errorf("GET /open/sub/: status=%d ct=%q body=%q",
+							rec.Code, rec.Header().Get(HeaderContentType), rec.Body.String())
+						return
+					}
+				} else {
+					r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/closed-ns/app.js", nil))
+					if rec.Code != http.StatusOK ||
+						!strings.Contains(rec.Header().Get(HeaderContentType), "javascript") ||
+						rec.Body.String() != "js" {
+						t.Errorf("GET /closed-ns/app.js: status=%d ct=%q body=%q",
+							rec.Code, rec.Header().Get(HeaderContentType), rec.Body.String())
+						return
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
