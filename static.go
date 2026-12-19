@@ -32,15 +32,6 @@ type staticFS struct {
 	browse, index bool
 }
 
-// serveFile 打开并发送单个普通文件（单文件模式与 SPA Fallback 共用）。
-func (s staticFS) serveFile(w http.ResponseWriter, r *http.Request, name string) {
-	if cf, _, err := s.stat(name, false); err != nil {
-		writeFSError(w, err)
-	} else {
-		serveOpenFile(w, r, cf)
-	}
-}
-
 // cachedFile 复用预检阶段已取得的 FileInfo，避免标准库回落时对同一句柄再次调用 f.Stat()。
 type cachedFile struct {
 	fs.File
@@ -67,10 +58,10 @@ var (
 )
 
 type cachedServer struct {
-	file    cachedFile
 	dirFile cachedDirFile
 	req     http.Request
 	h       http.Handler
+	opened  bool
 }
 
 var cachedServerPool = sync.Pool{
@@ -82,16 +73,16 @@ var cachedServerPool = sync.Pool{
 }
 
 func (s *cachedServer) Open(string) (fs.File, error) {
-	f := s.file
-	if f.File == nil {
+	if s.opened {
 		return nil, fs.ErrNotExist
 	}
-	s.file.File = nil
-	if rdf, ok := f.File.(readDir); ok {
-		s.dirFile = cachedDirFile{f, rdf}
+
+	s.opened = true
+	if rdf, ok := s.dirFile.File.(readDir); ok {
+		s.dirFile.readDir = rdf
 		return &s.dirFile, nil
 	}
-	s.dirFile.cachedFile = f
+
 	return &s.dirFile.cachedFile, nil
 }
 
@@ -150,13 +141,14 @@ func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticCo
 	if file == "" {
 		return r.staticDir(pattern, fsys, sc)
 	}
+
 	if sc != (StaticConfig{}) {
 		panic("mie: StaticConfig is only supported in directory mode")
 	}
 
-	fileFS, name := staticFS{FS: fsys}, cleanFSPath(file)
+	name := cleanFSPath(file)
 	return r.Get(pattern, func(c *Ctx, _ struct{}) (err error) {
-		fileFS.serveFile(c.W, c.R, name)
+		serveFile(c.W, c.R, fsys, name)
 		return
 	})
 }
@@ -179,13 +171,13 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 	// RawPath 仍按原始 p 计段数，避免 /a%2Fb/ 多切一段。根挂载 prefix 为空，跳过裁剪。
 	prefix, slashes := "", 0
 	if p != "/" {
-		segs := strings.Split(p, "/")
+		segs := strings.Split(p[:len(p)-1], "/")
 		for i, seg := range segs {
 			if u, err := url.PathUnescape(seg); err == nil {
 				segs[i] = u
 			}
 		}
-		prefix, slashes = strings.Join(segs[:len(segs)-1], "/"), len(segs)-1
+		prefix, slashes = strings.Join(segs, "/"), len(segs)
 	}
 
 	sfs, fallback := staticFS{FS: fsys, browse: sc.Browse, index: true}, cleanFSPath(sc.Fallback)
@@ -239,7 +231,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		for _, hdr := range c.R.Header[HeaderAccept] {
 			for media, rest := "", hdr; rest != ""; {
 				if media, rest = nextAccept(rest); media == "text/html" {
-					(staticFS{FS: fsys}).serveFile(c.W, c.R, fallback)
+					serveFile(c.W, c.R, fsys, fallback)
 					return
 				}
 			}
@@ -248,6 +240,15 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 		writeFSError(c.W, fs.ErrNotExist)
 		return
 	})
+}
+
+// serveFile 打开并发送单个普通文件（单文件模式与 SPA Fallback 共用）。
+func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) {
+	if cf, _, err := (staticFS{FS: fsys}).stat(name, false); err != nil {
+		writeFSError(w, err)
+	} else {
+		serveOpenFile(w, r, cf)
+	}
 }
 
 // serveOpenFile 发送已打开的普通文件：实现 io.ReadSeeker 时直走 http.ServeContent（零逃逸、免 URL 拷贝），
@@ -265,10 +266,9 @@ func serveOpenFile(w http.ResponseWriter, r *http.Request, cf cachedFile) {
 // 消除每次请求的 cachedFS / fileHandler / ioFS / URL / 接口装箱分配，并在返回后清空槽位防止内存滞留。
 func serveCached(w http.ResponseWriter, r *http.Request, cf cachedFile, u *url.URL) {
 	s := cachedServerPool.Get().(*cachedServer)
-	s.file, s.req = cf, *r
+	s.dirFile.cachedFile, s.opened, s.req = cf, false, *r
 	s.req.URL = u
 	s.h.ServeHTTP(w, &s.req)
-	s.file = cachedFile{}
 	s.dirFile = cachedDirFile{}
 	s.req = http.Request{}
 	cachedServerPool.Put(s)
@@ -280,7 +280,7 @@ func localRedirect(w http.ResponseWriter, r *http.Request, target string) {
 	if q := r.URL.RawQuery; q != "" {
 		target += "?" + q
 	}
-	w.Header().Set("Location", target)
+	w.Header().Set(HeaderLocation, target)
 	w.WriteHeader(http.StatusMovedPermanently)
 }
 
