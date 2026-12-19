@@ -289,29 +289,24 @@ func (f countFile) Stat() (fs.FileInfo, error) {
 	return f.File.Stat()
 }
 
-type countReadDirFile struct {
-	countFile
-	rdf fs.ReadDirFile
-}
-
-func (f countReadDirFile) ReadDir(n int) ([]fs.DirEntry, error) {
-	return f.rdf.ReadDir(n)
-}
-
-type countSeekerFile struct {
-	countFile
-	io.Seeker
-}
-
 func (c *countFS) Open(name string) (f fs.File, err error) {
 	c.opens++
 	if f, err = c.fsys.Open(name); err == nil {
+		type readDir interface {
+			ReadDir(int) ([]fs.DirEntry, error)
+		}
 		cf := countFile{File: f, closes: &c.closes, stats: &c.fileStats}
-		if rdf, ok := f.(fs.ReadDirFile); ok {
-			return countReadDirFile{countFile: cf, rdf: rdf}, nil
+		if rdf, ok := f.(readDir); ok {
+			return struct {
+				countFile
+				readDir
+			}{cf, rdf}, nil
 		}
 		if s, ok := f.(io.Seeker); ok {
-			return countSeekerFile{countFile: cf, Seeker: s}, nil
+			return struct {
+				countFile
+				io.Seeker
+			}{cf, s}, nil
 		}
 		return cf, nil
 	}
