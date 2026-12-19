@@ -65,6 +65,12 @@ func TestRouterStaticRoot(t *testing.T) {
 		if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
 			t.Fatalf("pattern=%q GET /app.js: status=%d body=%q", pattern, rec.Code, rec.Body.String())
 		}
+
+		recRedir := httptest.NewRecorder()
+		r.ServeHTTP(recRedir, httptest.NewRequest(http.MethodGet, "/app.js/", nil))
+		if recRedir.Code != http.StatusMovedPermanently {
+			t.Fatalf("pattern=%q GET /app.js/: status=%d, want 301", pattern, recRedir.Code)
+		}
 	}
 }
 
@@ -417,7 +423,27 @@ func TestRouterStaticDefaultAndBrowse(t *testing.T) {
 			t.Fatalf("GET %s: body=%q, want substring %q", tc.path, rec.Body.String(), tc.contains)
 		}
 	}
+
+	// 301 重定向必须保留原始查询参数。
+	recQ := httptest.NewRecorder()
+	r.ServeHTTP(recQ, httptest.NewRequest(http.MethodGet, "/closed/withidx?a=1", nil))
+	if recQ.Code != http.StatusMovedPermanently || recQ.Header().Get("Location") != "withidx/?a=1" {
+		t.Fatalf("GET /closed/withidx?a=1: status=%d location=%q, want 301 withidx/?a=1", recQ.Code, recQ.Header().Get("Location"))
+	}
+
+	// 异常 fs.FS 将根目录 "." 映射为普通文件时返回 500 而非非法 "../" 重定向。
+	rFileRoot := New()
+	rFileRoot.Static("/bad", openFuncFS(func(string) (fs.File, error) { return staticDirFS.Open("app.js") }), "")
+	recBad := httptest.NewRecorder()
+	rFileRoot.ServeHTTP(recBad, httptest.NewRequest(http.MethodGet, "/bad/", nil))
+	if recBad.Code != http.StatusInternalServerError {
+		t.Fatalf("GET /bad/: status=%d, want 500", recBad.Code)
+	}
 }
+
+type openFuncFS func(string) (fs.File, error)
+
+func (f openFuncFS) Open(name string) (fs.File, error) { return f(name) }
 
 // SPA Fallback 模式：已有文件原样返回，缺失路径与无 index.html 的子目录回退到 Fallback，
 // 缺失的 */index.html 路径不触发 301 重定向，原始 c.R.URL 不被改写，权限错误返回 403 不误回退。
@@ -540,6 +566,9 @@ func TestRouterStaticErrorPropagation(t *testing.T) {
 	rErr.Static("/perm-closed", statPermFS, "")
 	rErr.Static("/perm-spa", statPermFS, "", StaticConfig{Fallback: "index.html"})
 	rErr.Static("/io-closed", statIOFS, "")
+	rErr.Static("/browse", statOKFS, "", StaticConfig{Browse: true})
+	rErr.Static("/perm-browse", statPermFS, "", StaticConfig{Browse: true})
+	rErr.Static("/io-browse", statIOFS, "", StaticConfig{Browse: true})
 	rErr.Static("/io-parent", statMissingParentFS, "")
 	rErr.Static("/perm-sub", permSubFS, "")
 	rErr.Static("/toctou", toctouFS, "")
@@ -559,6 +588,9 @@ func TestRouterStaticErrorPropagation(t *testing.T) {
 		{"/perm-spa/docs/", "text/html", http.StatusForbidden},
 		{"/perm-spa/docs/", "application/json", http.StatusForbidden},
 		{"/io-closed/docs/", "", http.StatusInternalServerError},
+		{"/browse/docs/", "", http.StatusForbidden},
+		{"/perm-browse/docs/", "", http.StatusForbidden},
+		{"/io-browse/docs/", "", http.StatusInternalServerError},
 		{"/io-parent/missing/sub", "", http.StatusInternalServerError},
 		{"/perm-sub/index.html/sub", "", http.StatusForbidden},
 		{"/toctou/docs/", "", http.StatusOK},
@@ -681,6 +713,7 @@ func TestRouterStaticOpenStatCounts(t *testing.T) {
 		{cfs, "/closed/withidx", "", http.StatusMovedPermanently, 2, 2, 2},
 		{cfs, "/spa/withidx", "", http.StatusMovedPermanently, 2, 2, 2},
 		{cfs, "/closed/withidx/index.html", "", http.StatusMovedPermanently, 1, 1, 1},
+		{cfs, "/open/missing/index.html", "", http.StatusMovedPermanently, 0, 0, 0},
 		{nsCFS, "/closed-ns/app.js", "", http.StatusOK, 1, 1, 1},
 		{nsCFS, "/open-ns/app.js", "", http.StatusOK, 1, 1, 1},
 		{nsCFS, "/spa-ns/app.js", "", http.StatusOK, 1, 1, 1},
@@ -703,8 +736,8 @@ func TestRouterStaticOpenStatCounts(t *testing.T) {
 			t.Fatalf("GET %s: status=%d opens=%d closes=%d stats=%d fileStats=%d, want %d opens=%d closes=%d stats=0 fileStats=%d",
 				tc.target, rec.Code, tc.fs.opens, tc.fs.closes, tc.fs.stats, tc.fs.fileStats, tc.status, tc.opens, tc.closes, tc.fileStat)
 		}
-		if tc.target == "/closed-ns/withidx/" && rec.Body.String() != "<h1>idx</h1>" {
-			t.Fatalf("GET %s: body=%q, want <h1>idx</h1>", tc.target, rec.Body.String())
+		if tc.target == "/closed-ns/withidx/" && (rec.Body.String() != "<h1>idx</h1>" || !strings.HasPrefix(rec.Header().Get(HeaderContentType), "text/html")) {
+			t.Fatalf("GET %s: ct=%q body=%q, want text/html <h1>idx</h1>", tc.target, rec.Header().Get(HeaderContentType), rec.Body.String())
 		}
 	}
 	spaRootCFS := &countFS{fsys: spaFS}
