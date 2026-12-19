@@ -69,7 +69,6 @@ func (s *cachedServer) WriteHeader(code int) {
 }
 
 func (s *cachedServer) ReadFrom(r io.Reader) (int64, error) { return io.Copy(s.ResponseWriter, r) }
-func (s *cachedServer) Unwrap() http.ResponseWriter         { return s.ResponseWriter }
 
 func (s *cachedServer) Open(string) (fs.File, error) {
 	if s.opened {

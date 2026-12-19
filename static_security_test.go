@@ -93,7 +93,12 @@ func TestRouterStaticErrorClearsHeaders(t *testing.T) {
 	rHdr.Static("/open", staticDirFS, "", StaticConfig{Browse: true})
 	rHdr.Static("/spa", spaFS, "", StaticConfig{Fallback: "index.html"})
 	rHdr.Static("/perm", &permDeniedFS{fsys: staticDirFS, denied: "withidx/index.html"}, "")
+	sniffErrCFS := &countFS{fsys: readErrFS{
+		fsys: fstest.MapFS{"README": {Data: []byte("hi")}},
+		err:  errors.New("stream io"),
+	}}
 	rHdr.Static("/ioerr", &permDeniedFS{fsys: staticDirFS, denied: "withidx/index.html", err: errors.New("disk io")}, "")
+	rHdr.Static("/sniff-read-err", sniffErrCFS, "")
 	rHdr.Static("/one-missing", staticDirFS, "missing.js")
 
 	for _, tc := range []struct {
@@ -107,6 +112,7 @@ func TestRouterStaticErrorClearsHeaders(t *testing.T) {
 		{"/spa/missing.js", "application/json", http.StatusNotFound, true},
 		{"/perm/withidx/", "", http.StatusForbidden, false},
 		{"/ioerr/withidx/", "", http.StatusInternalServerError, false},
+		{"/sniff-read-err/README", "", http.StatusInternalServerError, false},
 		{"/one-missing", "", http.StatusNotFound, false},
 	} {
 		rec := httptest.NewRecorder()
@@ -134,6 +140,29 @@ func TestRouterStaticErrorClearsHeaders(t *testing.T) {
 			t.Fatalf("GET %s: Vary=%v, want %v", tc.target, got, wantVary)
 		}
 	}
+	if sniffErrCFS.opens != 1 || sniffErrCFS.closes != 1 {
+		t.Fatalf("GET /sniff-read-err/README: opens=%d closes=%d, want 1/1", sniffErrCFS.opens, sniffErrCFS.closes)
+	}
+}
+
+type readErrFS struct {
+	fsys fs.FS
+	err  error
+}
+
+type readErrFile struct {
+	fs.File
+	err error
+}
+
+func (f readErrFile) Read([]byte) (int, error) { return 0, f.err }
+
+func (r readErrFS) Open(name string) (fs.File, error) {
+	f, err := r.fsys.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return readErrFile{File: f, err: r.err}, nil
 }
 
 // 默认目录模式、SPA 回退模式与单文件模式命中普通文件均只做 1 次 Open、1 次 f.Stat()、0 次额外 fs.Stat。
