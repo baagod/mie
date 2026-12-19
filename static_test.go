@@ -485,6 +485,31 @@ func TestRouterStaticDefaultAndBrowse(t *testing.T) {
 		}
 	}
 
+	// 中间件预置 Content-Type（含显式 nil 抑制嗅探）时，非 io.ReadSeeker 无扩展名文件不得被预嗅探覆盖。
+	htmlBody := "<html><body>hi</body></html>"
+	presetFS := nonSeekerFS{fstest.MapFS{"README": {Data: []byte(htmlBody)}}}
+	for _, tc := range []struct {
+		name   string
+		setCT  func(http.Header)
+		wantCT string
+	}{
+		{"preset", func(h http.Header) { h.Set(HeaderContentType, "application/octet-stream") }, "application/octet-stream"},
+		{"suppress-nil", func(h http.Header) { h[HeaderContentType] = nil }, ""},
+	} {
+		rPreset := New()
+		rPreset.Use(func(c *Ctx, _ struct{}) error {
+			tc.setCT(c.W.Header())
+			return c.Next()
+		})
+		rPreset.Static("/p", presetFS, "")
+		recP := httptest.NewRecorder()
+		rPreset.ServeHTTP(recP, httptest.NewRequest(http.MethodGet, "/p/README", nil))
+		if recP.Code != http.StatusOK || recP.Header().Get(HeaderContentType) != tc.wantCT || recP.Body.String() != htmlBody {
+			t.Fatalf("nonSeekerFS %s Content-Type: status=%d ct=%q body=%q, want 200 %q %q",
+				tc.name, recP.Code, recP.Header().Get(HeaderContentType), recP.Body.String(), tc.wantCT, htmlBody)
+		}
+	}
+
 	// 301 重定向必须保留原始查询参数。
 	recQ := httptest.NewRecorder()
 	r.ServeHTTP(recQ, httptest.NewRequest(http.MethodGet, "/closed/withidx?a=1", nil))

@@ -2,6 +2,7 @@ package mie
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -97,8 +98,13 @@ func TestRouterStaticErrorClearsHeaders(t *testing.T) {
 		fsys: fstest.MapFS{"README": {Data: []byte("hi")}},
 		err:  errors.New("stream io"),
 	}}
+	sniffUEOFCFS := &countFS{fsys: readErrFS{
+		fsys: fstest.MapFS{"README": {Data: []byte("hi")}},
+		err:  io.ErrUnexpectedEOF,
+	}}
 	rHdr.Static("/ioerr", &permDeniedFS{fsys: staticDirFS, denied: "withidx/index.html", err: errors.New("disk io")}, "")
 	rHdr.Static("/sniff-read-err", sniffErrCFS, "")
+	rHdr.Static("/sniff-ueof", sniffUEOFCFS, "")
 	rHdr.Static("/one-missing", staticDirFS, "missing.js")
 
 	for _, tc := range []struct {
@@ -113,6 +119,7 @@ func TestRouterStaticErrorClearsHeaders(t *testing.T) {
 		{"/perm/withidx/", "", http.StatusForbidden, false},
 		{"/ioerr/withidx/", "", http.StatusInternalServerError, false},
 		{"/sniff-read-err/README", "", http.StatusInternalServerError, false},
+		{"/sniff-ueof/README", "", http.StatusInternalServerError, false},
 		{"/one-missing", "", http.StatusNotFound, false},
 	} {
 		rec := httptest.NewRecorder()
@@ -142,6 +149,9 @@ func TestRouterStaticErrorClearsHeaders(t *testing.T) {
 	}
 	if sniffErrCFS.opens != 1 || sniffErrCFS.closes != 1 {
 		t.Fatalf("GET /sniff-read-err/README: opens=%d closes=%d, want 1/1", sniffErrCFS.opens, sniffErrCFS.closes)
+	}
+	if sniffUEOFCFS.opens != 1 || sniffUEOFCFS.closes != 1 {
+		t.Fatalf("GET /sniff-ueof/README: opens=%d closes=%d, want 1/1", sniffUEOFCFS.opens, sniffUEOFCFS.closes)
 	}
 }
 

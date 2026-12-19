@@ -278,8 +278,8 @@ func serveCached(w http.ResponseWriter, r *http.Request, cf cachedFile, u *url.U
 	if s.req.URL = u; u == &cachedFileURL {
 		if _, haveType := w.Header()[HeaderContentType]; !haveType && mime.TypeByExtension(filepath.Ext(cf.fi.Name())) == "" {
 			n, err := io.ReadFull(cf.File, s.sniff[:])
-			if //goland:noinspection GoDirectComparisonOfErrors
-			err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			//goland:noinspection GoDirectComparisonOfErrors
+			if err != nil && err != io.EOF && (err != io.ErrUnexpectedEOF || n == 0) {
 				_ = cf.Close()
 				writeFSError(w, err)
 				return
