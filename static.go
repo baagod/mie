@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
@@ -29,13 +30,24 @@ type StaticConfig struct {
 	Fallback string
 }
 
-// cachedFile 复用预检阶段已取得的 FileInfo，避免标准库回落时二次 Stat。
+// cachedFile 复用预检阶段已取得的 FileInfo，避免标准库回落时二次 Stat；
+// prefix 暂存非 ReadSeeker 文件 MIME 嗅探已预读的开头字节，供后续 Read 无缝续读。
 type cachedFile struct {
 	fs.File
-	fi fs.FileInfo
+	fi     fs.FileInfo
+	prefix []byte
 }
 
-func (f cachedFile) Stat() (fs.FileInfo, error) { return f.fi, nil }
+func (f *cachedFile) Stat() (fs.FileInfo, error) { return f.fi, nil }
+
+func (f *cachedFile) Read(p []byte) (int, error) {
+	if len(f.prefix) > 0 {
+		n := copy(p, f.prefix)
+		f.prefix = f.prefix[n:]
+		return n, nil
+	}
+	return f.File.Read(p)
+}
 
 type cachedDirFile struct {
 	cachedFile
@@ -47,6 +59,7 @@ type cachedServer struct {
 	dirFile cachedDirFile
 	req     http.Request
 	h       http.Handler
+	sniff   [512]byte
 	opened  bool
 }
 
@@ -262,13 +275,28 @@ func serveOpenFile(w http.ResponseWriter, r *http.Request, cf cachedFile) {
 func serveCached(w http.ResponseWriter, r *http.Request, cf cachedFile, u *url.URL) {
 	s := cachedServerPool.Get().(*cachedServer)
 	s.dirFile.cachedFile, s.opened, s.req = cf, false, *r
+
 	if s.req.URL = u; u == &cachedFileURL {
+		if _, haveType := w.Header()[HeaderContentType]; !haveType && mime.TypeByExtension(filepath.Ext(cf.fi.Name())) == "" {
+			n, err := io.ReadFull(cf.File, s.sniff[:])
+			if //goland:noinspection GoDirectComparisonOfErrors
+			err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+				_ = cf.Close()
+				writeFSError(w, err)
+				return
+			}
+			w.Header().Set(HeaderContentType, http.DetectContentType(s.sniff[:n]))
+			s.dirFile.prefix = s.sniff[:n]
+		}
+
 		if len(r.Header[HeaderRange]) > 0 {
 			s.req.Header = r.Header.Clone()
 			delete(s.req.Header, HeaderRange)
 		}
+
 		s.ResponseWriter, w = w, s
 	}
+
 	s.h.ServeHTTP(w, &s.req)
 	s.ResponseWriter, s.dirFile, s.req = nil, cachedDirFile{}, http.Request{}
 	cachedServerPool.Put(s)

@@ -461,6 +461,30 @@ func TestRouterStaticDefaultAndBrowse(t *testing.T) {
 		}
 	}
 
+	// 无扩展名或未知扩展名的非 io.ReadSeeker 文件（含 0 字节与超过 512 字节正文）必须完成内容嗅探并完整输出，不报 500。
+	longText := strings.Repeat("abcdef01", 90) // 720B > 512B sniff buffer
+	sniffFS := nonSeekerFS{fstest.MapFS{
+		"README":          {Data: []byte("hello readme")},
+		"data.unknownext": {Data: []byte(longText)},
+		"empty":           {Data: nil},
+	}}
+	r.Static("/sniff-ns", sniffFS, "")
+	for _, tc := range []struct{ path, wantBody, wantCT string }{
+		{"/sniff-ns/README", "hello readme", "text/plain; charset=utf-8"},
+		{"/sniff-ns/data.unknownext", longText, "text/plain; charset=utf-8"},
+		{"/sniff-ns/empty", "", "text/plain; charset=utf-8"},
+	} {
+		recSniff := httptest.NewRecorder()
+		r.ServeHTTP(recSniff, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if recSniff.Code != http.StatusOK ||
+			recSniff.Header().Get(HeaderContentType) != tc.wantCT ||
+			recSniff.Header().Get(HeaderAcceptRanges) != "" ||
+			recSniff.Body.String() != tc.wantBody {
+			t.Fatalf("GET %s (nonSeekerFS sniff): status=%d ct=%q ar=%q bodyLen=%d, want 200 %q ar=\"\" len=%d",
+				tc.path, recSniff.Code, recSniff.Header().Get(HeaderContentType), recSniff.Header().Get(HeaderAcceptRanges), recSniff.Body.Len(), tc.wantCT, len(tc.wantBody))
+		}
+	}
+
 	// 301 重定向必须保留原始查询参数。
 	recQ := httptest.NewRecorder()
 	r.ServeHTTP(recQ, httptest.NewRequest(http.MethodGet, "/closed/withidx?a=1", nil))
