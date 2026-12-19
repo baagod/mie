@@ -690,3 +690,28 @@ func TestRouterStaticSPAFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedFileReadSmallBuffer(t *testing.T) {
+	f, err := fstest.MapFS{"f": {Data: []byte("world")}}.Open("f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	cf := &cachedFile{File: f, prefix: []byte("hello ")}
+	var buf [2]byte
+	var got strings.Builder
+	for {
+		n, err := cf.Read(buf[:])
+		got.Write(buf[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("cachedFile.Read: %v", err)
+		}
+	}
+	if got.String() != "hello world" {
+		t.Fatalf("cachedFile.Read small buffer: got %q, want %q", got.String(), "hello world")
+	}
+}
