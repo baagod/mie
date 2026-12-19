@@ -159,6 +159,7 @@ func (r *Router) staticDir(pattern string, fsys fs.FS, sc StaticConfig) *Router 
 			http.NotFound(w, req)
 		}
 	} else {
+		// 纯 Browse 模式下 staticFS.Open 已跳过 f.Stat()，直走 fsHandler 即最优路径，无需先 stat 再二次 Open。
 		serve = func(w http.ResponseWriter, req *http.Request) {
 			if hasUnsafeRawPath(req.URL) {
 				http.NotFound(w, req)
@@ -259,7 +260,7 @@ func (s staticFS) serveFile(w http.ResponseWriter, r *http.Request, name string)
 	http.ServeFileFS(w, r, s, name)
 }
 
-// writeFSError 按标准 HTTP 状态码写出文件系统错误（404 / 403 / 500）。
+// writeFSError 按标准 HTTP 状态码写出文件系统错误（404 / 403 / 500）
 func writeFSError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
