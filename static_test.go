@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -585,6 +586,7 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 			h.Set(HeaderContentEncoding, "gzip")
 			h.Set(HeaderETag, `"v1"`)
 			h.Set(HeaderLastModified, "Wed, 21 Oct 2026 07:28:00 GMT")
+			h.Set(HeaderVary, "Origin")
 			h.Set("X-Keep", "1")
 			return c.Next()
 		})
@@ -625,8 +627,12 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 			if got := rec.Header().Get("X-Keep"); got != "1" {
 				t.Fatalf("GET %s: X-Keep=%q, want 1", tc.target, got)
 			}
-			if tc.wantVary && rec.Header().Get(HeaderVary) != HeaderAccept {
-				t.Fatalf("GET %s: Vary=%q, want %q", tc.target, rec.Header().Get(HeaderVary), HeaderAccept)
+			wantVary := []string{"Origin"}
+			if tc.wantVary {
+				wantVary = append(wantVary, HeaderAccept)
+			}
+			if got := rec.Header().Values(HeaderVary); !slices.Equal(got, wantVary) {
+				t.Fatalf("GET %s: Vary=%v, want %v", tc.target, got, wantVary)
 			}
 		}
 	})
@@ -688,6 +694,14 @@ func TestRouterStaticBrowseAndFallback(t *testing.T) {
 		rRootCount.ServeHTTP(recFB, reqFB)
 		if recFB.Code != http.StatusOK || spaRootCFS.opens != 2 || spaRootCFS.closes != 1 || spaRootCFS.fileStats != 1 {
 			t.Fatalf("GET /users/42 fallback: status=%d opens=%d closes=%d fileStats=%d, want 200 opens=2 closes=1 fileStats=1", recFB.Code, spaRootCFS.opens, spaRootCFS.closes, spaRootCFS.fileStats)
+		}
+		// mapNotDir 深路径遇到首个前缀 fs.Stat 失败即早停透传原错，避免逐段 Stat 放大。
+		deepCFS := &countFS{fsys: &permDeniedFS{fsys: dirFS, denied: "a/b/c/d", err: errors.New("disk io")}}
+		rCount.Static("/io-deep", deepCFS, "")
+		recDeep := httptest.NewRecorder()
+		rCount.ServeHTTP(recDeep, httptest.NewRequest(http.MethodGet, "/io-deep/a/b/c/d", nil))
+		if recDeep.Code != http.StatusInternalServerError || deepCFS.stats != 1 {
+			t.Fatalf("GET /io-deep/a/b/c/d: status=%d stats=%d, want 500 stats=1", recDeep.Code, deepCFS.stats)
 		}
 		// 不实现 io.ReadSeeker 的自定义 fs.FS 回落 ServeFileFS 时，单文件 /index.html 与 SPA 含 ".." 路径均须跳过 301/400 返回 200。
 		rNoSeek := New()
