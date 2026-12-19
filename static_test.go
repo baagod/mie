@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -985,6 +986,11 @@ func TestRouterStaticUnsafeRawPath(t *testing.T) {
 		if tc.body != "" && rec.Body.String() != tc.body {
 			t.Fatalf("GET %s: body=%q, want %q", tc.target, rec.Body.String(), tc.body)
 		}
+	}
+
+	// 防御分支：RawPath 实际斜杠数少于前缀 slashes 时，trimPath 必须安全兜底为 "/" 而非越界切片。
+	if rel, raw := trimPath(&url.URL{Path: "/p/q/app.js", RawPath: "/p%2Fq"}, "/p/q", 3); rel != "/app.js" || raw != "/" {
+		t.Fatalf("trimPath short RawPath: got (%q, %q), want (/app.js, /)", rel, raw)
 	}
 }
 

@@ -261,8 +261,7 @@ func serveCached(w http.ResponseWriter, r *http.Request, cf cachedFile, u *url.U
 
 // localRedirect 写出相对 301（经 url.URL.String 编码特殊字符与首段冒号）并保留 RawQuery（调用前已过滤 %2f/%2F）。
 func localRedirect(w http.ResponseWriter, r *http.Request, target string) {
-	u := url.URL{Path: target, RawQuery: r.URL.RawQuery}
-	w.Header().Set(HeaderLocation, u.String())
+	w.Header().Set(HeaderLocation, (&url.URL{Path: target, RawQuery: r.URL.RawQuery}).String())
 	w.WriteHeader(http.StatusMovedPermanently)
 }
 
@@ -319,11 +318,14 @@ func trimPath(u *url.URL, prefix string, slashes int) (rel, raw string) {
 		return
 	}
 	if rel = strings.TrimPrefix(rel, prefix); raw != "" {
-		// 按前缀 "/" 个数逐段裁 RawPath，保留后缀 %2F 供安全校验，并补回前导 "/" 与 rel 对齐。
-		for range slashes {
+		// prefix 非空时 slashes >= 2 恒成立；少切最后一段直接原地切片复用 "/"，零堆分配保留后缀 %2F 供校验。
+		for range slashes - 1 {
 			_, raw, _ = strings.Cut(raw, "/")
 		}
-		raw = "/" + raw
+		if i := strings.IndexByte(raw, '/'); i >= 0 {
+			return rel, raw[i:]
+		}
+		raw = "/"
 	}
 	return
 }
