@@ -259,12 +259,10 @@ func serveCached(w http.ResponseWriter, r *http.Request, cf cachedFile, u *url.U
 	cachedServerPool.Put(s)
 }
 
-// localRedirect 写出相对 301 并保留 RawQuery（调用前已过滤 %2f/%2F）。
+// localRedirect 写出相对 301（经 url.URL.String 编码特殊字符与首段冒号）并保留 RawQuery（调用前已过滤 %2f/%2F）。
 func localRedirect(w http.ResponseWriter, r *http.Request, target string) {
-	if q := r.URL.RawQuery; q != "" {
-		target += "?" + q
-	}
-	w.Header().Set(HeaderLocation, target)
+	u := url.URL{Path: target, RawQuery: r.URL.RawQuery}
+	w.Header().Set(HeaderLocation, u.String())
 	w.WriteHeader(http.StatusMovedPermanently)
 }
 

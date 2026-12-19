@@ -444,6 +444,32 @@ func TestRouterStaticDefaultAndBrowse(t *testing.T) {
 		t.Fatalf("GET /closed/withidx?a=1: status=%d location=%q, want 301 withidx/?a=1", recQ.Code, recQ.Header().Get("Location"))
 	}
 
+	// 301 重定向必须对特殊字符与首段冒号做 URL 编码（对齐 net/http.localRedirect）。
+	specialFS := fstest.MapFS{
+		"a#b.txt":        {Data: []byte("hash")},
+		"a?b.txt":        {Data: []byte("q")},
+		"100%.txt":       {Data: []byte("pct")},
+		"a b.txt":        {Data: []byte("sp")},
+		"a:b/index.html": {Data: []byte("colon")},
+		"中文/index.html":  {Data: []byte("zh")},
+	}
+	rEsc := New()
+	rEsc.Static("/s", specialFS, "")
+	for _, tc := range []struct{ target, wantLoc string }{
+		{"/s/a%23b.txt/", "../a%23b.txt"},
+		{"/s/a%3Fb.txt/?x=1", "../a%3Fb.txt?x=1"},
+		{"/s/100%25.txt/", "../100%25.txt"},
+		{"/s/a%20b.txt/", "../a%20b.txt"},
+		{"/s/a:b?k=v", "./a:b/?k=v"},
+		{"/s/%E4%B8%AD%E6%96%87", "%E4%B8%AD%E6%96%87/"},
+	} {
+		rec := httptest.NewRecorder()
+		rEsc.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+		if rec.Code != http.StatusMovedPermanently || rec.Header().Get(HeaderLocation) != tc.wantLoc {
+			t.Fatalf("GET %s: status=%d location=%q, want 301 %q", tc.target, rec.Code, rec.Header().Get(HeaderLocation), tc.wantLoc)
+		}
+	}
+
 	// 异常 fs.FS 将根目录 "." 映射为普通文件时返回 500 而非非法 "../" 重定向。
 	rFileRoot := New()
 	rFileRoot.Static("/bad", openFuncFS(func(string) (fs.File, error) { return staticDirFS.Open("app.js") }), "")
@@ -727,6 +753,8 @@ func TestRouterStaticOpenStatCounts(t *testing.T) {
 		{cfs, "/spa/withidx", "", http.StatusMovedPermanently, 2, 2, 2},
 		{cfs, "/closed/withidx/index.html", "", http.StatusMovedPermanently, 1, 1, 1},
 		{cfs, "/open/missing/index.html", "", http.StatusMovedPermanently, 0, 0, 0},
+		{cfs, "/closed/sub/", "", http.StatusNotFound, 2, 1, 1},
+		{cfs, "/closed/diridx/", "", http.StatusNotFound, 2, 2, 2},
 		{nsCFS, "/closed-ns/app.js", "", http.StatusOK, 1, 1, 1},
 		{nsCFS, "/open-ns/app.js", "", http.StatusOK, 1, 1, 1},
 		{nsCFS, "/spa-ns/app.js", "", http.StatusOK, 1, 1, 1},
