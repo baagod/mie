@@ -438,6 +438,14 @@ func TestRouterStaticDefaultAndBrowse(t *testing.T) {
 		t.Fatalf("GET /closed/withidx?a=1: status=%d location=%q, want 301 withidx/?a=1", recQ.Code, recQ.Header().Get("Location"))
 	}
 
+	// 名为 index.html 的子目录在 Browse+Fallback 下无斜杠访问必须重定向到 index.html/ 而非 ./（锁定 direct && 守卫）。
+	r.Static("/browse-spa", staticDirFS, "", StaticConfig{Browse: true, Fallback: "index.html"})
+	recDirIdx := httptest.NewRecorder()
+	r.ServeHTTP(recDirIdx, httptest.NewRequest(http.MethodGet, "/browse-spa/diridx/index.html", nil))
+	if recDirIdx.Code != http.StatusMovedPermanently || recDirIdx.Header().Get(HeaderLocation) != "index.html/" {
+		t.Fatalf("GET /browse-spa/diridx/index.html: status=%d location=%q, want 301 index.html/", recDirIdx.Code, recDirIdx.Header().Get(HeaderLocation))
+	}
+
 	// 301 重定向必须对特殊字符与首段冒号做 URL 编码（对齐 net/http.localRedirect）。
 	specialFS := fstest.MapFS{
 		"a#b.txt":        {Data: []byte("hash")},
