@@ -77,7 +77,7 @@ Linux (Intel Xeon 6985P-C / Go 1.27.5 / `GOMAXPROCS=2`)，8 个目标 (`mie`、�
 
 * **零依赖、零 `unsafe`**：`go.mod` 只有 `module` 与 `go` 两行；`*App` 实现 `http.Handler`，可直接挂进已有 `http.Server` 或用 `httptest` 测试。
 * **签名即契约**：处理器统一为 `func(c *mie.Ctx, in IN) OUT`，按结构体 tag 声明式绑定输入、按返回值直接编码，告别满屏 `ShouldBind` 与 `c.JSON`。
-* **内置内容协商**：默认内置 JSON，并可通过 `Config.Codecs` 扩展 XML/YAML/TOML/Msgpack/Protobuf/CBOR/BSON，按 `Accept` 自动选择格式并维护 `Vary: Accept`。
+* **内置内容协商**：默认内置 JSON，并可通过 `Config.Codecs` 扩展 XML/YAML/TOML/Msgpack/Protobuf/CBOR/BSON，按 `Accept` 书写顺序匹配格式（不解析 `q` 权重）并维护 `Vary: Accept`。
 * **注册期预编译绑定**：启动时零 map 展平匿名嵌入并校验冲突，请求期池化复用扁平参数表与定长请求体缓冲，无 `unsafe` 悬空风险。
 * **何时不选 `mie`**：如果你的项目需要内置 ORM、模板引擎、任务队列或自动 OpenAPI 文档生成，选对应全栈/OpenAPI 框架（如 Huma、Fuego）更省事；如果你只跑极简纯路由且不需要内容协商与声明式绑定，直接用 `net/http` 或 Gin 延迟更低。
 
