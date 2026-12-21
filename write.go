@@ -92,19 +92,12 @@ func (w *ResponseWriter) WriteHeader(code int) {
 
 // Write 写响应体；接管期间丢弃默认错误体。
 func (w *ResponseWriter) Write(p []byte) (int, error) {
-	if w.mux.discard {
-		// http.Error 在 WriteHeader 后还会 Fprintln 一段默认文本，丢弃它。
-		return len(p), nil
-	}
-	return w.track(func() (int, error) { return w.w.Write(p) })
+	return w.write(p)
 }
 
 // WriteString 写字符串响应体；接管期间丢弃默认错误体。
 func (w *ResponseWriter) WriteString(s string) (int, error) {
-	if w.mux.discard {
-		return len(s), nil
-	}
-	return w.track(func() (int, error) { return io.WriteString(w.w, s) })
+	return w.write(s)
 }
 
 // ReadFrom 优先用底层 ReaderFrom（sendfile）；否则回退 io.Copy。
@@ -180,6 +173,29 @@ func (w *ResponseWriter) Unwrap() http.ResponseWriter {
 	return w.w
 }
 
+func (w *ResponseWriter) write[T any](p T) (int, error) {
+	var b []byte
+	s, strOK := any(p).(string)
+
+	if !strOK {
+		b = any(p).([]byte)
+	}
+
+	if w.mux.discard {
+		return len(s) + len(b), nil
+	}
+
+	if w.hijacked {
+		return 0, http.ErrHijacked
+	}
+
+	if w.commit(); strOK {
+		return io.WriteString(w.w, s)
+	}
+
+	return w.w.Write(b)
+}
+
 // commit 保证写 body/Flush 前先出最终头（0 或 1xx 补 200）；Hijack 后不再写头。
 // 101 已由 WriteHeader 锁成最终状态，不会走到这里。
 func (w *ResponseWriter) commit() {
@@ -193,15 +209,6 @@ func (w *ResponseWriter) commit() {
 	}
 
 	w.WriteHeader(code)
-}
-
-// track 先提交最终头，再执行写函数。
-func (w *ResponseWriter) track(f func() (int, error)) (int, error) {
-	if w.hijacked {
-		return 0, http.ErrHijacked
-	}
-	w.commit()
-	return f()
 }
 
 // committed 报告响应是否已经不可再写：最终头已写出，或连接已被调用方 Hijack。

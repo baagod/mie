@@ -1,7 +1,6 @@
 package mie
 
 import (
-	"github.com/baagod/mie/internal/xtype"
 	"net/http"
 	"reflect"
 )
@@ -14,9 +13,36 @@ func canonHeader(h http.Header, key string) string {
 	return ""
 }
 
+// addCanonHeader 向已规范形式的键追加值，跳过键规范化与 growslice；key 必须是框架里的常量。
+func addCanonHeader(wh http.Header, key, val string) {
+	if len(wh[key]) == 0 {
+		wh[key] = []string{val}
+	} else {
+		wh[key] = append(wh[key], val)
+	}
+}
+
+// clearStaleHeaders 清理预置的缓存、验证器、表示层、分片与传输头（14 个），
+// 保留 CORS、Vary、安全头、追踪头与 Set-Cookie。
+func clearStaleHeaders(h http.Header) {
+	for _, k := range [...]string{
+		HeaderAge, HeaderETag, HeaderExpires,
+		HeaderContentType, HeaderLastModified, HeaderAcceptRanges,
+		HeaderContentRange, HeaderCacheControl, HeaderContentLength,
+		HeaderContentLanguage, HeaderContentLocation, HeaderContentEncoding,
+		HeaderTransferEncoding, HeaderContentDisposition,
+	} {
+		delete(h, k)
+	}
+}
+
 // isRawType 判断 T 是否为 string 或 []byte：两者直接写原始字节，不经过编解码器。
 func isRawType[T any]() bool {
-	return xtype.Is[T, string]() || xtype.Is[T, []byte]()
+	switch any((*T)(nil)).(type) {
+	case *string, *[]byte:
+		return true
+	}
+	return false
 }
 
 // nilErr 把直接装箱的 typed nil 指针归一成 nil；包装过的错误不在此列，

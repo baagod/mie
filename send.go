@@ -35,18 +35,12 @@ func (c *Ctx) sendAny[T any](v T, media string, isRaw bool) (err error) {
 	if media == "" {
 		if media = canonHeader(c.W.Header(), HeaderContentType); media == "" {
 			// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
-			if wh := c.W.Header(); len(wh[HeaderVary]) == 0 {
-				wh[HeaderVary] = []string{HeaderAccept}
-			} else { // 走协商时框架自动补 Vary=Accept，外部不写即可。
-				wh[HeaderVary] = append(wh[HeaderVary], HeaderAccept)
-			}
-
+			addCanonHeader(c.W.Header(), HeaderVary, HeaderAccept) // 走协商时框架自动补 Vary=Accept，外部不写即可。
 			if isRaw {
 				ownMedia = mediaOf(v)
 			} else {
 				ownMedia = mediaOf(out)
 			}
-
 			accept := strings.Join(c.R.Header[HeaderAccept], ",") // Accept 允许多行，语义等于逗号合并。
 			if media = negotiate(accept, ownMedia, c.app.config.Codecs.parsed); media == "" {
 				return Status406NotAcceptable()
@@ -216,15 +210,7 @@ func (c *Ctx) Out[T any](v T) T {
 	return v
 }
 
-func (c *Ctx) write(p any) (err error) {
-	switch v := p.(type) {
-	case string:
-		_, err = c.W.WriteString(v)
-	case []byte:
-		_, err = c.W.Write(v)
-	default:
-		// 必须静态字符串：fmt.Sprintf("%T", v) 会把参数 v 染成堆逃逸。
-		panic("mie: write expects string or []byte")
-	}
+func (c *Ctx) write[T any](p T) (err error) {
+	_, err = c.W.write(p)
 	return
 }
