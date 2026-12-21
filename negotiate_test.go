@@ -29,6 +29,16 @@ func TestNegotiate(t *testing.T) {
 		{"empty suffix prefix", "application/+json", "", offered, ""},
 		{"empty suffix tail", "application/vnd+", "", offered, ""},
 		{"empty major", "/vnd+json", "", offered, ""},
+		{"quoted comma ignored", `text/csv;foo="x, application/json"`, "", offered, ""},
+		{"quoted escaped quote", `text/csv;foo="a\", application/json;q=1"`, "", offered, ""},
+		{"quoted escaped quote then match", `text/csv;foo="a\"b", application/xml`, "", offered, MIMEXML},
+		{"quoted escaped backslash then close quote", `text/csv;foo="a\\", application/xml`, "", offered, MIMEXML},
+		{"quoted comma then match", `text/csv;foo="x, y", application/xml`, "", offered, MIMEXML},
+		{"quoted first match early stop", `application/json;foo="x, y", application/xml`, "", offered, MIMEJSON},
+		{"empty segment", ", application/json", "", offered, MIMEJSON},
+		{"unquoted backslash before comma", `text/csv;foo=a\,application/json`, "", offered, MIMEJSON},
+		{"quoted trailing backslash", `text/csv;foo="a\`, "", offered, ""},
+		{"quoted trailing backslash match", `application/json;foo="a\`, "", offered, MIMEJSON},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
