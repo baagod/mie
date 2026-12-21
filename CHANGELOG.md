@@ -2,6 +2,26 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.21.0] - 2026-12-22
+
+**破坏性变更：`Router.Handle` 与 `TypedRouter.Handle` 禁止空或含空格/Tab 的 `method`，注册期直接 panic。** 此前传入空串或含空格/Tab 的方法名会被 `http.ServeMux` 按空白切分，导致注册成匹配任意 HTTP 方法的路由或错误主机前缀。现在入口在注册期校验 `method`，不合法立即 panic。迁移：若依赖空方法匹配多方法，改为按需显式注册各 HTTP 方法，并确保动态传入的 `method` 非空且不含空格或 Tab。
+
+### Added
+
+- **新增 `Router.Static`、`TypedRouter.Static` 与 `StaticConfig`，支持基于 `fs.FS` 的静态目录与单文件路由。** 签名统一为 `Static(pattern string, fsys fs.FS, file string, cfg ...StaticConfig)`，传入 `nil` 文件系统、超过 1 个 `StaticConfig` 或在单文件模式传入非零 `StaticConfig` 时在注册期 panic。两种模式均经 `Get` 注册（支持 `GET`/`HEAD`、`405` 与同组中间件）且不改写原始 `Ctx.R.URL`。目录模式（`file == ""`）自动补齐末尾 `/` 并禁止前缀含 `{}` 通配符，默认对无 `index.html` 的目录返回 404（放行含 `index.html` 的目录时同步避免 TOCTOU 退化列目录），相对 301 重定向对特殊字符与首段冒号做 URL 编码；单文件模式（`file != ""`）直接返回目标文件，请求路径以 `/index.html` 结尾或含 `..` 时不触发 301 或 400。
+- **静态目录支持 `StaticConfig.Fallback`（SPA 回退）与 `StaticConfig.Browse`（目录列表）。** 配置 `Fallback` 后，仅当文件不存在且请求 `Accept` 显式包含 `text/html` 时回退到目标普通文件（按书写顺序匹配、忽略 `q` 权重，拒绝目录）；触发回退判断时统一附带 `Vary: Accept`。开启 `Browse: true` 后，无 `index.html` 的目录返回按名排序的 HTML 列表（链接经 URL 编码与 HTML 双层转义，显式写出 `200`，默认 `Content-Type: text/html; charset=utf-8` 并尊重预设头或 `nil` 抑制）；`GET` 全量加载排序（仅适用于公开且规模受控的目录），`HEAD` 分批枚举校验目录可读性但不构造 HTML；仅在无非空 `If-None-Match` 且目录 `ModTime` 有效时按 `If-Modified-Since` 返回 `304`。
+- **静态目录路由拦截 `RawPath` 双视图绕过，并将跨平台非法路径错误归一为 404 或 SPA 回退。** 路径层拦截 `RawPath` 非常规转义造成的双视图绕过（含编码斜杠、`.`、`..` 或空段时按不存在处理），支持编码前缀逐段解码裁剪，并将 `fs.ErrInvalid`、`ENOTDIR`、超长文件名、`os.Root` 越界符号链接（`errPathEscapes`）与 Windows 非法文件名错误归一为 `404` 或 SPA 回退。生产环境仅挂载公开资源目录，建议使用 `embed.FS` 或 `os.Root.FS`（避免会跟随越界符号链接的 `os.DirFS`）。
+- **静态错误统一走 `Config.ErrorHandler`，并在写出非成功响应或 301 前清理 14 个预置响应头。** `404`、`403` 与 `500`（含 `index.html` 读错、目录 `ReadDir` 失败与 `http.ServeContent` 内部 `Seek` 失败）均包装为 `*mie.Error` 并在访问日志输出 `cause`：文件系统与流式读写错误通过 `Wrap` 保留原始错误，`ServeContent` 内部 `Seek` 失败受标准库限制保留其错误文案。未提交响应进入 `ErrorHandler`、相对 `301` 重定向，以及标准库写出 `412`、`416` 前，均清理中间件预置的 14 个缓存、验证器、表示层、分片与传输头（`Age`、`Expires`、`Cache-Control`、`ETag`、`Last-Modified`、`Content-Type`、`Content-Length`、`Content-Encoding`、`Content-Language`、`Content-Location`、`Content-Disposition`、`Accept-Ranges`、`Content-Range`、`Transfer-Encoding`），保留 `Set-Cookie`、`Vary`、CORS 与安全头；其中 `416` 仅保留标准库本次写出的 `text/plain; charset=utf-8` 与 `Content-Range`。
+- **非 `io.ReadSeeker` 文件自动剥离分片请求，流式发送阶段的读写错误与提前 `EOF` 统一上报。** 对不支持随机定位的 `fs.FS` 文件，路由剥离请求 `Range` 头并清除响应 `Accept-Ranges` 与 `Content-Range`；未知扩展名且未预设 `Content-Type` 时回退 `application/octet-stream`（尊重显式 `nil` 抑制，不触发 512 字节嗅探与倒带，命中 `304`/`412` 或 `HEAD` 不读正文）。文件正文发送阶段的底层读错、响应写错与提前 `io.EOF`（记为 `io.ErrUnexpectedEOF`）均在保留 `*os.File` `sendfile` 零拷贝的前提下捕获，交由 `ErrorHandler` 归为 500 并在访问日志按 `ERROR` 级别记录原始 `cause`，不再清理已提交头或追加错误正文。
+
+### Changed
+
+- **`ResponseWriter` 与 `Ctx` 原始响应写入热路径简化并内联，保持零堆分配。** `ResponseWriter.Write`、`ResponseWriter.WriteString` 与 `Ctx.write` 合并复用泛型内部写入方法并移除 `track` 闭包；`isRawType` 改用空指针类型断言替代 `reflect.TypeFor`，移除对 `internal/xtype` 的依赖。
+
+### Fixed
+
+- **`Accept` 头解析支持参数双引号内的逗号与 `\"` 转义。** 此前按 `,` 直接切分 `Accept` 头，参数双引号内包含逗号或 `\"` 转义（如 `text/plain;foo="a,b", application/json`）时会被误截断，影响内容协商与 `Static` SPA 回退判断。现在改为引号感知分段，仅在双引号外按逗号切分并跳过引号内转义字符。
+
 ## [0.20.0] - 2026-12-18
 
 **破坏性变更：默认不再内置 XML 编解码器，改为通过 `Config.Codecs.XML` 显式配置。** `New()` 现在只补齐内置 JSON（`encoding/json/v2`），不再自动注入 `xml.Marshal` 与 `xml.Unmarshal`，同时移除了主包对 `encoding/xml` 的默认依赖。未配置 `Config.Codecs.XML` 时，`Accept: application/xml` 返回 406（浏览器默认 `Accept` 中的 `application/xhtml+xml` 与 `application/xml;q=0.9` 不再触发 `xml.Marshal` 500，改由 `*/*` 落回 JSON），`Content-Type: application/xml` 在读 body 前返回 415，返回 `*mie.XML[T]` 的路由或中间件在注册期 panic。迁移：需要 XML 编解码的服务在 `mie.New(mie.Config{Codecs: mie.Codecs{XML: mie.Codec{Encode: xml.Marshal, Decode: xml.Unmarshal}}})` 中显式传入标准库函数或自定义实现，`Encode` 与 `Decode` 可按需单独配置。
