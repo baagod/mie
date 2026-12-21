@@ -214,7 +214,7 @@ func TestNilHandlerPanicsAtRegistration(t *testing.T) {
 		want string
 	}{
 		{"router-use", func(a *App) { a.Use[struct{}, error](nil) }, "Use requires a non-nil middleware"},
-		{"router-route", func(a *App) { a.Get[struct{}, string]("/nil", nil) }, "HandlerFunc must not be nil"},
+		{"router-route", func(a *App) { a.Get[struct{}, string]("/nil", nil) }, "Handle requires a non-empty method without spaces or tabs and a non-nil HandlerFunc"},
 		{"typed-route", func(a *App) {
 			a.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} }).
 				Get[struct{}, string]("/nil", nil)
@@ -358,8 +358,12 @@ func TestUsePanicsOnInvalidInput(t *testing.T) {
 			New().Use(func(c *Ctx, _ badCookie) error { return c.Next() })
 		}},
 		{"diamond field collision", func() {
-			type a struct{ ID int `form:"id"` }
-			type b struct{ ID int `form:"id"` }
+			type a struct {
+				ID int `form:"id"`
+			}
+			type b struct {
+				ID int `form:"id"`
+			}
 			type dup struct {
 				a
 				b
@@ -384,6 +388,14 @@ func TestUsePanicsOnInvalidInput(t *testing.T) {
 				}
 			}()
 			tc.fn()
+		})
+	}
+}
+
+func TestHandlePanicsOnEmptyMethod(t *testing.T) {
+	for _, method := range []string{"", " ", "\t", " GET", "GET ", "GE T", "GE\tT"} {
+		mustPanicWith(t, "mie: Handle requires a non-empty method", func() {
+			New().Handle(method, "/users", routerOK)
 		})
 	}
 }

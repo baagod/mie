@@ -103,10 +103,10 @@ func (r *Router) Delete[IN, OUT any](pattern string, h HandlerFunc[IN, OUT]) *Ro
 	return r.Handle(http.MethodDelete, pattern, h)
 }
 
-// Handle 校验中间件输入与 IN 的绑定声明，然后把链注册到 ServeMux。
+// Handle 校验非空且不含空格/Tab 的方法、中间件输入与 IN 的绑定声明，然后把链注册到 ServeMux。
 func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, OUT]) *Router {
-	if h == nil {
-		panic("mie: HandlerFunc must not be nil")
+	if h == nil || method == "" || strings.IndexByte(method, ' ') >= 0 || strings.IndexByte(method, '\t') >= 0 {
+		panic("mie: Handle requires a non-empty method without spaces or tabs and a non-nil HandlerFunc")
 	}
 
 	in := reflect.TypeFor[IN]()
