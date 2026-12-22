@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"strings"
 )
 
 // Send 输出 v：nil 只提交状态码、不写 body；类型化 nil 数据指针交给编码器（JSON 下是 null）。
@@ -35,14 +34,13 @@ func (c *Ctx) sendAny[T any](v T, media string, isRaw bool) (err error) {
 	if media == "" {
 		if media = canonHeader(c.W.Header(), HeaderContentType); media == "" {
 			// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
-			addCanonHeader(c.W.Header(), HeaderVary, HeaderAccept) // 走协商时框架自动补 Vary=Accept，外部不写即可。
-			if isRaw {
+			// 走协商时框架自动补 Vary=Accept，外部不写即可。
+			if addCanonHeader(c.W.Header(), HeaderVary, HeaderAccept); isRaw {
 				ownMedia = mediaOf(v)
 			} else {
 				ownMedia = mediaOf(out)
 			}
-			accept := strings.Join(c.R.Header[HeaderAccept], ",") // Accept 允许多行，语义等于逗号合并。
-			if media = negotiate(accept, ownMedia, c.app.config.Codecs.parsed); media == "" {
+			if media = negotiate(c.R.Header[HeaderAccept], ownMedia, c.app.config.Codecs.parsed); media == "" {
 				return Status406NotAcceptable()
 			}
 		}

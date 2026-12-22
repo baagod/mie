@@ -8,31 +8,45 @@ import (
 
 // negotiate 按 Accept 书写顺序返回第一个能产出的类型：ownMedia（string/[]byte 的天然类型）
 // 或 offers 里已注册的格式。q 权重不参与，application/json;q=0 仍会选中 JSON。
-func negotiate(accept, ownMedia string, offers []string) string {
-	fallback := ownMedia
-	if fallback == "" && len(offers) > 0 {
-		fallback = offers[0]
-	}
-
-	if accept == "" || accept == MIMEAny {
-		return fallback
-	}
-
-	// offers 只含已规范化的裸媒体名。
-	// 无天然媒体且 Accept 精确命中时，跳过 nextAccept 与 covers 扫描。
-	if ownMedia == "" && slices.Contains(offers, accept) {
-		return accept
-	}
-
-	base, _, _ := strings.Cut(ownMedia, ";")
-	for media, rest := "", accept; rest != ""; {
-		media, rest = nextAccept(rest)
-		if ownMedia != "" && covers(base, media) {
-			return ownMedia
+func negotiate(accepts []string, ownMedia string, offers []string) string {
+	if len(accepts) == 1 {
+		switch a := accepts[0]; {
+		case a == "", a == MIMEAny:
+			accepts = nil
+		case ownMedia == "" && slices.Contains(offers, a):
+			return a
 		}
-		for _, o := range offers {
-			if covers(o, media) {
-				return o
+	}
+
+	first := ownMedia
+	if first == "" && len(offers) > 0 {
+		first = offers[0]
+	}
+
+	if len(accepts) == 0 || first == "" {
+		return first
+	}
+
+	base := ownMedia
+	if i := strings.IndexByte(base, ';'); i >= 0 {
+		base = base[:i]
+	}
+
+	for _, hdr := range accepts {
+		for media, rest := "", hdr; rest != ""; {
+			switch media, rest = nextAccept(rest); media {
+			case "":
+				continue
+			case MIMEAny:
+				return first
+			}
+			if base != "" && covers(base, media) {
+				return ownMedia
+			}
+			for _, o := range offers {
+				if covers(o, media) {
+					return o
+				}
 			}
 		}
 	}
@@ -42,40 +56,41 @@ func negotiate(accept, ownMedia string, offers []string) string {
 
 // nextAccept 从 Accept 头取出下一段经 baseMedia 规范化的媒体类型及剩余串，忽略双引号参数值（含 \" 转义）内部的逗号。
 func nextAccept(s string) (media, rest string) {
-	for i, quoted := 0, false; i < len(s); i++ {
-		switch {
-		case s[i] == '"':
-			quoted = !quoted
-		case s[i] == '\\' && quoted:
-			i++
-		case s[i] == ',' && !quoted:
-			return baseMedia(s[:i]), s[i+1:]
+	i := strings.IndexByte(s, ',')
+	if i >= 0 && strings.IndexByte(s[:i], '"') >= 0 {
+		var quoted bool
+		for i = 0; i < len(s) && (quoted || s[i] != ','); i++ {
+			if s[i] == '"' {
+				quoted = !quoted
+			} else if s[i] == '\\' && quoted {
+				i++
+			}
 		}
 	}
-	return baseMedia(s), ""
+	if i < 0 || i >= len(s) {
+		return baseMedia(s), ""
+	}
+	return baseMedia(s[:i]), s[i+1:]
 }
 
 // baseMedia 取媒体类型本身：去掉 ; 后的参数，忽略大小写与首尾空白。
 func baseMedia(media string) string {
-	base, _, _ := strings.Cut(media, ";")
-	return strings.ToLower(strings.TrimSpace(base))
+	if i := strings.IndexByte(media, ';'); i >= 0 {
+		media = media[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(media))
 }
 
-// covers 报告 Accept 项 media 是否可由 base 满足：完全相等、*/*、type/* 同族，
+// covers 报告 Accept 项 media 是否可由 base 满足：完全相等、type/* 同族，
 // 或同 top-level 的结构化后缀（application/vnd.api+json 可由 application/json 满足）。
+// 调用方保证 base 与 media 非空且 media != MIMEAny。
 func covers(base, media string) bool {
-	if base == "" || media == "" {
-		return false
-	}
-
-	if media == MIMEAny || media == base {
+	if media == base {
 		return true
 	}
-
-	if strings.HasSuffix(media, "/*") && strings.HasPrefix(base, media[:len(media)-1]) {
-		return true
+	if strings.HasSuffix(media, "/*") {
+		return strings.HasPrefix(base, media[:len(media)-1])
 	}
-
 	major, suffix := suffixMedia(media)
 	return major+suffix == base
 }
@@ -97,10 +112,10 @@ func mediaOf(v any) string {
 // suffixMedia 拆分结构化后缀（如 application/vnd.api+json -> "application/", "json"）；
 // 无效或无后缀返回 ("", "")。分两段返回而非直接拼接，让调用方在本地栈上做 major+suffix 保持零分配。
 func suffixMedia(media string) (majorSlash, suffix string) {
-	slash := strings.IndexByte(media, '/')
-	plus := strings.LastIndexByte(media, '+')
-	if slash > 0 && plus > slash+1 && plus < len(media)-1 {
-		return media[:slash+1], media[plus+1:]
+	if plus := strings.LastIndexByte(media, '+'); plus > 2 && plus < len(media)-1 {
+		if slash := strings.IndexByte(media[:plus-1], '/'); slash > 0 {
+			return media[:slash+1], media[plus+1:]
+		}
 	}
 	return
 }
