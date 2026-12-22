@@ -2,6 +2,20 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.21.1] - 2026-12-22
+
+### Security
+
+- **静态目录路由拒绝含尾随点或空格的路径段，防止 Windows 与 FAT 卷别名绕过。** 此前 `Router.Static`（含 `TypedRouter.Static`）目录模式未拦截路径段末尾的 `.` 与空格，Windows 或 FAT 文件系统打开文件时会静默剥离末尾字符，可能绕过同级鉴权中间件的路径匹配。现在在打开目标文件前拒绝打开路径中残留的尾随点或空格段，统一按不存在处理（返回 404，或在配置 `StaticConfig.Fallback` 时走 SPA 回退并附带 `Vary: Accept`），同时放行根目录 `.` 以及 `.env`、`..hidden`、`a.b.js` 与段内空格等合法路径。
+
+### Changed
+
+- **内容协商、`Ctx.Pattern` 与 Cookie 绑定热路径消除冗余分配并改用单字节扫描。** 多行 `Accept` 协商直接遍历 `c.R.Header[HeaderAccept]` 切片，消除 `strings.Join` 堆分配。`Ctx.Pattern` 与内容协商解析单字节分隔符改用 `strings.IndexByte` 替代 `strings.Cut`，`nextAccept` 对无逗号与无引号输入走快速切分，`suffixMedia` 先查 `+` 跳过无结构化后缀的媒体类型。`internal/bind` 的 Cookie 绑定移除局部闭包与重复分号检查，在单循环内完成 `;`/`=` 切分、值尾部 ASCII 空白裁剪与 RFC 6265 字节校验。
+
+### Fixed
+
+- **多行 `Accept` 请求头中前一行未闭合双引号不再影响后续行解析。** 此前响应协商先用逗号合并所有 `Accept` 请求头再分段，前一行参数含未闭合双引号时会将后续 `Accept` 行一并视为引号内文本，导致合法媒体类型无法匹配并返回 406。现在逐行解析 `c.R.Header[HeaderAccept]`，各行引号状态相互独立。
+
 ## [0.21.0] - 2026-12-22
 
 **破坏性变更：`Router.Handle` 与 `TypedRouter.Handle` 禁止空或含空格/Tab 的 `method`，注册期直接 panic。** 此前传入空串或含空格/Tab 的方法名会被 `http.ServeMux` 按空白切分，导致注册成匹配任意 HTTP 方法的路由或错误主机前缀。现在入口在注册期校验 `method`，不合法立即 panic。迁移：若依赖空方法匹配多方法，改为按需显式注册各 HTTP 方法，并确保动态传入的 `method` 非空且不含空格或 Tab。
