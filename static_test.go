@@ -479,3 +479,84 @@ func TestRouterStaticSPAFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterStaticTrailingDotOrSpace(t *testing.T) {
+	// 即使 MapFS 中字面存在尾随点/空格路径，也必须在进 statFS 前拒掉。
+	fsys := fstest.MapFS{
+		"index.html":      {Data: []byte("<h1>ROOT</h1>")},
+		"file.":           {Data: []byte("dot")},
+		"file ":           {Data: []byte("space")},
+		"dir./a.txt":      {Data: []byte("dir-dot")},
+		"dir /a.txt":      {Data: []byte("dir-space")},
+		"dir./index.html": {Data: []byte("dir-dot-idx")},
+		"dir /index.html": {Data: []byte("dir-space-idx")},
+		"a../b.txt":       {Data: []byte("double-dot")},
+		"a . /b.txt":      {Data: []byte("mix")},
+		"a.b.js":          {Data: []byte("ab")},
+		"a..b":            {Data: []byte("a..b")},
+		".env":            {Data: []byte("dotfile")},
+		"..hidden":        {Data: []byte("dotdotfile")},
+		"my file.txt":     {Data: []byte("midspace")},
+		" lead/ok.txt":    {Data: []byte("leadspace")},
+	}
+
+	r := New()
+	r.Static("/static", fsys, "")
+	r.Static("/spa", fsys, "", StaticConfig{Fallback: "index.html"})
+
+	rRoot := New()
+	rRoot.Static("/", fsys, "")
+
+	for _, tc := range []struct {
+		app    *App
+		target string
+		accept string
+		status int
+		body   string
+		vary   string
+	}{
+		// 尾随点/空格（字面与百分号编码）一律按不存在拦截，不暴露存在性
+		{r, "/static/file.", "", http.StatusNotFound, "", ""},
+		{r, "/static/file%20", "", http.StatusNotFound, "", ""},
+		{r, "/static/dir./a.txt", "", http.StatusNotFound, "", ""},
+		{r, "/static/dir%20/a.txt", "", http.StatusNotFound, "", ""},
+		{r, "/static/dir./", "", http.StatusNotFound, "", ""},
+		{r, "/static/dir%20/", "", http.StatusNotFound, "", ""},
+		{r, "/static/file%2E", "", http.StatusNotFound, "", ""},
+		{r, "/static/dir%2E/a.txt", "", http.StatusNotFound, "", ""},
+		{r, "/static/a../b.txt", "", http.StatusNotFound, "", ""},
+		{r, "/static/a%20.%20/b.txt", "", http.StatusNotFound, "", ""},
+		{rRoot, "/file.", "", http.StatusNotFound, "", ""},
+		{rRoot, "/dir./a.txt", "", http.StatusNotFound, "", ""},
+
+		// 合法路径（含根、前导点/空格、段内点/空格）不得误杀
+		{r, "/static/", "", http.StatusOK, "<h1>ROOT</h1>", ""},
+		{r, "/static/a.b.js", "", http.StatusOK, "ab", ""},
+		{r, "/static/a..b", "", http.StatusOK, "a..b", ""},
+		{r, "/static/.env", "", http.StatusOK, "dotfile", ""},
+		{r, "/static/..hidden", "", http.StatusOK, "dotdotfile", ""},
+		{r, "/static/my%20file.txt", "", http.StatusOK, "midspace", ""},
+		{r, "/static/%20lead/ok.txt", "", http.StatusOK, "leadspace", ""},
+		{rRoot, "/", "", http.StatusOK, "<h1>ROOT</h1>", ""},
+		{rRoot, "/a.b.js", "", http.StatusOK, "ab", ""},
+
+		// SPA 模式下视作 fs.ErrNotExist：text/html 回退 200，非 HTML 404，均带 Vary: Accept
+		{r, "/spa/dir./a.txt", "text/html", http.StatusOK, "<h1>ROOT</h1>", HeaderAccept},
+		{r, "/spa/dir./a.txt", "application/json", http.StatusNotFound, "", HeaderAccept},
+		{r, "/spa/file.", "text/html", http.StatusOK, "<h1>ROOT</h1>", HeaderAccept},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		if tc.accept != "" {
+			req.Header.Set(HeaderAccept, tc.accept)
+		}
+		tc.app.ServeHTTP(rec, req)
+		if rec.Code != tc.status || rec.Header().Get(HeaderVary) != tc.vary {
+			t.Fatalf("GET %s accept=%q: status=%d Vary=%q, want %d %q",
+				tc.target, tc.accept, rec.Code, rec.Header().Get(HeaderVary), tc.status, tc.vary)
+		}
+		if tc.body != "" && rec.Body.String() != tc.body {
+			t.Fatalf("GET %s: body=%q, want %q", tc.target, rec.Body.String(), tc.body)
+		}
+	}
+}

@@ -118,7 +118,7 @@ var sfWriterPool = sync.Pool{New: func() any { return new(serveWriter) }}
 // 目录模式默认禁止列出无 index.html 的目录，可通过可选的 StaticConfig 开启 Browse 或配置 SPA Fallback；
 // 仅传公开资源目录（如 embed.FS 或 os.Root.FS，避免用会跟随越界符号链接的 os.DirFS；os.Root.FS 仅防越界逃逸，不提供目录内鉴权隔离），
 // 勿传工作区根目录，也勿在目录内存放敏感文件并依赖同级路由或中间件鉴权
-// （大小写不敏感、Windows 尾随点/空格与 8.3 短文件名、macOS Unicode 归一化等文件系统别名均可绕过路径匹配）。
+// （大小写不敏感、Windows 8.3 短文件名、macOS Unicode 归一化等文件系统别名均可绕过路径匹配）。
 func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticConfig) *Router {
 	if fsys == nil || len(cfg) > 1 {
 		panic("mie: Static requires a non-nil fs.FS and at most one StaticConfig")
@@ -172,7 +172,12 @@ func (r *Router) Static(pattern string, fsys fs.FS, file string, cfg ...StaticCo
 
 		f, fi, direct := fs.File(nil), fs.FileInfo(nil), false
 		if err = fs.ErrNotExist; safe {
-			f, fi, direct, err = statFS(fsys, cleanFSPath(rel), hasSlash, sc.Browse, true)
+			// 拒绝尾随点/空格路径段（Windows 与 FAT 卷打开时会静默剥离，可能绕过同级鉴权中间件）。
+			name := cleanFSPath(rel)
+			if name == "." || (name[len(name)-1] != '.' && name[len(name)-1] != ' ' &&
+				!strings.Contains(name, "./") && !strings.Contains(name, " /")) {
+				f, fi, direct, err = statFS(fsys, name, hasSlash, sc.Browse, true)
+			}
 		}
 
 		if err != nil {

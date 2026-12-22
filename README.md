@@ -172,7 +172,7 @@ r.Static("/", spaFS, "", mie.StaticConfig{Fallback: "index.html"}) // SPA 回退
 * `Group` 捕获创建时的中间件快照，且不继承父层 `IN` 约束，便于在父层挂载横切鉴权/租户中间件、子组自由声明各自 `IN`。
 * 跨中间件传值用 `c.Set(key, val)` 与 `c.Get[T](key)`，建议用私有空 `struct{}` 作 key。
 * `Static`（含 `TypedRouter.Static`）经 `Get` 注册，原生支持 `GET`/`HEAD`、`405`、同组中间件与 `ErrorHandler` 统一错误处理；目录模式默认对无 `index.html` 的目录返回 `404`，按需通过 `StaticConfig{Browse: true}` 开启目录列表或配置 `Fallback` 开启 SPA 回退，同时拦截 `RawPath` 双视图绕过并将跨平台非法路径归一为 `404`/回退。
-* 生产环境仅向 `Static` 挂载公开资源，优先传入 `embed.FS` 或 `os.Root.FS`（避免会跟随越界符号链接的 `os.DirFS`）；`os.Root.FS` 只防越界逃逸、不提供目录内鉴权隔离，勿在目录内存放敏感文件并依赖同级中间件鉴权（大小写不敏感、Windows 尾随点/空格与 8.3 短文件名、macOS Unicode 归一化等文件系统别名均可绕过路径匹配）。
+* 生产环境仅向 `Static` 挂载公开资源，优先传入 `embed.FS` 或 `os.Root.FS`（避免会跟随越界符号链接的 `os.DirFS`）；`os.Root.FS` 只防越界逃逸、不提供目录内鉴权隔离，勿在目录内存放敏感文件并依赖同级中间件鉴权（大小写不敏感、Windows 8.3 短文件名、macOS Unicode 归一化等文件系统别名均可绕过路径匹配）。
 
 ## 响应格式与错误处理
 
