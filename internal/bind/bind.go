@@ -75,13 +75,8 @@ func (p *Plan) bindHeader(r *http.Request, out reflect.Value) (err error) {
 // bindCookie 零分配扫描 Cookie 头（IndexByte 切分 ; 与 =），按 RFC 6265 忽略无 = 片段；
 // 分号分段数（对齐 net/http 的 maxCookies 口径，含空段与尾随分号）超过上限直接报错。
 func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
-	fields := p.fields[1]
-	if len(fields) == 0 {
-		return
-	}
-
-	lines := r.Header["Cookie"]
-	if len(lines) == 0 {
+	fields, lines := p.fields[1], r.Header["Cookie"]
+	if len(fields) == 0 || len(lines) == 0 {
 		return
 	}
 
@@ -95,53 +90,43 @@ func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 		}
 	}
 
-	// parseValue 对齐 net/http：剥去外层成对双引号并校验 RFC 6265 合法字节。
-	parseValue := func(raw string) (value string, ok bool) {
-		if len(raw) > 1 && raw[0] == '"' && raw[len(raw)-1] == '"' {
-			raw = raw[1 : len(raw)-1]
-		}
-		for _, b := range []byte(raw) {
-			if b < 0x20 || b >= 0x7f || b == '"' || b == ';' || b == '\\' {
-				return
-			}
-		}
-		return raw, true
-	}
-
-	lookup := func(key string) (ss []string) {
-		var one [1]string
+	var one [1]string
+	for i := range fields {
+		f, ss := &fields[i], one[:0]
 		for _, line := range lines {
+		nextPart:
 			for line != "" {
-				var part string
-				if i := strings.IndexByte(line, ';'); i >= 0 {
-					part, line = line[:i], line[i+1:]
+				part := line
+				if j := strings.IndexByte(line, ';'); j >= 0 {
+					part, line = line[:j], line[j+1:]
 				} else {
-					part, line = line, ""
+					line = ""
 				}
-				trimmed := textproto.TrimString(part)
-				i := strings.IndexByte(trimmed, '=')
-				if i < 0 || textproto.TrimString(trimmed[:i]) != key {
+				eq := strings.IndexByte(part, '=')
+				if eq < 0 || textproto.TrimString(part[:eq]) != f.key {
 					continue
 				}
-				if val, ok := parseValue(trimmed[i+1:]); ok {
-					if len(ss) == 0 {
-						one[0], ss = val, one[:1]
-					} else {
-						ss = append(ss, val)
+				// '=' 非空白，先切 '=' 再仅去值尾空白等价于先对 part 去首尾空白（保留 '=' 后前导空格）。
+				raw := part[eq+1:]
+				for len(raw) > 0 && (raw[len(raw)-1] == ' ' || raw[len(raw)-1] == '\t' || raw[len(raw)-1] == '\n' || raw[len(raw)-1] == '\r') {
+					raw = raw[:len(raw)-1]
+				}
+				if len(raw) > 1 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+					raw = raw[1 : len(raw)-1]
+				}
+				// part 已按 ';' 切分，raw 数学上不可能含 ';'，无需重复判定。
+				for _, b := range []byte(raw) {
+					if b < 0x20 || b >= 0x7f || b == '"' || b == '\\' {
+						continue nextPart
 					}
 				}
+				ss = append(ss, raw)
 			}
 		}
-		return ss
-	}
-
-	for i := range fields {
-		f := &fields[i]
-		if err = f.set(out, tagCookie, lookup(f.key)); err != nil {
+		if err = f.set(out, tagCookie, ss); err != nil {
 			return
 		}
 	}
-
 	return
 }
 

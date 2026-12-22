@@ -68,7 +68,7 @@
 
 `ctx.go` 的 `Ctx.ContentType(true)` 用 `switch` 直接匹配 10 个已知裸媒体常量（2 种表单加 8 种内置结构化媒体），跳过总会分配参数 map 的 `mime.ParseMediaType`，且不读取 `c.app.config.Codecs`。带参数、大小写混写或自定义媒体回落 `mime.ParseMediaType`，解析失败置空触发 415，由 `ctx_test.go` 的 `TestContentTypeKnownMediaSkipsParse` 与 `TestContentTypeCodecEntriesAreBareMedia` 锁定。`internal/bind/form.go` 的 `parseForm` 对两种裸表单头做同构兜底，覆盖脱离 `Ctx` 直接调用 `bind.Decode` 的场景。
 
-`internal/bind/bind.go` 的 `(*Plan).bindCookie` 在单行 `Cookie` 头长度小于 `maxCookies`（3000）时跳过预扫（分号数加 1 至多等于上限，分号段数不会越界）。`parseValue`（RFC 6265 去双引号与字节校验）与 `lookup`（`strings.IndexByte` 切分 `;` 与 `=`）内聚为局部函数，Go 1.27 编译器将两者内联，单值复用栈上 `var one [1]string` 不逃逸。代价是每个带 `cookie` tag 的字段都会扫描一遍 `Cookie` 头，超限预扫再额外扫描一遍，合计复杂度 $O((C+1) \times H)$，$H$ 为 `Cookie` 头总字节数（`maxCookies` 限制分号段数，不限制字节数，`H` 仅受 `net/http` 的 `MaxHeaderBytes` 约束），用少量字段的线性扫描换取免建 `map[string][]string`。
+`internal/bind/bind.go` 的 `(*Plan).bindCookie` 在单行 `Cookie` 头长度小于 `maxCookies`（3000）时跳过预扫（分号数加 1 至多等于上限，分号段数不会越界）。扫描循环直接内联 `strings.IndexByte` 按 `;` 与 `=` 切分、尾部 ASCII 空白裁剪与 RFC 6265 去双引号及字节校验，单值复用栈上 `var one [1]string` 不逃逸。代价是每个带 `cookie` tag 的字段都会扫描一遍 `Cookie` 头，超限预扫再额外扫描一遍，合计复杂度 $O((C+1) \times H)$，$H$ 为 `Cookie` 头总字节数（`maxCookies` 限制分号段数，不限制字节数，`H` 仅受 `net/http` 的 `MaxHeaderBytes` 约束），用少量字段的线性扫描换取免建 `map[string][]string`。
 
 ## 刻意保留的分配与清零
 

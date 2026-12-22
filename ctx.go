@@ -312,8 +312,8 @@ func (c *Ctx) Path() string {
 // HEAD 命中 GET 路由时 r.Pattern 仍是 "GET /user/{id}"，不能拿 c.R.Method 去剥。
 func (c *Ctx) Pattern() (p string) {
 	if p = c.R.Pattern; !strings.HasPrefix(p, "/") {
-		if _, rest, ok := strings.Cut(p, " "); ok {
-			return rest
+		if i := strings.IndexByte(p, ' '); i >= 0 {
+			return p[i+1:]
 		}
 	}
 	return
