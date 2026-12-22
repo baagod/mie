@@ -118,7 +118,13 @@ func TestRouterStaticNonSeekerPreconditionsAndHeadSkipRead(t *testing.T) {
 			return err
 		},
 	})
-	r.Static("/s", partialErrFS{fsys: baseFS, payload: []byte("<html>ok</html>"), readErr: sentinel}, "")
+	r.Static("/s", openFuncFS(func(name string) (fs.File, error) {
+		f, err := baseFS.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		return &partialErrFile{File: f, payload: []byte("<html>ok</html>"), readErr: sentinel}, nil
+	}), "")
 
 	// 1) If-None-Match: * 命中 304，不触发 Read 也不携带 Content-Type。
 	rec304 := httptest.NewRecorder()
@@ -159,20 +165,6 @@ func TestRouterStaticNonSeekerPreconditionsAndHeadSkipRead(t *testing.T) {
 	}
 }
 
-type partialErrFS struct {
-	fsys    fs.FS
-	payload []byte
-	readErr error
-}
-
-func (p partialErrFS) Open(name string) (fs.File, error) {
-	f, err := p.fsys.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	return &partialErrFile{File: f, payload: p.payload, readErr: p.readErr}, nil
-}
-
 // 非 ReadSeeker 文件嗅探完成后、正文流式读取阶段出错时，不得静默吞错：
 // 错误须透传给 ErrorHandler（已提交后统一归为 500，不再映射 404/403）并在访问日志以 ERROR 级别记录 cause，
 // 且不向已提交的半截正文追加错误文本。
@@ -199,7 +191,7 @@ func TestRouterStaticNonSeekerLateReadErrorLogged(t *testing.T) {
 					return err
 				},
 			})
-			r.Static("/s", lateReadErrFS{fsys: baseFS, okBytes: 512, readErr: tc.readErr}, "")
+			r.Static("/s", newLateReadErrFS(baseFS, 512, tc.readErr, false), "")
 
 			rec := httptest.NewRecorder()
 			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/s/README", nil))
@@ -224,18 +216,18 @@ func TestRouterStaticNonSeekerLateReadErrorLogged(t *testing.T) {
 	}
 }
 
-type lateReadErrFS struct {
-	fsys    fs.FS
-	okBytes int
-	readErr error
-}
-
-func (l lateReadErrFS) Open(name string) (fs.File, error) {
-	f, err := l.fsys.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	return &lateReadErrFile{File: f, rem: l.okBytes, err: l.readErr}, nil
+func newLateReadErrFS(fsys fs.FS, okBytes int, readErr error, seeker bool) fs.FS {
+	return openFuncFS(func(name string) (fs.File, error) {
+		f, err := fsys.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		lf := lateReadErrFile{File: f, rem: okBytes, err: readErr}
+		if seeker {
+			return &lateReadErrSeekerFile{lateReadErrFile: lf, rs: f.(io.ReadSeeker)}, nil
+		}
+		return &lf, nil
+	})
 }
 
 type lateReadErrFile struct {
@@ -269,7 +261,7 @@ func TestRouterStaticSeekerLateReadErrorLogged(t *testing.T) {
 			return err
 		},
 	})
-	r.Static("/s", lateReadErrSeekerFS{fsys: baseFS, okBytes: 512, readErr: lateErr}, "")
+	r.Static("/s", newLateReadErrFS(baseFS, 512, lateErr, true), "")
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/s/app.js", nil))
@@ -342,20 +334,6 @@ func TestRouterStaticWriteErrorLogged(t *testing.T) {
 	}
 }
 
-type lateReadErrSeekerFS struct {
-	fsys    fs.FS
-	okBytes int
-	readErr error
-}
-
-func (l lateReadErrSeekerFS) Open(name string) (fs.File, error) {
-	f, err := l.fsys.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	return &lateReadErrSeekerFile{lateReadErrFile: lateReadErrFile{File: f, rem: l.okBytes, err: l.readErr}, rs: f.(io.ReadSeeker)}, nil
-}
-
 type lateReadErrSeekerFile struct {
 	lateReadErrFile
 	rs io.ReadSeeker
@@ -395,8 +373,8 @@ func TestRouterStaticShortReadEOFLogged(t *testing.T) {
 		name string
 		fsys fs.FS
 	}{
-		{"seeker", lateReadErrSeekerFS{fsys: baseFS, okBytes: 512, readErr: io.EOF}},
-		{"non-seeker", lateReadErrFS{fsys: baseFS, okBytes: 512, readErr: io.EOF}},
+		{"seeker", newLateReadErrFS(baseFS, 512, io.EOF, true)},
+		{"non-seeker", newLateReadErrFS(baseFS, 512, io.EOF, false)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logBuf bytes.Buffer
