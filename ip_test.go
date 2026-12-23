@@ -315,7 +315,6 @@ func BenchmarkIP(b *testing.B) {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RemoteAddr = "203.0.113.9:54321"
 		b.ReportAllocs()
-		b.ResetTimer()
 		for b.Loop() {
 			_ = resolveIP(r, nil)
 		}
@@ -329,7 +328,6 @@ func BenchmarkIP(b *testing.B) {
 		r.RemoteAddr = "127.0.0.1:54321"
 		r.Header.Set("X-Real-IP", "203.0.113.9")
 		b.ReportAllocs()
-		b.ResetTimer()
 		for b.Loop() {
 			_ = resolveIP(r, rules)
 		}
@@ -343,7 +341,6 @@ func BenchmarkIP(b *testing.B) {
 		r.RemoteAddr = "10.0.0.1:54321"
 		r.Header.Set("X-Forwarded-For", "8.8.8.8, 203.0.113.9, 10.0.0.2")
 		b.ReportAllocs()
-		b.ResetTimer()
 		for b.Loop() {
 			_ = resolveIP(r, rules)
 		}
@@ -357,7 +354,6 @@ func BenchmarkIP(b *testing.B) {
 		r.RemoteAddr = "10.0.0.1:54321"
 		r.Header.Set(HeaderForwarded, `for=8.8.8.8, for="203.0.113.9:4711";proto=https, for=10.0.0.2`)
 		b.ReportAllocs()
-		b.ResetTimer()
 		for b.Loop() {
 			_ = resolveIP(r, rules)
 		}
