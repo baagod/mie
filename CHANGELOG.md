@@ -2,6 +2,15 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.22.0] - 2026-12-23
+
+### Added
+
+- **新增独立子包 `github.com/baagod/mie/middleware/csrf`，提供无状态跨源请求（CSRF）防护中间件。** 该子包封装 Go 1.25+ 标准库 `http.CrossOriginProtection`，零外部依赖且不修改 `mie` 根包，零配置调用 `r.Use(csrf.New())` 即可生效。全包仅导出 `Err`、`Config` 与 `New` 3 个符号：跨源拦截统一返回 `Err.Wrap(err)`，对外固定写出 403 文案 `"cross-origin request rejected"`，`mie.Config.ErrorHandler` 与访问日志可通过 `errors.Is(err, csrf.Err)` 和 `errors.Unwrap(err)` 获取标准库根因。`New(cfg ...Config)` 最多接受 1 个 `Config`，传入多个配置或结构非法的 `TrustedOrigins` 时在启动期直接 panic。
+- **`csrf.Config.TrustedOrigins` 支持精确来源与受控子域通配，`csrf.Config.Allow` 统一承载静动态豁免。** 不含 `*` 的精确来源直接委托标准库处理，支持 IPv6 端口与 `tauri://` 等自定义协议。通配规则仅允许 `http(s)://*.`（单级子域）与 `http(s)://**.`（多级子域），支持固定端口，不包含裸域，不支持全通配或协议与端口通配，基础域名须为小写。运行期子域匹配仅放行小写 ASCII 字母、数字、连字符与受控 `.`，拒绝子域注入字符、首尾点与连续 `..`。`Allow(c *mie.Ctx) bool` 仅在请求即将被拦截时懒调用；因 `mie` 路由匹配先于中间件执行，调用方可直接基于已规范化的 `c.Pattern()` 做 Webhook 等静态豁免或运行期动态白名单。
+- **有意取舍与启动校验边界（见 [design-csrf.md](docs/design-csrf.md)）。** 本包不提供传统 Cookie/Token 双提交方案、独立 `DenyHandler`、运行期可变 `Protection` 结构体或 `BypassPatterns`，动态增删白名单由调用方在 `Allow` 内自行保障并发安全。启动期只校验通配结构，主机与端口格式与标准库同样委托 `url.Parse`；多余点号 `*..`、大写基础域名或不存在的端口等配置手误不会在启动期 panic，对正常浏览器的规范 `Origin` 因后缀无法匹配而在运行期 fail-closed 返回 403。
+- **生产部署前提（见 [design-csrf.md](docs/design-csrf.md)）。** 业务代码须确保 `GET`/`HEAD`/`OPTIONS` 无状态修改。基于 Cookie 鉴权的 WebSocket 端点须在升级握手阶段自行校验 `Origin` 白名单，本中间件不保护 `GET` 握手及后续消息。生产环境须启用 HTTPS 与 HSTS，反向代理须透传原始 `Host`（供旧浏览器无 `Sec-Fetch-Site` 时回退比对），同时启用 CORS 时须将 `cors` 挂载在 `csrf` 外层。
+
 ## [0.21.1] - 2026-12-22
 
 ### Security
