@@ -18,8 +18,8 @@ type Handler func(c *Ctx) error
 // HandlerFunc 是注册口使用的处理器形状：IN 由请求绑定，OUT 渲染为响应。
 type HandlerFunc[IN, OUT any] func(c *Ctx, in IN) OUT
 
-// ctxHandler 把 HandlerFunc 适配成链元素 Handler：绑定输入、调用处理器、按 OUT 静态分流输出。
-func ctxHandler[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
+// handlerFn 把 HandlerFunc 适配成链元素 Handler：绑定输入、调用处理器、按 OUT 静态分流输出。
+func handlerFn[IN, OUT any](h HandlerFunc[IN, OUT]) Handler {
 	var pool *sync.Pool
 	t := reflect.TypeFor[IN]()
 	if size := t.Size(); t.Kind() == reflect.Struct && size > 0 && size <= maxPooledIN {

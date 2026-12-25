@@ -135,7 +135,7 @@ func (c *Ctx) sendFormat[T any, M Media](r *Format[T, M]) (err error) {
 }
 
 // finish 是请求的统一收尾：写错误响应、提交预设状态、记一条访问日志。
-// 取消引起的错误不写响应、记 499；其他错误照常写。handlePanic 的中止路径不经过 finish。
+// 取消引起的错误不写响应、记 499；其他错误照常写。c.panic 的中止路径不经过 finish。
 func (c *Ctx) finish(err error) {
 	c.index = c.route.len() // 请求终态：链不再推进
 

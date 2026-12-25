@@ -124,14 +124,15 @@ func TestUseTypedMiddleware(t *testing.T) {
 // 指针 IN 在整条链上共享同一个对象：中间件写入的字段处理器能看到。
 func TestUsePointerInputShared(t *testing.T) {
 	r := New()
-	r.Use(func(c *Ctx, in *routerInput) error {
+	g := r.Group("/api")
+	g.Use(func(c *Ctx, in *routerInput) error {
 		in.Name = "rewritten"
 		return c.Next()
 	})
-	r.Get("/ptr", func(c *Ctx, in *routerInput) string { return in.Name })
+	g.Get("/ptr", func(c *Ctx, in *routerInput) string { return in.Name })
 
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ptr?name=bob", nil))
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ptr?name=bob", nil))
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "rewritten" {
 		t.Fatalf("status = %d, body = %s, want 200 and rewritten", rec.Code, rec.Body.String())
@@ -141,14 +142,15 @@ func TestUsePointerInputShared(t *testing.T) {
 // 值 IN 是快照：中间件改自己的参数不会传下去，处理器仍看到首次绑定的值。
 func TestUseValueInputIsSnapshot(t *testing.T) {
 	r := New()
-	r.Use(func(c *Ctx, in routerInput) error {
+	g := r.Group("/api")
+	g.Use(func(c *Ctx, in routerInput) error {
 		in.Name = "rewritten"
 		return c.Next()
 	})
-	r.Get("/val", func(c *Ctx, in routerInput) string { return in.Name })
+	g.Get("/val", func(c *Ctx, in routerInput) string { return in.Name })
 
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/val?name=bob", nil))
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/val?name=bob", nil))
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "bob" {
 		t.Fatalf("status = %d, body = %s, want 200 and bob", rec.Code, rec.Body.String())
@@ -179,19 +181,28 @@ func TestGroupRootTrailingSlash(t *testing.T) {
 
 func TestUseInputMismatchPanics(t *testing.T) {
 	r := New()
-	r.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
+	g := r.Group("/api")
+	g.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
 
 	mustPanicWith(t, "does not match middleware input", func() {
-		r.Get("/users", func(_ *Ctx, in otherInput) otherInput { return in })
+		g.Get("/users", func(_ *Ctx, in otherInput) otherInput { return in })
 	})
 }
 
 func TestUseInputConflictPanics(t *testing.T) {
 	r := New()
-	r.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
+	g := r.Group("/api")
+	g.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
 
 	mustPanicWith(t, "conflicts with", func() {
-		r.Use(func(c *Ctx, _ otherInput) error { return c.Next() })
+		g.Use(func(c *Ctx, _ otherInput) error { return c.Next() })
+	})
+}
+
+func TestRootUseTypedInputPanics(t *testing.T) {
+	r := New()
+	mustPanicWith(t, "root App.Use does not support input binding", func() {
+		r.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
 	})
 }
 
@@ -284,15 +295,16 @@ func TestGroupDoesNotInheritMiddlewareInput(t *testing.T) {
 	var seen string
 
 	r := New()
-	r.Use(func(c *Ctx, in routerInput) error {
+	g := r.Group("/v1")
+	g.Use(func(c *Ctx, in routerInput) error {
 		seen = in.Name
 		return c.Next()
 	})
 
-	r.Group("/api").Get("/x", func(_ *Ctx, in otherInput) otherInput { return in })
+	g.Group("/api").Get("/x", func(_ *Ctx, in otherInput) otherInput { return in })
 
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/x?id=7&name=bob", nil))
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/api/x?id=7&name=bob", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
@@ -349,13 +361,13 @@ func TestUsePanicsOnInvalidInput(t *testing.T) {
 		fn   func()
 	}{
 		{"invalid field type", func() {
-			New().Use(func(c *Ctx, _ badField) error { return c.Next() })
+			New().Group("/api").Use(func(c *Ctx, _ badField) error { return c.Next() })
 		}},
 		{"multi-level pointer", func() {
-			New().Use(func(c *Ctx, _ **routerInput) error { return c.Next() })
+			New().Group("/api").Use(func(c *Ctx, _ **routerInput) error { return c.Next() })
 		}},
 		{"invalid cookie name", func() {
-			New().Use(func(c *Ctx, _ badCookie) error { return c.Next() })
+			New().Group("/api").Use(func(c *Ctx, _ badCookie) error { return c.Next() })
 		}},
 		{"diamond field collision", func() {
 			type a struct {
@@ -368,7 +380,7 @@ func TestUsePanicsOnInvalidInput(t *testing.T) {
 				a
 				b
 			}
-			New().Use(func(c *Ctx, _ dup) error { return c.Next() })
+			New().Group("/api").Use(func(c *Ctx, _ dup) error { return c.Next() })
 		}},
 		{"typed router middleware", func() {
 			tr := New().WithContext(func(c *Ctx) *appCtx { return &appCtx{Ctx: c} })

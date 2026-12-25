@@ -297,16 +297,17 @@ func TestTypedRouterDoesNotInheritParentInput(t *testing.T) {
 	var seen string
 
 	r := New()
-	r.Use(func(c *Ctx, in routerInput) error {
+	g := r.Group("/api")
+	g.Use(func(c *Ctx, in routerInput) error {
 		seen = in.Name
 		return c.Next()
 	})
 
-	r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} }).
+	g.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} }).
 		Get("/x", func(_ *typedApp, in otherInput) otherInput { return in })
 
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x?id=7&name=bob", nil))
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/x?id=7&name=bob", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())

@@ -42,33 +42,42 @@ func (r *route) plan(in reflect.Type) *bind.Plan {
 // Router 是注册面：前缀、本层中间件，以及最终落到的 ServeMux（由 App 持有）。
 // Group 返回的 Router 没有 Run，分组只影响注册，不影响服务生命周期。
 type Router struct {
-	app         *App
-	prefix      string
-	middlewares []Handler
-	in          reflect.Type // 本层中间件声明的 IN，nil 表示没有
+	app    *App
+	prefix string
+	mws    []Handler
+	in     reflect.Type // 本层中间件声明的 IN，nil 表示没有
 }
 
-// Use 追加中间件，只影响之后注册的路由；中间件必须调用 c.Next() 推进链。
-// 声明非 struct{} 的 IN 会锁定本层：同层后续带输入中间件及本层直接注册的路由（含 struct{}）
-// 的 IN 必须与之一致，否则 panic；IN 为 struct{} 时不锁定。
-// 若需父层带输入中间件（如鉴权头）与不同输入的业务路由组合，通过 Group 派生子注册面即可。
+// Use 追加中间件，只影响之后注册的路由；须调 c.Next() 推进链。
+// 根 App.Use 覆盖之后注册的路由与全部未匹配 404/405 请求，IN 只允许 struct{}；
+// Group 的非 struct{} IN 会锁定本层，后续带输入中间件与本层路由的 IN 须一致，否则 panic。
 func (r *Router) Use[IN, OUT any](m HandlerFunc[IN, OUT]) *Router {
 	if m == nil {
 		panic("mie: Use requires a non-nil middleware")
 	}
 
 	if in := reflect.TypeFor[IN](); in != reflect.TypeFor[struct{}]() {
+		if r == r.app.Router {
+			panic("mie: root App.Use does not support input binding " + in.String() + "; attach typed middleware to a Group")
+		}
+
 		if r.in != nil && r.in != in {
 			panic("mie: middleware input " + in.String() + " conflicts with " + r.in.String())
 		}
+
 		if _, err := bind.PlanFor(in); err != nil {
 			panic("mie: Use: " + err.Error())
 		}
+
 		r.in = in
 	}
 
 	r.checkStaticMedia[OUT]("Use")
-	r.middlewares = append(r.middlewares, ctxHandler(m))
+	if r.mws = append(r.mws, handlerFn(m)); r == r.app.Router { // 仅根 App.Use 参与未匹配链
+		// 尾节点固定挂 noMatchTail 承接 404/405 回落
+		r.app.noMatch = &route{chain: append(slices.Clip(r.mws), (*Ctx).noMatchTail)}
+	}
+
 	return r
 }
 
@@ -122,7 +131,7 @@ func (r *Router) Handle[IN, OUT any](method, pattern string, h HandlerFunc[IN, O
 	r.checkStaticMedia[OUT](method + " " + pattern)
 
 	rt := &route{
-		chain: slices.Concat(r.middlewares, []Handler{ctxHandler(h)}),
+		chain: append(slices.Clip(r.mws), handlerFn(h)),
 		in:    in,
 		p:     p,
 	}
@@ -155,11 +164,7 @@ func (r *Router) WithContext[C mieCtxCarrier](factory func(*Ctx) *C) *TypedRoute
 // snapshot 以相对当前前缀的 prefix 派生注册面；prefix 为空表示沿用当前前缀。
 // 中间件是独立副本，IN 约束不随快照继承。
 func (r *Router) snapshot(prefix string) *Router {
-	return &Router{
-		app:         r.app,
-		prefix:      r.join(prefix), // 左边是最终前缀，右边是相对当前前缀。
-		middlewares: slices.Clone(r.middlewares),
-	}
+	return &Router{app: r.app, prefix: r.join(prefix), mws: slices.Clone(r.mws)}
 }
 
 // join 把本层前缀与注册 pattern 合成 ServeMux 的 pattern。

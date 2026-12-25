@@ -676,14 +676,15 @@ func TestBindNilDestinationReturns400OnBodyOnlyRoute(t *testing.T) {
 
 	t.Run("cached", func(t *testing.T) {
 		app := New()
-		app.Use(func(c *Ctx, _ bodyOnly) error { return c.Next() })
-		app.Post("/cached", func(c *Ctx, _ bodyOnly) string {
+		g := app.Group("/api")
+		g.Use(func(c *Ctx, _ bodyOnly) error { return c.Next() })
+		g.Post("/cached", func(c *Ctx, _ bodyOnly) string {
 			check(t, c.Bind[bodyOnly](nil))
 			return "ok"
 		})
 
 		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/cached", nil))
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/cached", nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}

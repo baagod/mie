@@ -389,7 +389,7 @@ func errorHandlerProbe() (func(*Ctx, error) error, func() error) {
 	}, func() error { return got }
 }
 
-// 中间件经 ctxHandler() 包装，同样走错误通道分流：typed nil 也不能漏到 ErrorHandler。
+// 中间件经 handlerFn() 包装，同样走错误通道分流：typed nil 也不能漏到 ErrorHandler。
 func TestTypedNilMiddlewareErrorNeverReachesErrorHandler(t *testing.T) {
 	handler, got := errorHandlerProbe()
 	r := New(Config{ErrorHandler: handler})
@@ -586,14 +586,14 @@ func TestTypedRouterCustomErrorInterface(t *testing.T) {
 	}
 }
 
-// 锁定：ctxHandler 的裸 string 出口零装箱分配（仅 Vary + Content-Type 两条独立响应头切片共 2 次分配）。
-func TestCtxHandlerRawStringTwoAllocs(t *testing.T) {
+// 锁定：handlerFn 的裸 string 出口零装箱分配（仅 Vary + Content-Type 两条独立响应头切片共 2 次分配）。
+func TestHandlerFnRawStringTwoAllocs(t *testing.T) {
 	app := New(Config{Logger: slog.New(slog.DiscardHandler)})
 	req := httptest.NewRequest(http.MethodGet, "/raw", nil)
 	rw := &discardRW{h: make(http.Header, 4)}
 	c := &Ctx{W: new(ResponseWriter)}
 	payload := strings.Repeat("x", 5)
-	h := ctxHandler(func(_ *Ctx, _ struct{}) string { return payload })
+	h := handlerFn(func(_ *Ctx, _ struct{}) string { return payload })
 
 	if allocs := testing.AllocsPerRun(100, func() {
 		clear(rw.h)
@@ -603,12 +603,12 @@ func TestCtxHandlerRawStringTwoAllocs(t *testing.T) {
 		}
 		c.release()
 	}); allocs > 2 {
-		t.Fatalf("ctxHandler[string] allocs = %v, want <= 2", allocs)
+		t.Fatalf("handlerFn[string] allocs = %v, want <= 2", allocs)
 	}
 }
 
 // 锁定：值结构体 IN 池化复用时，嵌套切片/指针不串台，且绑定失败后清零归还不留脏字段。
-func TestCtxHandlerPoolIsolationAndResetOnError(t *testing.T) {
+func TestHandlerFnPoolIsolationAndResetOnError(t *testing.T) {
 	type sub struct {
 		V string `json:"v"`
 	}
@@ -678,7 +678,7 @@ func (p *panicAfterDirtyUnmarshal) UnmarshalJSON(b []byte) error {
 }
 
 // 锁定：值结构体 IN 池化复用时，Bind 阶段 panic 不会把已部分写入的脏对象归还进池。
-func TestCtxHandlerPoolDropsDirtyOnBindPanic(t *testing.T) {
+func TestHandlerFnPoolDropsDirtyOnBindPanic(t *testing.T) {
 	app := New(Config{Logger: slog.New(slog.DiscardHandler)})
 	app.Post("/panic-bind", func(_ *Ctx, v panicAfterDirtyUnmarshal) string {
 		return v.Name

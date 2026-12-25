@@ -301,6 +301,32 @@ func TestAllowLazyAndPathTraversal(t *testing.T) {
 	}
 }
 
+// TestRootUnmatchedBlockedAndEmptyPattern 验证 csrf 挂在根 App.Use 时跨站未匹配 404/405 会被拦截且 Pattern 为空。
+func TestRootUnmatchedBlockedAndEmptyPattern(t *testing.T) {
+	var patterns []string
+	a := mie.New()
+	a.Use(csrf.New(csrf.Config{
+		Allow: func(c *mie.Ctx) bool {
+			patterns = append(patterns, c.Pattern())
+			return false
+		},
+	}))
+	a.Get("/only-get", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
+
+	for _, target := range []string{"/missing", "/only-get"} {
+		rec := do(a, http.MethodPost, target, map[string]string{
+			"Sec-Fetch-Site": "cross-site",
+			"Origin":         "https://evil.example",
+		})
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("POST %s status = %d, want 403", target, rec.Code)
+		}
+	}
+	if len(patterns) != 2 || patterns[0] != "" || patterns[1] != "" {
+		t.Fatalf("Allow patterns = %q, want two empty strings", patterns)
+	}
+}
+
 // TestConcurrencyAndServer 验证 -race 并发安全与真实 httptest.Server 端到端链路。
 func TestConcurrencyAndServer(t *testing.T) {
 	a := mie.New()

@@ -105,7 +105,7 @@ func TestPanicStacksStartAtCrash(t *testing.T) {
 		r.Get("/boom", func(*Ctx, struct{}) error { return Status500InternalServerError() })
 
 		func() {
-			defer func() { _ = recover() }() // 500 头已写出，handlePanic 按 ErrAbortHandler 中止
+			defer func() { _ = recover() }() // 500 头已写出，c.panic 按 ErrAbortHandler 中止
 			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/boom", nil))
 		}()
 

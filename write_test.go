@@ -479,7 +479,7 @@ func TestCommitPromotesInformationalStatus(t *testing.T) {
 func TestWriteStringDiscardsDuringMuxTakeover(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := newTestCtx(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	c.W.mux.discard = true
+	c.W.mux.noMatch = true
 
 	n, err := c.W.WriteString("404 page not found\n")
 	if err != nil || n != len("404 page not found\n") {

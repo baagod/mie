@@ -180,17 +180,18 @@ func TestRouterStaticEdgeCases(t *testing.T) {
 		t.Fatalf("POST /favicon.ico: status=%d, want 405", rec.Code)
 	}
 
-	// 4. 同层 r.Use 锁定非 struct{} IN 时 Static 应 panic，派生 Group 后可正常挂载。
+	// 4. 同层 Group.Use 锁定非 struct{} IN 时 Static 应 panic，派生子 Group 后可正常挂载。
 	r4 := New()
-	r4.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
+	g4 := r4.Group("/g")
+	g4.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
 	mustPanicWith(t, "does not match middleware input", func() {
-		r4.Static("/static", fsys, "")
+		g4.Static("/static", fsys, "")
 	})
-	r4.Group("/pub").Static("/static", fsys, "")
+	g4.Group("/pub").Static("/static", fsys, "")
 	rec = httptest.NewRecorder()
-	r4.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/pub/static/app.js", nil))
+	r4.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/g/pub/static/app.js", nil))
 	if rec.Code != http.StatusOK || rec.Body.String() != "js" {
-		t.Fatalf("GET /pub/static/app.js: status=%d body=%q", rec.Code, rec.Body.String())
+		t.Fatalf("GET /g/pub/static/app.js: status=%d body=%q", rec.Code, rec.Body.String())
 	}
 }
 

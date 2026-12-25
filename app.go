@@ -29,7 +29,7 @@ type Config struct {
 	// 响应已提交则中止连接。返回值契约同 ErrorHandler。
 	RecoverHandler func(c *Ctx, p *Panic) error
 
-	// NoMatchHandler 在 net/http 写出 404/405 前接管，此时 Content-Type 已是 text/plain；
+	// NoMatchHandler 在 net/http 写出 404/405 前接管，未预设时 Content-Type 默认是 text/plain；
 	// 缺省保留原生 404/405。返回值契约同 ErrorHandler。
 	NoMatchHandler func(c *Ctx) error
 
@@ -55,9 +55,10 @@ type Config struct {
 // 执行请求；由 New 构造，Run 或 RunListen 负责监听与服务生命周期。
 type App struct {
 	*Router
-	mux    *http.ServeMux
-	config Config
-	pool   sync.Pool
+	mux     *http.ServeMux
+	noMatch *route // 根 App.Use 预拼的只读未匹配链（尾挂 noMatchTail）
+	config  Config
+	pool    sync.Pool
 }
 
 // New 最多接受一个 Config，多传 panic。
@@ -97,60 +98,78 @@ func New(cfg ...Config) *App {
 	return a
 }
 
-// ServeHTTP 执行一个请求：取池化 Ctx、包装请求体上限、跑中间件链、写出响应，
-// 最后清理 multipart 临时文件并把 Ctx 归还池。panic 在这里被 recoverer 接住转 500。
+// ServeHTTP 实现 http.Handler：借出池化 Ctx、限制请求体、经 ServeMux 路由后执行链与收尾，
+// 退出时统一清理 multipart 临时文件、兜底 panic 并归还 Ctx。
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	c := newCtx(w, r, a)
+	c, cfg := newCtx(w, r, a), &a.config
 
 	if r.Body == nil {
 		r.Body = http.NoBody
 	}
 
-	// 传原始 w：超出上限时 MaxBytesReader 借它标记连接不可复用。
-	// Content-Length 已知且不超限时不包，net/http 已按它截断；multipart 见 Config.MaxBodyBytes。
-	if r.Body != http.NoBody && a.config.MaxBodyBytes > 0 && c.ContentType(true) != MIMEMultipartForm {
-		if r.ContentLength < 0 || r.ContentLength > a.config.MaxBodyBytes {
-			c.R.Body = http.MaxBytesReader(w, c.R.Body, a.config.MaxBodyBytes)
+	// 传原始 w 以便超限时标记连接不可复用；定长且不超限由 net/http 自行截断，multipart 见 Config.MaxBodyBytes。
+	if r.Body != http.NoBody && cfg.MaxBodyBytes > 0 && c.ContentType(true) != MIMEMultipartForm {
+		if r.ContentLength < 0 || r.ContentLength > cfg.MaxBodyBytes {
+			c.R.Body = http.MaxBytesReader(w, c.R.Body, cfg.MaxBodyBytes)
 		}
 	}
 
 	defer func() {
-		// multipart 文件可能落到磁盘，请求结束 (含 panic) 先删。
 		if f := c.R.MultipartForm; f != nil {
 			_ = f.RemoveAll()
 		}
 		if p := recover(); p != nil {
-			// 仅在 panic 路径挂内层 defer：兜住 handlePanic 重抛 (如 ErrAbortHandler) 时仍归还池，
-			// 同时让正常路径免去一层嵌套 defer 调度。
+			// 仅在 panic 路径挂内层 defer：兜住 c.panic 重抛（如 ErrAbortHandler）时仍归还池，避免正常路径多一层调度。
 			defer func() { a.pool.Put(c.release()) }()
-			c.handlePanic(p)
+			c.panic(p)
 			return
 		}
 		a.pool.Put(c.release())
 	}()
 
-	// ServeMux 自己写的 404/405 在 writer 层被截下，默认错误体丢弃，退出后再派发钩子。
-	c.W.mux.intercept = a.config.NoMatchHandler != nil
+	// 配了 NoMatchHandler 或根中间件时截下 ServeMux 原生 404/405，退出后再派发；交接区用完即清零。
+	c.W.mux.intercept = cfg.NoMatchHandler != nil || a.noMatch != nil
 	a.mux.ServeHTTP(c.W, c.R)
 
-	noMatch := c.W.mux.discard
-	c.route = c.W.mux.route
-	c.W.mux = muxState{} // 交接区使命结束，整块清零
+	mux := &c.W.mux
+	noMatch, err := mux.noMatch, error(nil)
+	c.route, *mux = mux.route, muxState{}
 
-	var err error
-	if c.route != nil {
-		if err = c.Next(); err != nil && !(c.IsCanceled() && errors.Is(err, context.Canceled)) {
-			err = a.config.ErrorHandler(c, err)
+	// 未匹配分支：有根中间件时先暂存 ServeMux 写入的默认头切片，再清净响应头与状态，
+	// 既保证根中间件看到干净上下文，也让落底时能零分配写回；无根中间件则直调 NoMatchHandler。
+	if noMatch {
+		if a.noMatch != nil {
+			wh := c.W.Header()
+			if c.W.status == http.StatusMethodNotAllowed {
+				mux.allow = wh[HeaderAllow]
+				delete(wh, HeaderAllow)
+			}
+			mux.ct = wh[HeaderContentType]
+			mux.nosniff = wh[HeaderXContentTypeOptions]
+			delete(wh, HeaderContentType)
+			delete(wh, HeaderXContentTypeOptions)
+			c.W.status, c.route = 0, a.noMatch
+		} else {
+			err = cfg.NoMatchHandler(c)
 		}
-	} else if noMatch {
-		err = a.config.NoMatchHandler(c)
+	}
+
+	if c.route != nil {
+		// 匹配与未匹配链共用错误出口；仅用户链返回的错误进入 ErrorHandler，
+		// 链尾 NoMatchHandler 错误经 mux.noMatchErr 独立直达 finish。
+		if err = c.Next(); err != nil {
+			if !(c.IsCanceled() && errors.Is(err, context.Canceled)) {
+				err = cfg.ErrorHandler(c, err)
+			}
+		} else if mux.noMatchErr != nil {
+			err = mux.noMatchErr
+		}
 	}
 
 	c.finish(err)
 }
 
 // Run 在 addr 上监听，空则 ":8080"。certFiles 传两个路径（cert、key）时走 HTTPS。
-//
 // 服务默认 ReadTimeout 10s、WriteTimeout 15s；SSE 或长响应在处理器开头
 // c.W.SetWriteDeadline(time.Time{}) 清掉本次写超时，慢上传用 c.W.SetReadDeadline 延长，
 // 全局调整用 Config.Server。

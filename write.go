@@ -10,9 +10,13 @@ import (
 )
 
 type muxState struct {
-	route     *route // 非 nil 即命中，App.ServeHTTP 据此派发
-	intercept bool   // 启用 NoMatchHandler 时置位，指示拦截 ServeMux 的 404/405
-	discard   bool   // 拦截到 404/405 后置位：吞掉 http.Error 默认文本，同时告知 App 触发了 NoMatch
+	route      *route   // 命中路由时由注册闭包写入，App.ServeHTTP 据此派发
+	allow      []string // 未匹配进中间件前暂存 405 原生 Allow 切片；空即 404，非空即 405
+	ct         []string // 未匹配进中间件前暂存原生 Content-Type 切片，避免落底重建分配
+	nosniff    []string // 未匹配进中间件前暂存原生 X-Content-Type-Options 切片，避免落底重建分配
+	noMatchErr error    // 链尾 NoMatchHandler 返回的错误，独立直达 finish，不经过 ErrorHandler
+	intercept  bool     // 进 ServeMux 前置位，指示 WriteHeader 截下原生 404/405
+	noMatch    bool     // WriteHeader 截下 404/405 后置位：吞掉默认错误体，退出 ServeMux 后交 App 派发
 }
 
 // ResponseWriter 包装底层 http.ResponseWriter：跟踪状态码与提交状态，并承载 NoMatch 接管。
@@ -71,11 +75,10 @@ func (w *ResponseWriter) WriteHeader(code int) {
 		return
 	}
 
-	// ServeMux 写 404/405 时只记录状态并开启 discard 吞掉默认文本，钩子留到退出 ServeMux 后派发；
+	// ServeMux 写 404/405 时只记录状态并开启 noMatch 吞掉默认文本，钩子留到退出 ServeMux 后派发；
 	// http.Error 预置的 Content-Type/nosniff 与 405 的 Allow 保留，接管后响应头归钩子。
-	if w.mux.intercept && (code == http.StatusNotFound || code == http.StatusMethodNotAllowed) {
-		w.mux.intercept = false
-		w.mux.discard = true
+	if m := &w.mux; m.intercept && (code == http.StatusNotFound || code == http.StatusMethodNotAllowed) {
+		m.intercept, m.noMatch = false, true
 		w.status = code
 		return
 	}
@@ -181,7 +184,7 @@ func (w *ResponseWriter) write[T any](p T) (int, error) {
 		b = any(p).([]byte)
 	}
 
-	if w.mux.discard {
+	if w.mux.noMatch {
 		return len(s) + len(b), nil
 	}
 

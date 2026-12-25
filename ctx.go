@@ -427,9 +427,54 @@ func (c *Ctx) Value(key any) any {
 	return c.R.Context().Value(key)
 }
 
-// handlePanic 处理 ServeHTTP 的 defer 捕获的 panic。它先结束中间件链，
+// noMatchTail 是未匹配中间件链的固定尾节点：仅当全部根中间件均调用 c.Next() 且响应未提交时，
+// 恢复 404/405 状态码与响应头，并交由 NoMatchHandler 或按原生 404/405 契约写出。
+func (c *Ctx) noMatchTail() (err error) {
+	if c.W.committed() { // 前置中间件已写出响应体或提交状态码时不再覆盖
+		return
+	}
+
+	mux := &c.W.mux
+	wh, code := c.W.Header(), http.StatusNotFound // 默认按 404 回落
+
+	if allow := mux.allow; len(allow) > 0 { // 非空说明 ServeMux 原本判定为 405
+		code = http.StatusMethodNotAllowed
+		if _, ok := wh[HeaderAllow]; !ok { // 根中间件未预设 Allow 时写回暂存切片（零分配）
+			wh[HeaderAllow] = allow
+		}
+	}
+
+	if h := c.app.config.NoMatchHandler; h != nil { // 配了自定义未匹配钩子：未预设时零分配写回暂存默认头
+		if _, ok := wh[HeaderContentType]; !ok {
+			wh[HeaderContentType] = mux.ct
+		}
+		if _, ok := wh[HeaderXContentTypeOptions]; !ok {
+			wh[HeaderXContentTypeOptions] = mux.nosniff
+		}
+		c.W.status = code
+		if e := h(c); e != nil {
+			mux.noMatchErr = e // 独立通道直达 finish，不回流根中间件与 ErrorHandler。
+		}
+		return
+	}
+
+	// 按 http.Error / http.NotFound 契约直接写出原生 404/405：
+	// 清掉根中间件可能预设的 Content-Length，复用 ServeMux 暂存头切片与固定正文，避免二次分配。
+	delete(wh, HeaderContentLength)
+	wh[HeaderContentType] = mux.ct
+	wh[HeaderXContentTypeOptions] = mux.nosniff
+	if c.W.WriteHeader(code); code == http.StatusMethodNotAllowed {
+		_, _ = c.W.Write(body405)
+	} else {
+		_, _ = c.W.Write(body404)
+	}
+
+	return
+}
+
+// panic 处理 ServeHTTP 的 defer 捕获的 panic。它先结束中间件链，
 // 再把 panic 交给 RecoverHandler；响应未写出时按普通错误提交，已写出时中止连接。
-func (c *Ctx) handlePanic(p any) {
+func (c *Ctx) panic(p any) {
 	// 这里逃出的 panic（含 RecoverHandler 自己崩）也要留访问日志，否则请求会从日志里消失；
 	// 访问日志保留最初的 p，再把新的 panic 按原值抛回交给 net/http 兜底。
 	defer func() {

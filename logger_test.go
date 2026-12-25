@@ -110,11 +110,10 @@ func TestAccessLogWritesRecord(t *testing.T) {
 			want: []string{"level=ERROR", "msg=access", "status=302", `error="redirect failed"`},
 		},
 		{
-			// 未命中路由时不经过中间件，traceid 只能由框架生成。
-			// 这一档记在 LevelTrace，Info 下静默，见 TestAccessLogSilentOnRouteMiss。
+			// 未命中路由仍经过根中间件，沿用 trace-1；这一档记在 LevelTrace，Info 下静默，见 TestAccessLogSilentOnRouteMiss。
 			name: "unmatched",
 			path: "/missing",
-			want: []string{"level=DEBUG-4", "msg=access", "status=404", "path=/missing", "latency=", "traceid=", "ip=192.0.2.1"},
+			want: []string{"level=DEBUG-4", "msg=access", "status=404", "path=/missing", "latency=", "traceid=trace-1", "ip=192.0.2.1"},
 		},
 		{
 			// 路由命中、处理器自己返回 404：不算「调用方拿到默认错误体」，仍记在 Info。
@@ -173,11 +172,16 @@ func TestAccessLogSilentOnRouteMiss(t *testing.T) {
 	var buf syncBuffer
 	l := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	r := New(Config{Logger: l})
-	r.Get("/only-get", func(*Ctx, struct{}) error { return nil })
+	for _, withRootMW := range []bool{false, true} {
+		r := New(Config{Logger: l})
+		if withRootMW {
+			r.Use(func(c *Ctx, _ struct{}) error { return c.Next() })
+		}
+		r.Get("/only-get", func(*Ctx, struct{}) error { return nil })
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/missing", nil))
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/only-get", nil))
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/missing", nil))
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/only-get", nil))
+	}
 
 	if out := buf.String(); out != "" {
 		t.Fatalf("404/405 不应写访问日志，实际 = %q", out)
