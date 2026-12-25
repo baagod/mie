@@ -2,14 +2,24 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.23.0] - 2026-12-25
+
+**破坏性变更：根 `App.Use` 禁止声明非 `struct{}` 输入类型，且未匹配 404/405 请求改为经过根 `App.Use` 中间件。** 此前根 `App.Use` 允许绑定具体输入 `IN` 且未匹配请求直接跳过所有中间件。现在在根 `App` 上调用 `App.Use` 传入非 `struct{}` 的 `IN` 时注册期直接 panic，未命中路由的 404/405（含未注册方法的 `OPTIONS` 预检）统一先经过根 `App.Use` 链（若将 `middleware/csrf` 挂在根 `App.Use` 上也会经过，此时 `c.Pattern()` 为空串）。迁移：将依赖强类型 `IN` 绑定或仅面向已匹配业务路由的中间件（如业务鉴权、租户加载）移至 `Router.Group` 上挂载；根 `App.Use` 仅保留 `IN = struct{}` 的应用级横切中间件（如 CORS、限流、安全头、日志与链路追踪）。
+
+### Added
+
+- **未命中路由的 404/405 与预检请求支持执行根 `App.Use` 中间件，并保持 `Group` 隔离与零额外分配。** 每次注册根 `App.Use` 时同步预拼只读未匹配链；未匹配请求进入根中间件前清理 `ServeMux` 预置的 `Content-Type` 与 `X-Content-Type-Options`（仅原始 405 额外暂存并清理 `Allow`，404 保留调用方预设的 `Allow`）并将状态码归零，便于 CORS 预检等中间件直接拦截返回。全部根中间件调用 `c.Next()` 且响应未提交时，链尾 `noMatchTail` 还原 404/405 状态码及未预设的 `Allow` 与默认头，交由 `Config.NoMatchHandler` 或写出原生 404/405。`BenchmarkNoMatchMiddleware` 中 404 与 405 穿透路径相对无根中间件基线保持 +0 B / +0 allocs；`Router.Group` 中间件仅在命中组内路由时触发，不被未匹配流量穿透。
+- **未匹配链错误出口与 `Config.ErrorHandler`、`Config.RecoverHandler` 保持物理独立。** 根中间件在 `c.Next()` 前后返回非 nil 错误（含未调用 `c.Next()` 的提前返错）按普通请求进入 `Config.ErrorHandler`（客户端已取消且 `errors.Is(err, context.Canceled)` 除外）；自行写出响应并返回 `nil` 的成功短路不进入 `Config.ErrorHandler`；发生 panic 交由 `Config.RecoverHandler` 恢复。`Config.NoMatchHandler` 返回的非 nil 错误不回流根中间件，经独立通道跳过 `Config.ErrorHandler` 直达 `finish`/`writeError` 写出并记访问日志；若根中间件在 `c.Next()` 后自身返回新错误，则按用户链错误进入 `Config.ErrorHandler`。
+- **有意取舍与已知边界。** 实现复用标准库 `http.ServeMux` 与 `ResponseWriter` 交接区，不维护第二套路由表，也不注册无方法通配路由，完整保留标准库原生 405 与 `Allow` 计算。`ServeMux` 原生路径规范化 301/307 重定向（如路径含 `..` 或重复斜杠）在进入根中间件前直接完成；若在 `mie.App` 外层再包装原生 `net/http` 中间件并预设了 `Content-Type` 或 `X-Content-Type-Options`，未匹配请求进入根 `App.Use` 提前截断返回时，这两项头会随 `ServeMux` 清理一并移除。
+
 ## [0.22.0] - 2026-12-23
 
 ### Added
 
 - **新增独立子包 `github.com/baagod/mie/middleware/csrf`，提供无状态跨源请求（CSRF）防护中间件。** 该子包封装 Go 1.25+ 标准库 `http.CrossOriginProtection`，零外部依赖且不修改 `mie` 根包，零配置调用 `r.Use(csrf.New())` 即可生效。全包仅导出 `Err`、`Config` 与 `New` 3 个符号：跨源拦截统一返回 `Err.Wrap(err)`，对外固定写出 403 文案 `"cross-origin request rejected"`，`mie.Config.ErrorHandler` 与访问日志可通过 `errors.Is(err, csrf.Err)` 和 `errors.Unwrap(err)` 获取标准库根因。`New(cfg ...Config)` 最多接受 1 个 `Config`，传入多个配置或结构非法的 `TrustedOrigins` 时在启动期直接 panic。
 - **`csrf.Config.TrustedOrigins` 支持精确来源与受控子域通配，`csrf.Config.Allow` 统一承载静动态豁免。** 不含 `*` 的精确来源直接委托标准库处理，支持 IPv6 端口与 `tauri://` 等自定义协议。通配规则仅允许 `http(s)://*.`（单级子域）与 `http(s)://**.`（多级子域），支持固定端口，不包含裸域，不支持全通配或协议与端口通配，基础域名须为小写。运行期子域匹配仅放行小写 ASCII 字母、数字、连字符与受控 `.`，拒绝子域注入字符、首尾点与连续 `..`。`Allow(c *mie.Ctx) bool` 仅在请求即将被拦截时懒调用；因 `mie` 路由匹配先于中间件执行，调用方可直接基于已规范化的 `c.Pattern()` 做 Webhook 等静态豁免或运行期动态白名单。
-- **有意取舍与启动校验边界（见 [design-csrf.md](docs/design-csrf.md)）。** 本包不提供传统 Cookie/Token 双提交方案、独立 `DenyHandler`、运行期可变 `Protection` 结构体或 `BypassPatterns`，动态增删白名单由调用方在 `Allow` 内自行保障并发安全。启动期只校验通配结构，主机与端口格式与标准库同样委托 `url.Parse`；多余点号 `*..`、大写基础域名或不存在的端口等配置手误不会在启动期 panic，对正常浏览器的规范 `Origin` 因后缀无法匹配而在运行期 fail-closed 返回 403。
-- **生产部署前提（见 [design-csrf.md](docs/design-csrf.md)）。** 业务代码须确保 `GET`/`HEAD`/`OPTIONS` 无状态修改。基于 Cookie 鉴权的 WebSocket 端点须在升级握手阶段自行校验 `Origin` 白名单，本中间件不保护 `GET` 握手及后续消息。生产环境须启用 HTTPS 与 HSTS，反向代理须透传原始 `Host`（供旧浏览器无 `Sec-Fetch-Site` 时回退比对），同时启用 CORS 时须将 `cors` 挂载在 `csrf` 外层。
+- **有意取舍与启动校验边界。** 本包不提供传统 Cookie/Token 双提交方案、独立 `DenyHandler`、运行期可变 `Protection` 结构体或 `BypassPatterns`，动态增删白名单由调用方在 `Allow` 内自行保障并发安全。启动期只校验通配结构，主机与端口格式与标准库同样委托 `url.Parse`；多余点号 `*..`、大写基础域名或不存在的端口等配置手误不会在启动期 panic，对正常浏览器的规范 `Origin` 因后缀无法匹配而在运行期 fail-closed 返回 403。
+- **生产部署前提。** 业务代码须确保 `GET`/`HEAD`/`OPTIONS` 无状态修改。基于 Cookie 鉴权的 WebSocket 端点须在升级握手阶段自行校验 `Origin` 白名单，本中间件不保护 `GET` 握手及后续消息。生产环境须启用 HTTPS 与 HSTS，反向代理须透传原始 `Host`（供旧浏览器无 `Sec-Fetch-Site` 时回退比对），同时启用 CORS 时须将 `cors` 挂载在 `csrf` 外层。
 
 ## [0.21.1] - 2026-12-22
 
