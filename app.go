@@ -161,7 +161,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !(c.IsCanceled() && errors.Is(err, context.Canceled)) {
 				err = cfg.ErrorHandler(c, err)
 			}
-		} else if mux.noMatchErr != nil {
+		} else {
 			err = mux.noMatchErr
 		}
 	}

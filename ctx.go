@@ -435,10 +435,10 @@ func (c *Ctx) noMatchTail() (err error) {
 	}
 
 	mux := &c.W.mux
-	wh, code := c.W.Header(), http.StatusNotFound // 默认按 404 回落
+	wh, code, body := c.W.Header(), http.StatusNotFound, body404 // 默认按 404 回落
 
 	if allow := mux.allow; len(allow) > 0 { // 非空说明 ServeMux 原本判定为 405
-		code = http.StatusMethodNotAllowed
+		code, body = http.StatusMethodNotAllowed, body405
 		if _, ok := wh[HeaderAllow]; !ok { // 根中间件未预设 Allow 时写回暂存切片（零分配）
 			wh[HeaderAllow] = allow
 		}
@@ -452,9 +452,7 @@ func (c *Ctx) noMatchTail() (err error) {
 			wh[HeaderXContentTypeOptions] = mux.nosniff
 		}
 		c.W.status = code
-		if e := h(c); e != nil {
-			mux.noMatchErr = e // 独立通道直达 finish，不回流根中间件与 ErrorHandler。
-		}
+		mux.noMatchErr = h(c) // 独立通道直达 finish，不回流根中间件与 ErrorHandler。
 		return
 	}
 
@@ -463,11 +461,8 @@ func (c *Ctx) noMatchTail() (err error) {
 	delete(wh, HeaderContentLength)
 	wh[HeaderContentType] = mux.ct
 	wh[HeaderXContentTypeOptions] = mux.nosniff
-	if c.W.WriteHeader(code); code == http.StatusMethodNotAllowed {
-		_, _ = c.W.Write(body405)
-	} else {
-		_, _ = c.W.Write(body404)
-	}
+	c.W.WriteHeader(code)
+	_, _ = c.W.Write(body)
 
 	return
 }
