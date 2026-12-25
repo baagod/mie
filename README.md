@@ -1,6 +1,6 @@
 # mie 🦬
 
-基于 Go 1.27.5+ 与 `net/http` 的零依赖、零 `unsafe` HTTP 框架。用强类型处理器签名 `func(*mie.Ctx, IN) OUT` 统一多源输入绑定、内容协商与静态文件服务，当前处于 `v0.x` 活跃迭代期（1.0 前 API 仍可能调整，变更见 [CHANGELOG](CHANGELOG.md)）。
+基于 Go 1.27.5+ 与 `net/http` 的零依赖 HTTP 框架。用强类型处理器签名 `func(*mie.Ctx, IN) OUT` 统一多源输入绑定、内容协商与静态文件服务，当前处于 `v0.x` 活跃迭代期（1.0 前 API 仍可能调整，变更见 [CHANGELOG](CHANGELOG.md)）。
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/baagod/mie.svg)](https://pkg.go.dev/github.com/baagod/mie) [![Go Version](https://img.shields.io/github/go-mod/go-version/baagod/mie)](go.mod) [![CI](https://github.com/baagod/mie/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/baagod/mie/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/baagod/mie)](LICENSE)
 
@@ -16,7 +16,7 @@
 
 ## 定位与取舍
 
-* `go.mod` 仅包含 `module` 与 `go` 两行，零外部依赖、零 `unsafe`，`*App` 直接实现 `http.Handler`，可直接挂进已有 `http.Server` 或直接用 `httptest` 测试。
+* `go.mod` 仅包含 `module` 与 `go` 两行，零外部依赖，`*App` 直接实现 `http.Handler`，可直接挂进已有 `http.Server` 或直接用 `httptest` 测试。
 * 处理器统一签名为 `func(c *mie.Ctx, in IN) OUT`，按结构体 tag 绑定多源输入并按返回值自动编码，省去重复的 `ShouldBind` 与 `c.JSON`。
 * 绑定计划与中间件输入签名在启动注册期预编译并校验，非法字段类型、多层指针 `**T` 或同层匿名嵌入撞名直接 `panic`，不把配置错误留到线上请求。
 * 默认内置 Go 1.27 `encoding/json/v2`，按 `Accept` 书写顺序做内容协商（不解析 `q` 权重）并自动维护 `Vary: Accept`，需要 XML/YAML/TOML/Msgpack/Protobuf/CBOR/BSON 时通过 `Config.Codecs` 显式接入。
@@ -150,7 +150,7 @@ api.Get("/users/{id}", func(c *AppCtx, in GetUserIn) (res *mie.Result[*User]) {
 
 ### 中间件与官方子包
 
-自定义中间件通过 `r.Use` 注册，不调用 `c.Next()` 即短路；声明具体 `IN` 时自动校验同层路由签名并缓存绑定结果：
+自定义中间件通过 `Use` 注册，不调用 `c.Next()` 即短路。根 `App.Use` 覆盖之后注册的路由与全部未匹配 404/405 请求，仅允许 `IN = struct{}`；需要声明具体 `IN`（自动校验同层路由签名并缓存绑定结果）时挂在 `Group` 上：
 
 ```go
 r.Use(func(c *mie.Ctx, _ struct{}) error {
@@ -200,7 +200,7 @@ r := mie.New(mie.Config{
 })
 ```
 
-返回 `*mie.Error`（如 `mie.Status401Unauthorized("密码不对")`）按对应状态码写出，其余错误默认 `500`；需要保留内部根因时调用 `.Wrap(err)`，对外只写脱敏文案、访问日志自动记录底层 `cause` 并支持 `errors.Is` / `errors.AsType`。自定义错误体走 `Config.ErrorHandler`，panic 恢复与 404/405 接管分别走 `Config.RecoverHandler` 与 `Config.NoMatchHandler`。
+返回 `*mie.Error`（如 `mie.Status401Unauthorized("密码不对")`）按对应状态码写出，其余错误默认 `500`；需要保留内部根因时调用 `.Wrap(err)`，对外只写脱敏文案、访问日志自动记录底层 `cause` 并支持 `errors.Is` / `errors.AsType`。自定义错误体走 `Config.ErrorHandler`，panic 恢复走 `Config.RecoverHandler`，未匹配 404/405 先经根 `App.Use` 中间件，全部放行且未提交时交由 `Config.NoMatchHandler`（或原生 404/405）。
 
 ## 生产默认配置
 

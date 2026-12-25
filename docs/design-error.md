@@ -8,7 +8,7 @@
 | :--- | :--- | :--- |
 | `error.go` | 定义 `*Error`、58 个 `Status*` 构造器、`Wrap`/`Unwrap`/`Is` 与递归剥壳 | `Error`、`NewError`、`(*Error).Wrap`、`unwrapCause` |
 | `send.go` | 请求收尾、499 取消判定、冲突头清理与唯一错误响应写出 | `Ctx.finish`、`Ctx.writeError` |
-| `ctx.go` | 绑定错误状态码映射与未提交 panic 16 个响应头清理 | `Ctx.bindErr`、`Ctx.handlePanic` |
+| `ctx.go` | 绑定错误状态码映射与未提交 panic 16 个响应头清理 | `Ctx.bindErr`、`Ctx.panic` |
 | `logger.go` | 访问日志分级并在出错时剥离 `*Error` 壳写入 `cause` | `Ctx.logAccess` |
 
 ## 唯一错误出口与响应契约
@@ -21,9 +21,9 @@ handler 返回的错误与绑定错误统一交由 `Config.ErrorHandler` 处理�
 
 ## Panic 恢复与 404/405 接管
 
-panic 由 `ctx.go` 的 `Ctx.handlePanic` 捕获并交给 `Config.RecoverHandler`。响应未提交时，进入钩子前按头名清除 16 个表示层、缓存、Cookie 与重定向响应头（`Age`、`ETag`、`Expires`、`Location`、`Set-Cookie`、`Content-Type`、`Last-Modified`、`Accept-Ranges`、`Content-Range`、`Cache-Control`、`Content-Length`、`Content-Language`、`Content-Location`、`Content-Encoding`、`Transfer-Encoding`、`Content-Disposition`），不区分设置方，中间件预设的同名头也会一并清理；其余头（如 CORS、`Vary`、追踪与安全头）及原状态码保留（由 `TestPanicCleansUncommittedHeadersAndKeepsMiddlewareHeaders` 与 `TestPanicClearsMiddlewareSetCleanedHeaders` 锁定）。响应已提交时不再调用写出流程，直接以 `http.ErrAbortHandler` 中止连接（由 `TestPanicAfterWriteAbortsResponse` 锁定）。
+panic 由 `ctx.go` 的 `Ctx.panic` 捕获并交给 `Config.RecoverHandler`。响应未提交时，进入钩子前按头名清除 16 个表示层、缓存、Cookie 与重定向响应头（`Age`、`ETag`、`Expires`、`Location`、`Set-Cookie`、`Content-Type`、`Last-Modified`、`Accept-Ranges`、`Content-Range`、`Cache-Control`、`Content-Length`、`Content-Language`、`Content-Location`、`Content-Encoding`、`Transfer-Encoding`、`Content-Disposition`），不区分设置方，中间件预设的同名头也会一并清理；其余头（如 CORS、`Vary`、追踪与安全头）及原状态码保留（由 `TestPanicCleansUncommittedHeadersAndKeepsMiddlewareHeaders` 与 `TestPanicClearsMiddlewareSetCleanedHeaders` 锁定）。响应已提交时不再调用写出流程，直接以 `http.ErrAbortHandler` 中止连接（由 `TestPanicAfterWriteAbortsResponse` 锁定）。
 
-未命中路由的 404/405 经 `NoMatchHandler` 接管后，响应头归钩子控制，`http.Error` 预置的 `text/plain; charset=utf-8` 与 `nosniff` 会保留。钩子内若需用 `c.Send` 写 JSON，必须先调用 `c.Type(mie.MIMEJSON)` 或直接返回 `mie.JSON[T]`，否则 `Send` 按 `text/plain` 找不到编码器会转 500。
+未命中路由的 404/405 若注册了根 `App.Use` 中间件，框架先清理 `Content-Type` 与 `X-Content-Type-Options`（仅当原始状态为 405 时额外暂存并清理 `Allow`，404 保留调用方预设的 `Allow`）、将状态码归零后进入根中间件链（根中间件返回非 nil 错误含提前返错按普通请求走 `ErrorHandler`，自行写响应并返回 `nil` 的成功短路不进入）；仅当全部根中间件调用 `c.Next()` 且响应未提交时，链尾 `noMatchTail` 才还原 404/405 状态码、`Allow` 并为 `NoMatchHandler` 在未预设时补回 `text/plain; charset=utf-8`、`nosniff` 响应头（或交由原生写出）。进入 `NoMatchHandler` 后响应头归钩子控制，钩子内若需用 `c.Send` 写 JSON，须先调用 `c.Type(mie.MIMEJSON)` 或直接返回 `mie.JSON[T]`，否则 `Send` 按 `text/plain` 找不到编码器会转 500；`NoMatchHandler` 返回的错误不回流根中间件，经独立通道跳过 `ErrorHandler` 直接交给 `finish`/`writeError` 写出（若根中间件在 `c.Next()` 后自身返回新错误，则按用户链错误进入 `ErrorHandler`）。
 
 ## `mie.Error` 与内部根因链
 

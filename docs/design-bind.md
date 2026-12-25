@@ -6,7 +6,7 @@
 
 | 文件 | 阶段 | 职责 | 入口符号 |
 | :--- | :--- | :--- | :--- |
-| `handler.go` | 请求期 | 池化不大于 4 KiB 的非空结构体 `IN` 并触发绑定 | `ctxHandler` |
+| `handler.go` | 请求期 | 池化不大于 4 KiB 的非空结构体 `IN` 并触发绑定 | `handlerFn` |
 | `ctx.go` | 请求期 | 编排中间件缓存、`BindBody`、`bind.Decode` 与错误映射 | `Ctx.Bind`、`Ctx.bindErr`、`Ctx.BindBody`、`Ctx.ContentType` |
 | `internal/bind/plan.go` | 注册期 | 零 map BFS 扫描结构体、校验冲突并缓存只读 `*Plan` | `Plan`、`PlanFor`、`scan` |
 | `internal/bind/bind.go` | 请求期 | 按固定信任顺序四步直发，内聚 Cookie 扫描与限流 | `Decode`、`bindForm`、`bindCookie`、`bindHeader`、`bindPath` |
@@ -44,7 +44,7 @@
 
 ## 请求期执行与热路径
 
-`handler.go` 的 `ctxHandler` 对不大于 4 KiB 的非空结构体 `IN` 从路由独享 `sync.Pool` 借出 `*IN` 传入 `c.Bind(p)`，随后用 `in, *p = *p, in` 单行完成值拷贝、清零并归还池（不用 `defer`，panic 时直接丢弃脏对象）。`ctx.go` 的 `Ctx.Bind` 依次执行中间件缓存查询、`Ctx.BindBody` 与 `bind.Decode`（纯 body 的 `*T` 路由补调 `bind.Deref`），错误交由 `Ctx.bindErr` 映射为 413、透传 `*Error`、透传 `context.Canceled` 与 `c.body.err` 或 400，中间件阶段回写 `c.bound`。
+`handler.go` 的 `handlerFn` 对不大于 4 KiB 的非空结构体 `IN` 从路由独享 `sync.Pool` 借出 `*IN` 传入 `c.Bind(p)`，随后用 `in, *p = *p, in` 单行完成值拷贝、清零并归还池（不用 `defer`，panic 时直接丢弃脏对象）。`ctx.go` 的 `Ctx.Bind` 依次执行中间件缓存查询、`Ctx.BindBody` 与 `bind.Decode`（纯 body 的 `*T` 路由补调 `bind.Deref`），错误交由 `Ctx.bindErr` 映射为 413、透传 `*Error`、透传 `context.Canceled` 与 `c.body.err` 或 400，中间件阶段回写 `c.bound`。
 
 `internal/bind/bind.go` 的 `Decode` 按固定信任顺序直接调用 `(*Plan).bindForm`、`bindCookie`、`bindHeader`、`bindPath` 四步直发，跳过循环与 `switch` 分发。`bindForm` 先绑文本 `p.fields[0]`（出错早退不读大文件），再绑文件 `p.files`（纯文件结构体跳过 `parseQuery`）。
 

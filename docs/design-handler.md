@@ -17,10 +17,10 @@
 - 注册方法返回所在组，可链式追加。`*App` 嵌入根 `Router`，`app.Get` 等价于根组注册；组不能 `Run`。
 - `Group` 前缀按 `path.Join` 归一。末尾 `/` 保留（ServeMux 靠它表示子树）；缺前导 `/` 时补上；`""` 与 `"/"` 都不加前缀；pattern 为空时落在前缀本身。
 - 组的中间件是创建时的快照：父组之后 `Use` 不影响已建组，子组 `Use` 不影响兄弟。
-- 中间件的 `IN` 在注册时与本层之后每条路由（含无输入）比对，不一致 panic。子组是新的注册面，不继承这条约束。
+- 根 `App.Use` 覆盖之后注册的已匹配路由与未匹配 404/405 请求（`ServeMux` 原生规范化 301/307 重定向不经过根中间件），`IN` 只允许 `struct{}`，传入非 `struct{}` 在注册期直接 panic。`Group` 上声明非 `struct{}` 的中间件 `IN` 时，在注册期与本层之后每条路由（含无输入）比对，不一致 panic；子组是新的注册面，不继承这条约束。
 - 路由的 `IN` 与 `OUT` 在注册时校验：`IN` 字段类型非法 panic；`IN`、`OUT` 均只允许 `T` 或 `*T`，`**T` 是声明错误；`OUT` 声明表内固定媒体（如 `*TOML[T]`）但未配置 `Encode` 时注册期直接 panic。
 - 只写五个动词。`ServeMux` 让 GET 隐式匹配 HEAD（405 的 `Allow` 本身就是 `GET, HEAD`），不需要 `Head`。
-- 未注册的 OPTIONS 返回 405 并带 `Allow`，落进 `NoMatchHandler`，CORS 预检在那里接管。其余方法（`PROPFIND` 这类）用 `Handle`。
+- 未注册的 OPTIONS（及其他未匹配 404/405）会先经过根 `App.Use` 中间件，CORS 预检可在根中间件直接接管；全部根中间件放行且响应未提交时，才在链尾还原 405 与 `Allow` 并落进 `NoMatchHandler` 或原生 405。其余方法（`PROPFIND` 这类）用 `Handle`。
 - 处理器形状 `HandlerFunc[IN, OUT any] func(c *Ctx, in IN) OUT`，中间件同形（`Use[IN, OUT any]`，推荐 `OUT = error`）。
 - `OUT` 必须是类型参数。Go 函数类型不协变，写成 `func(c *Ctx, in IN) any` 后 `func(...) string` 赋不进去，推断失效。
 
@@ -122,8 +122,8 @@ r.Use(func(c *Ctx, _ struct{}) error {
 - 无 body 的写法：`OUT` 为错误通道类型（`error`、自定义错误接口或 `*Error`）且返回 nil；`OUT = *Result[T]` 且返回 nil（nil 载体，同 nil 接口）。
 - `struct{}` 不是「不写 body」：它编码成 `{}`，要空 body 用错误通道类型并返回 nil。
 - nil 接口值（如 `OUT = any` 且返回 nil）不写 body。类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`。
-- 例外只有一条：声明 `OUT` 为错误通道类型（`error`、自定义错误接口或 `*Error`）时，任意指针型错误的类型化 nil 由 `nilErr` 归一（`ctxHandler` 返回值、`Format.With`/`Error` 入参与 `sendFormat` 读取 `r.Err`），不写 body。
-- 错误通道判定在 `ctxHandler` 注册期按 `OUT` 静态类型计算一次：内置 `error`（含别名 `type MyErr = error`）、实现 `error` 的接口类型（如定义接口 `type MyErr error`、嵌入 `error` 的自定义接口，或单方法 `interface{ Error() string }`）以及 `*Error` 均走错误通道；其余具体类型（即使实现 `error`）一律按数据处理。
+- 例外只有一条：声明 `OUT` 为错误通道类型（`error`、自定义错误接口或 `*Error`）时，任意指针型错误的类型化 nil 由 `nilErr` 归一（`handlerFn` 返回值、`Format.With`/`Error` 入参与 `sendFormat` 读取 `r.Err`），不写 body。
+- 错误通道判定在 `handlerFn` 注册期按 `OUT` 静态类型计算一次：内置 `error`（含别名 `type MyErr = error`）、实现 `error` 的接口类型（如定义接口 `type MyErr error`、嵌入 `error` 的自定义接口，或单方法 `interface{ Error() string }`）以及 `*Error` 均走错误通道；其余具体类型（即使实现 `error`）一律按数据处理。
 
 ### 4.2 `Format[T, M]` 与 `Result[T]`
 
@@ -150,11 +150,11 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 - `Media` 接口公开，业务方可自定义具名格式（如 `type CSV[T ~string | ~[]byte] = mie.Format[T, fmtCSV]`）。
 - `Format` 仅通过一行 double-dispatch 私有方法 `sendPtr`/`sendValue` 回调 `c.sendFormat(r)`；`sendFormat` 直接回流 `c.sendAny(r.Data, r.Media(), isRaw)`，载体只拆包一次且编码语义与直接返回 `T` 完全一致。
 - `Format` 不实现 `error`：接口值不能赋给结构体类型，`return res` 在 `OUT = error` 的函数里编译不过。
-- 错误路由在 `ctxHandler` 注册期按 `OUT` 的静态类型决定（`error`、自定义错误接口或 `*Error`），`Send` 只负责数据与 `Format` 拆包。
+- 错误路由在 `handlerFn` 注册期按 `OUT` 的静态类型决定（`error`、自定义错误接口或 `*Error`），`Send` 只负责数据与 `Format` 拆包。
 
 ### 4.3 `Send` 判定顺序
 
-错误在进入 `Send` 之前已经分流：`ctxHandler` 在注册期按 `OUT` 的静态类型判定 `isErr`，命中的直接 `return nilErr(err)` 交回链，不经过这里。所以 `Send` 只处理数据。
+错误在进入 `Send` 之前已经分流：`handlerFn` 在注册期按 `OUT` 的静态类型判定 `isErr`，命中的直接 `return nilErr(err)` 交回链，不经过这里。所以 `Send` 只处理数据。
 
 1. `v == nil`（`c.Send(nil)` 或 nil 接口值）：不写 body。
 2. `ptrCarrier` / `carrier` 载体（`*Format`、`Format`）：经 `sendFormat` 先判 `r == nil`；再经 `nilErr(r.Err)` 清洗判错，非 nil 直接交回链（状态码与头丢弃）；确认无错后先写 `Headers` 再设 `Status`，随后直接进入 `sendAny(r.Data, r.Media(), isRaw)`（不再二次拆包），`r.Data` 为无类型 `nil` 时不写 body。
@@ -164,8 +164,8 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 
 拆包细节：未导出方法 `sendPtr`/`sendValue` 让包外类型无法满足 `ptrCarrier`/`carrier`，撞名的 `Media()` 不算。指针载体先走 `ptrCarrier` 避开值接收者解引用 `nil` 指针 panic 与整结构体拷贝；值载体走 `carrier` 兼容。第 3 步排在拆包之后，`Format` 里的错误不会被 204/205/304 吞掉。
 
-- 精确 `string`/`[]byte` 走 `isRaw` 零装箱直入 `sendAny`；普通值不命中载体直接进入 `sendAny`；`ctxHandler` 在注册期缓存 `isErr` 布尔值，无输入 `struct{}` 仍每请求按静态类型判定 `xtype.Is`。
-- `OUT = T` 里直接调 `c.Send` 写完再返回值会写两遍 body；一行链式设置用 `return c.Out(v)`，`Out` 只返回该值，发送由 `ctxHandler` 统一完成。直接用 `c.W` 写也一样绕不过重复写。
+- 精确 `string`/`[]byte` 走 `isRaw` 零装箱直入 `sendAny`；普通值不命中载体直接进入 `sendAny`；`handlerFn` 在注册期缓存 `isErr` 布尔值，无输入 `struct{}` 仍每请求按静态类型判定 `xtype.Is`。
+- `OUT = T` 里直接调 `c.Send` 写完再返回值会写两遍 body；一行链式设置用 `return c.Out(v)`，`Out` 只返回该值，发送由 `handlerFn` 统一完成。直接用 `c.W` 写也一样绕不过重复写。
 - 钩子返回值契约：`ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 的返回值由用户写出，框架不替它归一；必须是 nil 或真实错误，typed nil 会在 `writeError` 解引用时 panic。自己写响应时返回 `c.Send(v)` 的结果（成功即 nil）；写后再返错按 4.5 只记日志不再写入响应体。
 
 ### 4.4 编码细节
@@ -191,7 +191,7 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 ### 4.5 错误出口
 
 - handler error 与 bind error 均交给 `Config.ErrorHandler`，最终由 `writeError` 写响应（唯一错误出口）；未提交时固定 `text/plain; charset=utf-8` 加 `nosniff`，并清理冲突表示层头（`416` 保留 `Content-Range`，`204/205/304` 无 body）。
-- panic 走 `Config.RecoverHandler`（未提交时进入钩子前按头名清理 16 个响应头）；404/405 走 `NoMatchHandler`；响应已提交后再返回错误只记日志不再写出。
+- panic 走 `Config.RecoverHandler`（未提交时进入钩子前按头名清理 16 个响应头）；未匹配 404/405 先走根 `App.Use` 中间件（根中间件返错仍走 `ErrorHandler`），放行且未提交时走 `NoMatchHandler`（钩子错误不回流根中间件，经独立通道跳过 `ErrorHandler` 直达 `finish`/`writeError`）；响应已提交后再返回错误只记日志不再写出。
 - `*mie.Error` 根因包装（`Wrap`/`Unwrap`/`Is`）、冲突头清理明细与访问日志 `cause` 剥壳规则详见 [design-error.md](design-error.md)。
 
 ## 5. 应用上下文（TypedRouter）
