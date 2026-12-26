@@ -69,7 +69,7 @@
 
 ## 路由注册、中间件分层与未匹配链路
 
-路由组织基于 `Router` 树（`router.go`），支持 `App.Use` 挂载根中间件、`Router.Group` 派生子路由分组，以及 `Get`/`Post`/`Put`/`Patch`/`Delete` 与 `Handle` 注册处理器。中间件切片在 `Router.Group` 和 `Router.Handle` 时刻做快照拷贝，路由注册完成后形成不可变的 `route.chain`，运行期不再拼接切片或加锁。
+路由组织基于 `Router` 树（`router.go`），支持 `App.Use` 挂载根中间件、`Router.Group` 派生子路由分组，以及 `Get`/`Post`/`Put`/`Patch`/`Delete`/`Query` 与 `Handle` 注册处理器。中间件切片在 `Router.Group` 和 `Router.Handle` 时刻做快照拷贝，路由注册完成后形成不可变的 `route.chain`，运行期不再拼接切片或加锁。
 
 ### 根中间件类型约束与未匹配链构造
 

@@ -19,7 +19,7 @@
 - 组的中间件是创建时的快照：父组之后 `Use` 不影响已建组，子组 `Use` 不影响兄弟。
 - 根 `App.Use` 覆盖之后注册的已匹配路由与未匹配 404/405 请求（`ServeMux` 原生规范化 301/307 重定向不经过根中间件），`IN` 只允许 `struct{}`，传入非 `struct{}` 在注册期直接 panic。`Group` 上声明非 `struct{}` 的中间件 `IN` 时，在注册期与本层之后每条路由（含无输入）比对，不一致 panic；子组是新的注册面，不继承这条约束。
 - 路由的 `IN` 与 `OUT` 在注册时校验：`IN` 字段类型非法 panic；`IN`、`OUT` 均只允许 `T` 或 `*T`，`**T` 是声明错误；`OUT` 声明表内固定媒体（如 `*TOML[T]`）但未配置 `Encode` 时注册期直接 panic。
-- 只写五个动词。`ServeMux` 让 GET 隐式匹配 HEAD（405 的 `Allow` 本身就是 `GET, HEAD`），不需要 `Head`。
+- 只写六个动词（含 RFC 10008 `Query`）。`ServeMux` 让 GET 隐式匹配 HEAD（405 的 `Allow` 本身就是 `GET, HEAD`），不需要 `Head`。
 - 未注册的 OPTIONS（及其他未匹配 404/405）会先经过根 `App.Use` 中间件，CORS 预检可在根中间件直接接管；全部根中间件放行且响应未提交时，才在链尾还原 405 与 `Allow` 并落进 `NoMatchHandler` 或原生 405。其余方法（`PROPFIND` 这类）用 `Handle`。
 - 处理器形状 `HandlerFunc[IN, OUT any] func(c *Ctx, in IN) OUT`，中间件同形（`Use[IN, OUT any]`，推荐 `OUT = error`）。
 - `OUT` 必须是类型参数。Go 函数类型不协变，写成 `func(c *Ctx, in IN) any` 后 `func(...) string` 赋不进去，推断失效。

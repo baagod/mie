@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/baagod/mie/internal/bind"
+	"github.com/baagod/mie/internal/xhttp"
 )
 
 // route 是注册期固化的只读路由元数据，跨并发请求共享。
@@ -110,6 +111,11 @@ func (r *Router) Patch[IN, OUT any](pattern string, h HandlerFunc[IN, OUT]) *Rou
 // Delete 注册 DELETE 路由
 func (r *Router) Delete[IN, OUT any](pattern string, h HandlerFunc[IN, OUT]) *Router {
 	return r.Handle(http.MethodDelete, pattern, h)
+}
+
+// Query 注册 QUERY 路由（RFC 10008）
+func (r *Router) Query[IN, OUT any](pattern string, h HandlerFunc[IN, OUT]) *Router {
+	return r.Handle(xhttp.MethodQuery, pattern, h)
 }
 
 // Handle 校验非空且不含空格/Tab 的方法、中间件输入与 IN 的绑定声明，然后把链注册到 ServeMux。

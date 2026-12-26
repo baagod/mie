@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/baagod/mie/internal/xhttp"
 )
 
 func routerOK(*Ctx, struct{}) error { return nil }
@@ -410,4 +412,35 @@ func TestHandlePanicsOnEmptyMethod(t *testing.T) {
 			New().Handle(method, "/users", routerOK)
 		})
 	}
+}
+
+func TestQueryRoute(t *testing.T) {
+	type searchIn struct {
+		Keyword string `json:"keyword" form:"keyword"`
+	}
+
+	r := New()
+	r.Query("/search", func(_ *Ctx, in searchIn) string {
+		return in.Keyword
+	})
+
+	t.Run("json body", func(t *testing.T) {
+		req := httptest.NewRequest(xhttp.MethodQuery, "/search", strings.NewReader(`{"keyword":"mie"}`))
+		req.Header.Set("Content-Type", MIMEJSON)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != "mie" {
+			t.Fatalf("QUERY json: status = %d, body = %q", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("form body", func(t *testing.T) {
+		req := httptest.NewRequest(xhttp.MethodQuery, "/search", strings.NewReader("keyword=cors"))
+		req.Header.Set("Content-Type", MIMEFormURLEncoded)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != "cors" {
+			t.Fatalf("QUERY form: status = %d, body = %q", rec.Code, rec.Body.String())
+		}
+	})
 }

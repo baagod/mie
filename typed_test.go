@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/baagod/mie/internal/xhttp"
 	"testing/fstest"
 )
 
@@ -337,7 +339,7 @@ func TestTypedRouterHandleCustomMethod(t *testing.T) {
 	}
 }
 
-// 五个动词必须各自注册到对应方法：写错一个，那条请求会掉进 405。
+// 六个动词必须各自注册到对应方法：写错一个，那条请求会掉进 405。
 func TestTypedRouterVerbs(t *testing.T) {
 	r := New()
 	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
@@ -352,9 +354,10 @@ func TestTypedRouterVerbs(t *testing.T) {
 	app.Put("/verb", h)
 	app.Patch("/verb", h)
 	app.Delete("/verb", h)
+	app.Query("/verb", h)
 
 	for _, method := range []string{
-		http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete,
+		http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, xhttp.MethodQuery,
 	} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(method, "/verb", nil))

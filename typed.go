@@ -3,6 +3,8 @@ package mie
 import (
 	"io/fs"
 	"net/http"
+
+	"github.com/baagod/mie/internal/xhttp"
 	"reflect"
 )
 
@@ -81,7 +83,12 @@ func (r *TypedRouter[C]) Delete[IN, OUT any](pattern string, h TypedHandler[C, I
 	return r.Handle(http.MethodDelete, pattern, h)
 }
 
-// Handle 注册任意方法：五个动词之外的（PROPFIND 这类）走这里
+// Query 注册 QUERY 路由（RFC 10008）
+func (r *TypedRouter[C]) Query[IN, OUT any](pattern string, h TypedHandler[C, IN, OUT]) *TypedRouter[C] {
+	return r.Handle(xhttp.MethodQuery, pattern, h)
+}
+
+// Handle 注册任意方法：六个动词之外的（PROPFIND 这类）走这里
 func (r *TypedRouter[C]) Handle[IN, OUT any](method, pattern string, h TypedHandler[C, IN, OUT]) *TypedRouter[C] {
 	r.r.Handle(method, pattern, typedHandler(r.key, r.factory, h))
 	return r

@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/baagod/mie/internal/xhttp"
 )
 
 type countingBody struct {
@@ -728,4 +730,46 @@ func TestDecodeGetIgnoresURLEncodedBody(t *testing.T) {
 	if readCalled || v.A != "" {
 		t.Fatalf("readCalled=%v A=%q, want false and empty", readCalled, v.A)
 	}
+}
+
+func TestDecodeQueryMethodFormBody(t *testing.T) {
+	type in struct {
+		A string `form:"a"`
+	}
+
+	t.Run("reuses non-empty r.PostForm for QUERY without calling Body", func(t *testing.T) {
+		req := httptest.NewRequest(xhttp.MethodQuery, "/", nil)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.PostForm = url.Values{"a": {"from-postform"}}
+		var bodyCalled bool
+		fc := FormCache{Body: func() ([]byte, error) {
+			bodyCalled = true
+			return []byte("a=from-body"), nil
+		}}
+		var v in
+		if err := Decode(req, &v, &fc, nil); err != nil {
+			t.Fatalf("Decode = %v", err)
+		}
+		if bodyCalled || v.A != "from-postform" {
+			t.Fatalf("bodyCalled=%v A=%q, want false and from-postform", bodyCalled, v.A)
+		}
+	})
+
+	t.Run("QUERY body survives prior r.ParseForm call", func(t *testing.T) {
+		req := httptest.NewRequest(xhttp.MethodQuery, "/?other=1", strings.NewReader("a=after-parseform"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if err := req.ParseForm(); err != nil {
+			t.Fatalf("ParseForm = %v", err)
+		}
+		fc := FormCache{Body: func() ([]byte, error) {
+			return []byte("a=after-parseform"), nil
+		}}
+		var v in
+		if err := Decode(req, &v, &fc, nil); err != nil {
+			t.Fatalf("Decode = %v", err)
+		}
+		if v.A != "after-parseform" {
+			t.Fatalf("A = %q, want after-parseform", v.A)
+		}
+	})
 }

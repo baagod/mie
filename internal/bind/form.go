@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+
+	"github.com/baagod/mie/internal/xhttp"
 )
 
 // multipartMemory = 32MiB：传给 ParseMultipartForm 的 maxMemory，也是 multipart 文件部分驻留内存的上限。
@@ -207,17 +209,19 @@ func (c *FormCache) parseForm(r *http.Request) error {
 		c.f.err = r.ParseMultipartForm(multipartMemory)
 		c.f.m = r.PostForm
 	case "application/x-www-form-urlencoded":
-		switch {
-		case r.PostForm != nil:
-			c.f.m = r.PostForm
-		case r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch:
-		case c.Body == nil:
-			c.f.err = r.ParseForm()
-			c.f.m = r.PostForm
-		default:
-			var b []byte
-			if b, c.f.err = c.Body(); c.f.err == nil && len(b) > 0 {
-				c.f.err = c.f.parse(string(b))
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, xhttp.MethodQuery:
+			switch {
+			case r.PostForm != nil && (r.Method != xhttp.MethodQuery || len(r.PostForm) > 0):
+				c.f.m = r.PostForm
+			case c.Body != nil:
+				var b []byte
+				if b, c.f.err = c.Body(); c.f.err == nil && len(b) > 0 {
+					c.f.err = c.f.parse(string(b))
+				}
+			case r.Method != xhttp.MethodQuery:
+				c.f.err = r.ParseForm()
+				c.f.m = r.PostForm
 			}
 		}
 	}
