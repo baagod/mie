@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/baagod/mie/internal/xhttp"
+	"github.com/baagod/mie/internal/xtype"
 )
 
 type countingBody struct {
@@ -438,7 +439,7 @@ func TestKVBagQueryParamLimit(t *testing.T) {
 	_ = pooled.parse(strings.Repeat("&", maxQueryParams))
 	pooled = pooled.reset()
 	for i, item := range pooled.kv[:cap(pooled.kv)] {
-		if item.k != "" || item.v != "" {
+		if item.Key != "" || item.Val != "" {
 			t.Fatalf("pooled backing array[%d] = %+v, want zeroed", i, item)
 		}
 	}
@@ -570,7 +571,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 
 	// kv 与 vals 是同一条池边界：超上限的缓冲不留在池里，与上面的 vals 用例对称。
 	t.Run("drops oversized kv buffer", func(t *testing.T) {
-		c := FormCache{q: kvBag{kv: make([]kv, 0, maxPoolableCap+1)}}
+		c := FormCache{q: kvBag{kv: make([]xtype.KV[string, string], 0, maxPoolableCap+1)}}
 		reset := c.Reset()
 		if cap(reset.q.kv) != 0 {
 			t.Fatalf("cap(reset.q.kv) = %d, want 0", cap(reset.q.kv))
@@ -579,7 +580,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 
 	t.Run("retains buffers at exact maxPoolableCap", func(t *testing.T) {
 		c := FormCache{
-			q:    kvBag{kv: make([]kv, 0, maxPoolableCap)},
+			q:    kvBag{kv: make([]xtype.KV[string, string], 0, maxPoolableCap)},
 			vals: make([]string, 0, maxPoolableCap),
 		}
 		reset := c.Reset()
@@ -605,7 +606,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 			t.Fatalf("reset.vals len/cap = %d/%d, want 0 in [%d,%d]", len(reset.vals), cap(reset.vals), maxPoolablePairs, maxPoolableCap)
 		}
 		for i, p := range reset.q.kv[:cap(reset.q.kv)] {
-			if p != (kv{}) {
+			if p != (xtype.KV[string, string]{}) {
 				t.Fatalf("reset.q.kv[%d] = %+v, want zero", i, p)
 			}
 		}

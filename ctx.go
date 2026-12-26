@@ -17,13 +17,8 @@ import (
 	"time"
 
 	"github.com/baagod/mie/internal/bind"
+	"github.com/baagod/mie/internal/xtype"
 )
-
-// boundSlot 是 Bind 缓存槽：key 是 IN 的类型身份，同一 IN 每请求只解码一次。
-type boundSlot struct {
-	key reflect.Type
-	val any
-}
 
 // reqBody 缓存 Body 读取结果（字节与错误同存，保证重复调用一致）：未读时 b 与 err 均为 nil；
 // buf 跨请求复用（上限 preallocBody+1），pooled 表示 b 与 buf 共享底层数组，需留存时由 Body(true) 克隆脱离。
@@ -44,9 +39,9 @@ type Ctx struct {
 	index int
 
 	// 跨请求复用容器与缓存（与 release() 保留项一一对应）
-	store map[any]any // 用户键值：只由 Set/Get 读写
-	bound []boundSlot // Bind 缓存：同一 IN 每请求只解码一次
-	typed []typedSlot // TypedRouter 上下文：每层一个
+	store map[any]any                   // 用户键值：只由 Set/Get 读写
+	bound []xtype.KV[reflect.Type, any] // Bind 缓存：同一 IN 每请求只解码一次
+	typed []xtype.KV[*int, any]         // TypedRouter 上下文：每层一个
 	body  reqBody
 	form  bind.FormCache
 
@@ -111,8 +106,8 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 
 	typeIn := reflect.TypeFor[IN]()
 	for _, s := range c.bound {
-		if s.key == typeIn {
-			*in = s.val.(IN)
+		if s.Key == typeIn {
+			*in = s.Val.(IN)
 			return
 		}
 	}
@@ -132,7 +127,7 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 	}
 
 	if c.index < c.route.len()-1 {
-		c.bound = append(c.bound, boundSlot{key: typeIn, val: *in})
+		c.bound = append(c.bound, xtype.KV[reflect.Type, any]{Key: typeIn, Val: *in})
 	}
 
 	return

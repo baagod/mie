@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/baagod/mie/internal/xhttp"
+	"github.com/baagod/mie/internal/xtype"
 )
 
 // multipartMemory = 32MiB：传给 ParseMultipartForm 的 maxMemory，也是 multipart 文件部分驻留内存的上限。
@@ -21,12 +22,9 @@ const (
 	maxQueryParams   = 10000 // 与 net/url.ParseQuery 的默认参数上限一致
 )
 
-// kv 表示扁平参数表中的单个键值对。
-type kv struct{ k, v string }
-
-// kvBag 表示一组惰性解析的键值对：小请求走扁平 []kv，大请求或外部 map 走 url.Values。
+// kvBag 表示一组惰性解析的键值对：小请求走扁平 []xtype.KV[string, string]，大请求或外部 map 走 url.Values。
 type kvBag struct {
-	kv   []kv
+	kv   []xtype.KV[string, string]
 	m    url.Values
 	err  error
 	done bool
@@ -79,11 +77,11 @@ func (b *kvBag) parse(raw string) (err error) {
 		if b.m != nil {
 			b.m[k] = append(b.m[k], v)
 		} else if len(b.kv) < maxPoolablePairs {
-			b.kv = append(b.kv, kv{k, v})
+			b.kv = append(b.kv, xtype.KV[string, string]{Key: k, Val: v})
 		} else {
 			m := make(url.Values, maxPoolablePairs)
 			for _, p := range b.kv {
-				m[p.k] = append(m[p.k], p.v)
+				m[p.Key] = append(m[p.Key], p.Val)
 			}
 			m[k] = append(m[k], v)
 			b.m, b.kv = m, nil
@@ -102,8 +100,8 @@ func (b *kvBag) lookup(name string, buf *[]string) ([]string, bool) {
 
 	ss := (*buf)[:0]
 	for _, p := range b.kv {
-		if p.k == name {
-			ss = append(ss, p.v)
+		if p.Key == name {
+			ss = append(ss, p.Val)
 		}
 	}
 
