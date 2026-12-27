@@ -2,6 +2,24 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.24.0] - 2026-12-27
+
+### Added
+
+- **新增独立子包 `github.com/baagod/mie/middleware/cors`，提供零依赖 CORS 跨域中间件。** 全包仅导出 `Config` 与 `New` 2 个符号，须挂载在根 `App.Use` 上以覆盖未匹配 404/405 与 `OPTIONS` 预检请求（与 `middleware/csrf` 共用时须将 `cors` 挂在 `csrf` 外层）。`AllowOrigins` 与 `AllowOriginFunc` 至少配置其一，空配置或违背凭证安全不变量（`AllowCredentials: true` 时在 `AllowOrigins`、`AllowMethods`、`AllowHeaders`、`ExposeHeaders` 中使用 `"*"`，或将 `"*"` 与其他来源及 `AllowOriginFunc` 混配）在启动期直接 panic。`AllowOrigins` 支持独占 `"*"`（仅非凭证模式，按 Fetch §4.9 放行 `Origin: null`）、精确来源以及 `http(s)://*.` 单级与 `http(s)://**.` 多级子域通配（与 `middleware/csrf` 共用底层来源校验，基础域名须为小写）；静态白名单优先短路，`AllowOriginFunc` 对空 `Origin` 与 `"null"` 不触发。
+- **CORS 预检与实际请求按 Fetch 规范严格处理头信息与缓存隔离。** 预检命中后直接返回 `204 No Content`，拒绝多值 `Origin`、多值或空 `Access-Control-Request-Method` 以及超过 64 项的 `Access-Control-Request-Headers`；`AllowMethods` 留空默认放行 7 方法（`GET`、`HEAD`、`POST`、`PUT`、`PATCH`、`DELETE`、`QUERY`）；`AllowHeaders` 为 `"*"` 时默认不放行 `Authorization`，需显式同时列出 `"Authorization"` 才输出 `*, Authorization`；`MaxAge` 为 0 不输出、负数输出 `"0"` 禁止缓存、正数输出对应秒数。静态 `"*"` 来源不写 `Vary: Origin` 以保持 CDN 共享缓存友好；非通配来源对非 `OPTIONS` 请求自动补齐 `Vary: Origin`（避免重复写入，并保留 `AllowOriginFunc` 中追加的 `Vary`），同时采用单次批量切片与三索引切分写入响应头以隔离跨请求共享。
+- **CORS 有意取舍与边界。** 启动期仅校验安全不变量、来源通配结构与空串项，不做大小写规范化或 RFC token 字符清洗；不提供运行期可变策略对象或自定义预检拒绝状态码（预检不通过时按 Fetch 规范返回无 CORS 头的 `204`）。
+- **新增 RFC 10008 `QUERY` 路由方法与表单体绑定支持。** `Router.Query` 与 `TypedRouter.Query` 可直接注册带请求体的 `QUERY` 路由；`application/x-www-form-urlencoded` 表单绑定在 `QUERY` 请求下支持读取请求体，且仅在 `r.PostForm` 非空时复用预解析结果，避免标准库 `r.ParseForm()` 为非 `POST`/`PUT`/`PATCH` 初始化的空 map 遮蔽实际请求体。
+
+### Changed
+
+- **开源协议从 MIT 切换为 Apache-2.0。** 根目录 `LICENSE` 已替换为 Apache License 2.0，提供明确的专利授权与贡献条款。
+- **内置编解码器查找与 Cookie 值字节校验切换为零哈希热路径。** `Codecs` 移除运行期 `map[string]Codec`，改为编译期常量 `switch` 查找（零哈希、零堆分配）；Cookie 值字节合法性校验改用 256 字节查表替代多分支判断。
+
+### Fixed
+
+- **`middleware/csrf` 依 RFC 10008 默认放行安全方法 `QUERY`。** Go 标准库 `http.CrossOriginProtection` 目前仅将 `GET`、`HEAD`、`OPTIONS` 视为安全方法，导致合法的跨源 `QUERY` 请求被拦截返回 403。现在 `csrf.New` 在调用标准库校验前直接放行 `QUERY` 方法。
+
 ## [0.23.0] - 2026-12-25
 
 **破坏性变更：根 `App.Use` 禁止声明非 `struct{}` 输入类型，且未匹配 404/405 请求改为经过根 `App.Use` 中间件。** 此前根 `App.Use` 允许绑定具体输入 `IN` 且未匹配请求直接跳过所有中间件。现在在根 `App` 上调用 `App.Use` 传入非 `struct{}` 的 `IN` 时注册期直接 panic，未命中路由的 404/405（含未注册方法的 `OPTIONS` 预检）统一先经过根 `App.Use` 链（若将 `middleware/csrf` 挂在根 `App.Use` 上也会经过，此时 `c.Pattern()` 为空串）。迁移：将依赖强类型 `IN` 绑定或仅面向已匹配业务路由的中间件（如业务鉴权、租户加载）移至 `Router.Group` 上挂载；根 `App.Use` 仅保留 `IN = struct{}` 的应用级横切中间件（如 CORS、限流、安全头、日志与链路追踪）。
