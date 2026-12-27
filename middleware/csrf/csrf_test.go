@@ -21,6 +21,7 @@ func newApp(t *testing.T, cfg mie.Config, csrfCfg ...csrf.Config) *mie.App {
 	a.Use(csrf.New(csrfCfg...))
 	a.Get("/items", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
 	a.Handle(http.MethodOptions, "/items", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
+	a.Query("/items", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
 	a.Post("/items", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
 	a.Post("/webhooks/stripe", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
 	a.Post("/webhooks/{provider}", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
@@ -53,6 +54,7 @@ func TestDefaultAllow(t *testing.T) {
 		{"cross-site GET", http.MethodGet, map[string]string{"Sec-Fetch-Site": "cross-site"}},
 		{"cross-site HEAD", http.MethodHead, map[string]string{"Sec-Fetch-Site": "cross-site"}},
 		{"cross-site OPTIONS", http.MethodOptions, map[string]string{"Sec-Fetch-Site": "cross-site"}},
+		{"cross-site QUERY", "QUERY", map[string]string{"Sec-Fetch-Site": "cross-site"}},
 		{"same-origin POST", http.MethodPost, map[string]string{"Sec-Fetch-Site": "same-origin"}},
 		{"sec-fetch-site none POST", http.MethodPost, map[string]string{"Sec-Fetch-Site": "none"}},
 		{"non-browser POST", http.MethodPost, nil},
