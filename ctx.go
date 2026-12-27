@@ -17,13 +17,8 @@ import (
 	"time"
 
 	"github.com/baagod/mie/internal/bind"
+	"github.com/baagod/mie/internal/xtype"
 )
-
-// boundSlot 是 Bind 缓存槽：key 是 IN 的类型身份，同一 IN 每请求只解码一次。
-type boundSlot struct {
-	key reflect.Type
-	val any
-}
 
 // reqBody 缓存 Body 读取结果（字节与错误同存，保证重复调用一致）：未读时 b 与 err 均为 nil；
 // buf 跨请求复用（上限 preallocBody+1），pooled 表示 b 与 buf 共享底层数组，需留存时由 Body(true) 克隆脱离。
@@ -44,9 +39,9 @@ type Ctx struct {
 	index int
 
 	// 跨请求复用容器与缓存（与 release() 保留项一一对应）
-	store map[any]any // 用户键值：只由 Set/Get 读写
-	bound []boundSlot // Bind 缓存：同一 IN 每请求只解码一次
-	typed []typedSlot // TypedRouter 上下文：每层一个
+	store map[any]any                   // 用户键值：只由 Set/Get 读写
+	bound []xtype.KV[reflect.Type, any] // Bind 缓存：同一 IN 每请求只解码一次
+	typed []xtype.KV[*int, any]         // TypedRouter 上下文：每层一个，Key 为每次 WithContext 分配的层身份指针
 	body  reqBody
 	form  bind.FormCache
 
@@ -111,8 +106,8 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 
 	typeIn := reflect.TypeFor[IN]()
 	for _, s := range c.bound {
-		if s.key == typeIn {
-			*in = s.val.(IN)
+		if s.Key == typeIn {
+			*in = s.Val.(IN)
 			return
 		}
 	}
@@ -132,7 +127,7 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 	}
 
 	if c.index < c.route.len()-1 {
-		c.bound = append(c.bound, boundSlot{key: typeIn, val: *in})
+		c.bound = append(c.bound, xtype.KV[reflect.Type, any]{Key: typeIn, Val: *in})
 	}
 
 	return
@@ -435,10 +430,10 @@ func (c *Ctx) noMatchTail() (err error) {
 	}
 
 	mux := &c.W.mux
-	wh, code := c.W.Header(), http.StatusNotFound // 默认按 404 回落
+	wh, code, body := c.W.Header(), http.StatusNotFound, body404 // 默认按 404 回落
 
 	if allow := mux.allow; len(allow) > 0 { // 非空说明 ServeMux 原本判定为 405
-		code = http.StatusMethodNotAllowed
+		code, body = http.StatusMethodNotAllowed, body405
 		if _, ok := wh[HeaderAllow]; !ok { // 根中间件未预设 Allow 时写回暂存切片（零分配）
 			wh[HeaderAllow] = allow
 		}
@@ -452,9 +447,7 @@ func (c *Ctx) noMatchTail() (err error) {
 			wh[HeaderXContentTypeOptions] = mux.nosniff
 		}
 		c.W.status = code
-		if e := h(c); e != nil {
-			mux.noMatchErr = e // 独立通道直达 finish，不回流根中间件与 ErrorHandler。
-		}
+		mux.noMatchErr = h(c) // 独立通道直达 finish，不回流根中间件与 ErrorHandler。
 		return
 	}
 
@@ -463,11 +456,8 @@ func (c *Ctx) noMatchTail() (err error) {
 	delete(wh, HeaderContentLength)
 	wh[HeaderContentType] = mux.ct
 	wh[HeaderXContentTypeOptions] = mux.nosniff
-	if c.W.WriteHeader(code); code == http.StatusMethodNotAllowed {
-		_, _ = c.W.Write(body405)
-	} else {
-		_, _ = c.W.Write(body404)
-	}
+	c.W.WriteHeader(code)
+	_, _ = c.W.Write(body)
 
 	return
 }

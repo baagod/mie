@@ -7,6 +7,9 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+
+	"github.com/baagod/mie/internal/xhttp"
+	"github.com/baagod/mie/internal/xtype"
 )
 
 // multipartMemory = 32MiB：传给 ParseMultipartForm 的 maxMemory，也是 multipart 文件部分驻留内存的上限。
@@ -19,12 +22,9 @@ const (
 	maxQueryParams   = 10000 // 与 net/url.ParseQuery 的默认参数上限一致
 )
 
-// kv 表示扁平参数表中的单个键值对。
-type kv struct{ k, v string }
-
-// kvBag 表示一组惰性解析的键值对：小请求走扁平 []kv，大请求或外部 map 走 url.Values。
+// kvBag 表示一组惰性解析的键值对：小请求走扁平 []xtype.StrKV，大请求或外部 map 走 url.Values。
 type kvBag struct {
-	kv   []kv
+	kv   []xtype.StrKV
 	m    url.Values
 	err  error
 	done bool
@@ -77,11 +77,11 @@ func (b *kvBag) parse(raw string) (err error) {
 		if b.m != nil {
 			b.m[k] = append(b.m[k], v)
 		} else if len(b.kv) < maxPoolablePairs {
-			b.kv = append(b.kv, kv{k, v})
+			b.kv = append(b.kv, xtype.StrKV{Key: k, Val: v})
 		} else {
 			m := make(url.Values, maxPoolablePairs)
 			for _, p := range b.kv {
-				m[p.k] = append(m[p.k], p.v)
+				m[p.Key] = append(m[p.Key], p.Val)
 			}
 			m[k] = append(m[k], v)
 			b.m, b.kv = m, nil
@@ -100,8 +100,8 @@ func (b *kvBag) lookup(name string, buf *[]string) ([]string, bool) {
 
 	ss := (*buf)[:0]
 	for _, p := range b.kv {
-		if p.k == name {
-			ss = append(ss, p.v)
+		if p.Key == name {
+			ss = append(ss, p.Val)
 		}
 	}
 
@@ -207,17 +207,19 @@ func (c *FormCache) parseForm(r *http.Request) error {
 		c.f.err = r.ParseMultipartForm(multipartMemory)
 		c.f.m = r.PostForm
 	case "application/x-www-form-urlencoded":
-		switch {
-		case r.PostForm != nil:
-			c.f.m = r.PostForm
-		case r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch:
-		case c.Body == nil:
-			c.f.err = r.ParseForm()
-			c.f.m = r.PostForm
-		default:
-			var b []byte
-			if b, c.f.err = c.Body(); c.f.err == nil && len(b) > 0 {
-				c.f.err = c.f.parse(string(b))
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, xhttp.MethodQuery:
+			switch {
+			case r.PostForm != nil && (r.Method != xhttp.MethodQuery || len(r.PostForm) > 0):
+				c.f.m = r.PostForm
+			case c.Body != nil:
+				var b []byte
+				if b, c.f.err = c.Body(); c.f.err == nil && len(b) > 0 {
+					c.f.err = c.f.parse(string(b))
+				}
+			case r.Method != xhttp.MethodQuery:
+				c.f.err = r.ParseForm()
+				c.f.m = r.PostForm
 			}
 		}
 	}

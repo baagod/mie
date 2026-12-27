@@ -100,7 +100,7 @@ func TestContentTypeCachesParsedMediaType(t *testing.T) {
 // 若未来新增内置 codec 时漏加到 ContentType 的 switch，此处会直接失败。
 func TestContentTypeCodecEntriesAreBareMedia(t *testing.T) {
 	c := &Ctx{R: httptest.NewRequest(http.MethodGet, "/", nil)}
-	for media := range New().config.Codecs.entries {
+	for _, media := range mediaOffers {
 		got, _, err := mime.ParseMediaType(media)
 		if err != nil {
 			t.Errorf("codec 媒体 %q 解析失败：%v", media, err)

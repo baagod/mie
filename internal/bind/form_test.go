@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/baagod/mie/internal/xhttp"
+	"github.com/baagod/mie/internal/xtype"
 )
 
 type countingBody struct {
@@ -436,7 +439,7 @@ func TestKVBagQueryParamLimit(t *testing.T) {
 	_ = pooled.parse(strings.Repeat("&", maxQueryParams))
 	pooled = pooled.reset()
 	for i, item := range pooled.kv[:cap(pooled.kv)] {
-		if item.k != "" || item.v != "" {
+		if item.Key != "" || item.Val != "" {
 			t.Fatalf("pooled backing array[%d] = %+v, want zeroed", i, item)
 		}
 	}
@@ -568,7 +571,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 
 	// kv 与 vals 是同一条池边界：超上限的缓冲不留在池里，与上面的 vals 用例对称。
 	t.Run("drops oversized kv buffer", func(t *testing.T) {
-		c := FormCache{q: kvBag{kv: make([]kv, 0, maxPoolableCap+1)}}
+		c := FormCache{q: kvBag{kv: make([]xtype.StrKV, 0, maxPoolableCap+1)}}
 		reset := c.Reset()
 		if cap(reset.q.kv) != 0 {
 			t.Fatalf("cap(reset.q.kv) = %d, want 0", cap(reset.q.kv))
@@ -577,7 +580,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 
 	t.Run("retains buffers at exact maxPoolableCap", func(t *testing.T) {
 		c := FormCache{
-			q:    kvBag{kv: make([]kv, 0, maxPoolableCap)},
+			q:    kvBag{kv: make([]xtype.StrKV, 0, maxPoolableCap)},
 			vals: make([]string, 0, maxPoolableCap),
 		}
 		reset := c.Reset()
@@ -603,7 +606,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 			t.Fatalf("reset.vals len/cap = %d/%d, want 0 in [%d,%d]", len(reset.vals), cap(reset.vals), maxPoolablePairs, maxPoolableCap)
 		}
 		for i, p := range reset.q.kv[:cap(reset.q.kv)] {
-			if p != (kv{}) {
+			if p != (xtype.StrKV{}) {
 				t.Fatalf("reset.q.kv[%d] = %+v, want zero", i, p)
 			}
 		}
@@ -728,4 +731,59 @@ func TestDecodeGetIgnoresURLEncodedBody(t *testing.T) {
 	if readCalled || v.A != "" {
 		t.Fatalf("readCalled=%v A=%q, want false and empty", readCalled, v.A)
 	}
+}
+
+func TestDecodeQueryMethodFormBody(t *testing.T) {
+	type in struct {
+		A string `form:"a"`
+	}
+
+	t.Run("reuses non-empty r.PostForm for QUERY without calling Body", func(t *testing.T) {
+		req := httptest.NewRequest(xhttp.MethodQuery, "/", nil)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.PostForm = url.Values{"a": {"from-postform"}}
+		var bodyCalled bool
+		fc := FormCache{Body: func() ([]byte, error) {
+			bodyCalled = true
+			return []byte("a=from-body"), nil
+		}}
+		var v in
+		if err := Decode(req, &v, &fc, nil); err != nil {
+			t.Fatalf("Decode = %v", err)
+		}
+		if bodyCalled || v.A != "from-postform" {
+			t.Fatalf("bodyCalled=%v A=%q, want false and from-postform", bodyCalled, v.A)
+		}
+	})
+
+	t.Run("QUERY body survives prior r.ParseForm call", func(t *testing.T) {
+		req := httptest.NewRequest(xhttp.MethodQuery, "/?other=1", strings.NewReader("a=after-parseform"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if err := req.ParseForm(); err != nil {
+			t.Fatalf("ParseForm = %v", err)
+		}
+		fc := FormCache{Body: func() ([]byte, error) {
+			return io.ReadAll(req.Body)
+		}}
+		var v in
+		if err := Decode(req, &v, &fc, nil); err != nil {
+			t.Fatalf("Decode = %v", err)
+		}
+		if v.A != "after-parseform" {
+			t.Fatalf("A = %q, want after-parseform", v.A)
+		}
+	})
+
+	t.Run("QUERY with nil Body callback skips r.ParseForm", func(t *testing.T) {
+		req := httptest.NewRequest(xhttp.MethodQuery, "/", strings.NewReader("a=from-body"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		var fc FormCache
+		var v in
+		if err := Decode(req, &v, &fc, nil); err != nil {
+			t.Fatalf("Decode = %v", err)
+		}
+		if req.PostForm != nil {
+			t.Fatalf("req.PostForm = %v, want nil (must not call r.ParseForm)", req.PostForm)
+		}
+	})
 }

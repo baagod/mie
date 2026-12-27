@@ -4,17 +4,14 @@ import (
 	"io/fs"
 	"net/http"
 	"reflect"
+
+	"github.com/baagod/mie/internal/xhttp"
+	"github.com/baagod/mie/internal/xtype"
 )
 
 // TypedHandler 是 typed 面的处理器形状：第一个参数是应用上下文 C，IN 由请求绑定，OUT 渲染为响应。
 // 与 HandlerFunc 只差第一个参数由 *Ctx 换成 C，这两种处理器不能互相替换。
 type TypedHandler[C, IN, OUT any] func(C, IN) OUT
-
-// typedSlot 是 TypedRouter 上下文槽：key 是层实例身份，每个 Router.WithContext 一次 new(int)。
-type typedSlot struct {
-	key *int
-	val any
-}
 
 // TypedRouter 是带应用上下文的注册面：处理器的第一个参数是 C，而不是 *Ctx。
 // 它是 Router 的快照：Use、Group、WithContext 都只影响自身。
@@ -81,7 +78,12 @@ func (r *TypedRouter[C]) Delete[IN, OUT any](pattern string, h TypedHandler[C, I
 	return r.Handle(http.MethodDelete, pattern, h)
 }
 
-// Handle 注册任意方法：五个动词之外的（PROPFIND 这类）走这里
+// Query 注册 QUERY 路由（RFC 10008）
+func (r *TypedRouter[C]) Query[IN, OUT any](pattern string, h TypedHandler[C, IN, OUT]) *TypedRouter[C] {
+	return r.Handle(xhttp.MethodQuery, pattern, h)
+}
+
+// Handle 注册任意方法：六个动词之外的（PROPFIND 这类）走这里
 func (r *TypedRouter[C]) Handle[IN, OUT any](method, pattern string, h TypedHandler[C, IN, OUT]) *TypedRouter[C] {
 	r.r.Handle(method, pattern, typedHandler(r.key, r.factory, h))
 	return r
@@ -96,11 +98,11 @@ func (r *TypedRouter[C]) Static(pattern string, fsys fs.FS, file string, cfg ...
 // typedContext 取本次请求的 C：首次用到时由 factory 构造并缓存，整条请求链共享同一实例。
 func typedContext[C any](c *Ctx, key *int, factory func(*Ctx) C) C {
 	for _, s := range c.typed {
-		if s.key == key {
-			return s.val.(C)
+		if s.Key == key {
+			return s.Val.(C)
 		}
 	}
 	tc := factory(c)
-	c.typed = append(c.typed, typedSlot{key: key, val: tc})
+	c.typed = append(c.typed, xtype.KV[*int, any]{Key: key, Val: tc})
 	return tc
 }
