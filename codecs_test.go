@@ -239,8 +239,9 @@ func TestCodecsEntriesCoversEveryMedia(t *testing.T) {
 		f.resolve()
 
 		found := ""
-		for media, codec := range f.entries {
-			if codec.Encode == nil {
+		for _, media := range mediaOffers {
+			codec, ok := f.exact(media)
+			if !ok || codec.Encode == nil {
 				continue
 			}
 			if b, err := codec.Encode(nil); err == nil && string(b) == "marker" {

@@ -39,25 +39,49 @@ type Codecs struct {
 	// 条目必须是裸媒体类型（小写、不带参数），否则 New 会 panic。
 	Order []string
 
-	parsed  []string         // 由 New 填充的有序媒体名，运行时只读它。
-	entries map[string]Codec // 由 New 填充的媒体表，运行时只读它。
+	parsed []string // 由 New 填充的有序媒体名，运行时只读它。
+}
+
+// exact 按编译期常量字符串查内置编解码器，零哈希、零堆分配。
+func (c *Codecs) exact(media string) (Codec, bool) {
+	switch media {
+	case MIMEJSON:
+		return c.JSON, true
+	case MIMEXML:
+		return c.XML, true
+	case MIMETOML:
+		return c.TOML, true
+	case MIMEYAML:
+		return c.YAML, true
+	case MIMEMsgpack:
+		return c.Msgpack, true
+	case MIMEProtobuf:
+		return c.Protobuf, true
+	case MIMECBOR:
+		return c.CBOR, true
+	case MIMEBSON:
+		return c.BSON, true
+	default:
+		return Codec{}, false
+	}
 }
 
 // lookup 查媒体对应的编解码器条目：精确命中优先，未命中按 baseMedia 去参数、转小写，
 // 再按同 top-level 的结构化后缀（+json/+xml 等）回退到基类型。Accept 与 Content-Type 共用这条。
 func (c *Codecs) lookup(media string) (codec Codec, ok bool) {
-	if codec, ok = c.entries[media]; ok {
+	if codec, ok = c.exact(media); ok {
 		return codec, true
 	}
 
 	base := baseMedia(media)
-	if codec, ok = c.entries[base]; ok {
+	if codec, ok = c.exact(base); ok {
 		return codec, true
 	}
 
-	major, suffix := suffixMedia(base)
-	codec, ok = c.entries[major+suffix]
-	return
+	if major, suffix := suffixMedia(base); major != "" {
+		return c.exact(major + suffix)
+	}
+	return Codec{}, false
 }
 
 // decoder 复用 lookup：Content-Type 的通配符不在表里，直接 415，不会随机挑一个解码器。
@@ -80,14 +104,9 @@ func (c *Codecs) resolve() {
 	}
 
 	parsed := make([]string, 0, len(mediaOffers))
-	c.entries = map[string]Codec{
-		MIMEJSON: c.JSON, MIMEXML: c.XML, MIMETOML: c.TOML,
-		MIMEYAML: c.YAML, MIMEMsgpack: c.Msgpack, MIMEProtobuf: c.Protobuf,
-		MIMECBOR: c.CBOR, MIMEBSON: c.BSON,
-	}
 
 	for i, media := range c.Order {
-		codec, ok := c.entries[media]
+		codec, ok := c.exact(media)
 
 		if !ok {
 			panic("mie: Order lists unknown media " + media)
@@ -103,7 +122,7 @@ func (c *Codecs) resolve() {
 	}
 
 	for _, media := range mediaOffers {
-		if !slices.Contains(c.Order, media) && c.entries[media].Encode != nil {
+		if codec, _ := c.exact(media); !slices.Contains(c.Order, media) && codec.Encode != nil {
 			parsed = append(parsed, media)
 		}
 	}

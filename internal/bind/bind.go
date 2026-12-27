@@ -11,6 +11,16 @@ import (
 
 const maxCookies = 3000 // 对齐 net/http 默认 Cookie 数量上限（按分号分段计，含空段），防恶意超长头 DoS
 
+// validCookieByte 标记合法 Cookie 值字节（0x20..0x7e 排除 '"' 与 '\\'；';' 已在切分阶段剥离）。
+var validCookieByte = func() (t [256]bool) {
+	for c := 0x20; c < 0x7f; c++ {
+		if c != '"' && c != '\\' {
+			t[c] = true
+		}
+	}
+	return t
+}()
+
 var ErrNil = errors.New("bind: destination must be a non-nil pointer to IN")
 
 // Decode 把请求里的位置来源写进 in；in 必须是 *IN。
@@ -114,9 +124,9 @@ func (p *Plan) bindCookie(r *http.Request, out reflect.Value) (err error) {
 				if len(raw) > 1 && raw[0] == '"' && raw[len(raw)-1] == '"' {
 					raw = raw[1 : len(raw)-1]
 				}
-				// part 已按 ';' 切分，raw 数学上不可能含 ';'，无需重复判定。
+				// part 已按 ';' 切分，raw 数学上不可能含 ';'，查表做零分支合法性校验。
 				for _, b := range []byte(raw) {
-					if b < 0x20 || b >= 0x7f || b == '"' || b == '\\' {
+					if !validCookieByte[b] {
 						continue nextPart
 					}
 				}
