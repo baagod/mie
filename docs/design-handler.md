@@ -19,7 +19,7 @@
 - 组的中间件是创建时的快照：父组之后 `Use` 不影响已建组，子组 `Use` 不影响兄弟。
 - 根 `App.Use` 覆盖之后注册的已匹配路由与未匹配 404/405 请求（`ServeMux` 原生规范化 301/307 重定向不经过根中间件），`IN` 只允许 `struct{}`，传入非 `struct{}` 在注册期直接 panic。`Group` 上声明非 `struct{}` 的中间件 `IN` 时，在注册期与本层之后每条路由（含无输入）比对，不一致 panic；子组是新的注册面，不继承这条约束。
 - 路由的 `IN` 与 `OUT` 在注册时校验：`IN` 字段类型非法 panic；`IN`、`OUT` 均只允许 `T` 或 `*T`，`**T` 是声明错误；`OUT` 声明表内固定媒体（如 `*TOML[T]`）但未配置 `Encode` 时注册期直接 panic。
-- 只写五个动词。`ServeMux` 让 GET 隐式匹配 HEAD（405 的 `Allow` 本身就是 `GET, HEAD`），不需要 `Head`。
+- 只写六个动词（含 RFC 10008 `Query`）。`ServeMux` 让 GET 隐式匹配 HEAD（405 的 `Allow` 本身就是 `GET, HEAD`），不需要 `Head`。
 - 未注册的 OPTIONS（及其他未匹配 404/405）会先经过根 `App.Use` 中间件，CORS 预检可在根中间件直接接管；全部根中间件放行且响应未提交时，才在链尾还原 405 与 `Allow` 并落进 `NoMatchHandler` 或原生 405。其余方法（`PROPFIND` 这类）用 `Handle`。
 - 处理器形状 `HandlerFunc[IN, OUT any] func(c *Ctx, in IN) OUT`，中间件同形（`Use[IN, OUT any]`，推荐 `OUT = error`）。
 - `OUT` 必须是类型参数。Go 函数类型不协变，写成 `func(c *Ctx, in IN) any` 后 `func(...) string` 赋不进去，推断失效。
@@ -191,21 +191,16 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 ### 4.5 错误出口
 
 - handler error 与 bind error 均交给 `Config.ErrorHandler`，最终由 `writeError` 写响应（唯一错误出口）；未提交时固定 `text/plain; charset=utf-8` 加 `nosniff`，并清理冲突表示层头（`416` 保留 `Content-Range`，`204/205/304` 无 body）。
-- panic 走 `Config.RecoverHandler`（未提交时进入钩子前按头名清理 16 个响应头）；未匹配 404/405 先走根 `App.Use` 中间件（根中间件返错仍走 `ErrorHandler`），放行且未提交时走 `NoMatchHandler`（钩子错误不回流根中间件，经独立通道跳过 `ErrorHandler` 直达 `finish`/`writeError`）；响应已提交后再返回错误只记日志不再写出。
+- panic 走 `Config.RecoverHandler`（未提交时进入钩子前按头名清理 16 个响应头）；未匹配 404/405 的根中间件链路与 `NoMatchHandler` 派发规则见 [design-core.md](design-core.md)；响应已提交后再返回错误只记日志不再写出。
 - `*mie.Error` 根因包装（`Wrap`/`Unwrap`/`Is`）、冲突头清理明细与访问日志 `cause` 剥壳规则详见 [design-error.md](design-error.md)。
 
 ## 5. 应用上下文（TypedRouter）
 
-`WithContext[C]` 让处理器的第一个参数变为应用上下文 `*C`，绑定、协商、日志、恢复规则完全不变（实现见 `typed.go`）：
-
-- **结构与约束**：`C` 必须是结构体且直接或跨层指针嵌入 `*Ctx`（受 `[C mieCtxCarrier]` 编译期约束，值嵌入、命名字段包装与 `C = Ctx` 无法编译；跨层值嵌入在首次请求校验 `(*tc).mieCtx() == c` 时 panic）。
-- **懒执行与层键缓存**：工厂 `func(*Ctx) *C` 在链上首次用到 `C` 的位置执行，每请求最多跑一次，同层 typed 中间件与处理器共享同一实例；每层 `WithContext` 分配独立 `*int` 键，同类型多层派生互不串台。依赖的鉴权等普通中间件必须排在首个用到 `C` 的元素之前。
-- **中间件、快照与派生**：`TypedRouter.Use` 同时接受 `func(*Ctx, IN) OUT`（不构造 `C`）与 `func(*C, IN) OUT`（在本位置构造 `C`），其余形状注册期 panic；`WithContext` 与 `Group` 均取快照（复制前缀与中间件，不继承 `r.in` 约束）；`TypedRouter.WithContext[D](func(*C) *D)` 可继续派生更具体的上下文 `*D`，父上下文同请求复用。
-- **校验**：`factory == nil`、nil 处理器或非结构体 `C` 在注册期 panic；工厂返回 nil 或携带错误 `*Ctx` 在首次请求 panic。
+`WithContext[C]` 与 `TypedRouter[C]` 的类型约束、懒执行缓存键、快照语义与多层派生契约详见 [design-core.md](design-core.md)。
 
 ## 6. 客户端 IP 与反向代理信任
 
-零配置时 `c.IP()` 只返回 TCP 直连对端 `r.RemoteAddr` 的主机部分（默认安全，不信任任何代理头）；配置 `Config.TrustedProxies` 后按 `(Header, Proxies)` 顺序匹配，支持单值头、`X-Forwarded-For` 与 RFC 7239 `Forwarded`（从右向左剥离、遇非法项立即 fail-closed 回退 `peer`，结果按请求懒缓存在 `Ctx`）。完整契约、多层代理写法与 `Forwarded` 安全边界见 [design-ip.md](design-ip.md)。
+`c.IP()` 的默认安全回退、`Config.TrustedProxies` 规则与 `Forwarded` 解析边界详见 [design-ip.md](design-ip.md)。
 
 ## 7. 延后
 
