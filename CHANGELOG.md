@@ -2,6 +2,15 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.24.1] - 2026-12-28
+
+本版本为维护发布，无生产代码或公开 API 变更。
+
+### Changed
+
+- **更新项目 Logo、资源目录与 `README.md` 排版。** 新增 `assets/logo.svg` 与 `assets/logo-design.png`，并将性能基准图从 `docs/benchmark.png` 迁移至 `assets/benchmark.png`，同步更新 `README.md` 与 `docs/benchmark.md` 的图片引用路径。`README.md` 顶部改为居中 Logo 与徽章布局，文末“生产默认配置”由表格改为 5 条列表项。
+- **合并全仓测试文件并抽离公共测试辅助函数。** 将 11 个拆分测试文件合并至同模块测试文件，并在根包新增公共辅助文件 `testhelper_test.go`。全仓 `*_test.go` 由 46 个文件（19,850 行）减少至 36 个文件（17,039 行），净减 10 个文件、2,811 行。
+
 ## [0.24.0] - 2026-12-27
 
 ### Added
