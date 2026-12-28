@@ -1,6 +1,15 @@
-# mie 🏔️
-
-[![Go Reference](https://pkg.go.dev/badge/github.com/baagod/mie.svg)](https://pkg.go.dev/badge/github.com/baagod/mie) [![Go Version](https://img.shields.io/github/go-mod/go-version/baagod/mie)](go.mod) [![CI](https://github.com/baagod/mie/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/baagod/mie/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/baagod/mie)](LICENSE)
+<div align="center">
+   <h1>
+       <img src="assets/logo.svg" width="200" alt="mie"><br>
+       mie
+   </h1>
+   <p>
+       <a href="https://pkg.go.dev/github.com/baagod/mie"><img src="https://pkg.go.dev/badge/github.com/baagod/mie.svg" alt="Go Reference"></a>
+       <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/baagod/mie" alt="Go Version"></a>
+       <a href="https://github.com/baagod/mie/actions/workflows/ci.yml"><img src="https://github.com/baagod/mie/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+       <a href="LICENSE"><img src="https://img.shields.io/github/license/baagod/mie" alt="License"></a>
+   </p>
+</div>
 
 基于 Go 1.27.5+ 与标准库 `net/http` 的零外部依赖 HTTP 框架，通过单一泛型处理器签名 `func(*mie.Ctx, IN) OUT` 统一多源输入绑定、内容协商、错误处理与静态文件服务。
 
@@ -85,7 +94,7 @@ curl -s http://localhost:8080/hello/mie
 
 ## 性能基准
 
-![mie benchmarks](docs/benchmark.png)
+![mie benchmarks](assets/benchmark.png)
 
 测试环境为 Linux（Intel Xeon 6985P-C / Go 1.27.5 / `GOMAXPROCS=2`，关闭访问日志），覆盖 7 个目标 × 6 个场景（2026-12-27 实测）：
 
@@ -199,10 +208,8 @@ api.Use(func(c *mie.Ctx, in AuthIn) error {
 
 ## 生产默认配置
 
-| 项目 | 默认行为 | 调整方式 |
-|---|---|---|
-| 超时与关停 | `ReadHeader 5s`、`Read 10s`、`Write 15s`、`Idle 90s`；`SIGINT`/`SIGTERM` 最多等待 `8s` 排空 | `Config.Server`；SSE 或长响应在处理器开头调用 `c.W.SetWriteDeadline(time.Time{})` |
-| 请求体上限 | 非 multipart 默认 `1 MiB`，超限返回 `413` | `Config.MaxBodyBytes`（负值关闭）；multipart 在中间件中使用 `http.MaxBytesReader` |
-| 客户端 IP | `c.IP()` 默认仅返回 TCP 直连对端，不信任代理头 | `Config.TrustedProxies` 按 `(Header, Proxies)` 成对声明可信 CIDR |
-| 访问日志 | 默认 `slog` 文本格式写 stderr（`LevelTrace`），每请求自动记录 | `Config.Logger`（关闭日志传 `slog.New(slog.DiscardHandler)`） |
-| 错误与未匹配 | 错误原样交由默认错误写出、panic 记日志后返回 500、原生 404/405 | `Config.ErrorHandler`、`Config.RecoverHandler`、`Config.NoMatchHandler` |
+* **超时与关停**：`ReadHeader 5s`、`Read 10s`、`Write 15s`、`Idle 90s`，`SIGINT`/`SIGTERM` 最多排空 `8s`。通过 `Config.Server` 调整；SSE 等长响应在处理器开头调用 `c.W.SetWriteDeadline(time.Time{})`。
+* **请求体上限**：非 multipart 默认 `1 MiB`（超限 `413`），通过 `Config.MaxBodyBytes` 调整（负值关闭）；multipart 配合 `http.MaxBytesReader`。
+* **客户端 IP**：`c.IP()` 默认仅取 TCP 直连对端，不信任代理头；通过 `Config.TrustedProxies` 按 `(Header, Proxies)` 声明可信 CIDR。
+* **访问日志**：默认 `slog` 文本写 `stderr`（`LevelTrace`）；通过 `Config.Logger` 替换，关闭传 `slog.New(slog.DiscardHandler)`。
+* **错误与未匹配**：默认脱敏错误写出、panic 记日志返 `500`、原生 `404`/`405`；通过 `Config.ErrorHandler`、`Config.RecoverHandler`、`Config.NoMatchHandler` 接管。

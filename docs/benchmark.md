@@ -2,7 +2,7 @@
 
 一次性实测记录，不构成性能保证。环境：Linux（2 vCPU，Intel Xeon 6985P-C）、Go 1.27.5、`GOMAXPROCS=2`、10 轮轮转交错采样（预编译二进制，`benchtime=1s`，关闭访问日志）。
 
-![mie-benchmarks](benchmark.png)
+![mie-benchmarks](../assets/benchmark.png)
 
 ## 结论
 
