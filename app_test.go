@@ -3,6 +3,7 @@ package mie
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,8 +45,7 @@ func TestCtxReuseResetsState(t *testing.T) {
 		if i == 0 {
 			want = "one"
 		}
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/pool", nil))
+		rec := doGet(r, "/pool")
 		if got := rec.Body.String(); got != want {
 			t.Fatalf("request %d: body = %q, want %q", i, got, want)
 		}
@@ -77,14 +77,12 @@ func TestCtxReuseAfterPanic(t *testing.T) {
 		return c.Send("ok")
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panics", nil))
+	rec := doGet(r, "/panics")
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("panic request status = %d, want 500", rec.Code)
 	}
 
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/clean", nil))
+	rec = doGet(r, "/clean")
 	if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
 		t.Fatalf("after panic: status = %d, body = %q", rec.Code, rec.Body.String())
 	}
@@ -105,8 +103,7 @@ func TestCtxPoolNoDuplicateAfterRecoveredPanic(t *testing.T) {
 			return nil
 		})
 
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panic", nil))
+		rec := doGet(r, "/panic")
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("panic request status = %d, want 500", rec.Code)
 		}
@@ -114,7 +111,7 @@ func TestCtxPoolNoDuplicateAfterRecoveredPanic(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 2 {
 			wg.Go(func() {
-				r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/hold", nil))
+				doGet(r, "/hold")
 			})
 		}
 		first := <-entered
@@ -152,7 +149,7 @@ func TestCtxReuseAfterAbort(t *testing.T) {
 					t.Fatalf("panic = %v, want http.ErrAbortHandler", p)
 				}
 			}()
-			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/abort", nil))
+			doGet(r, "/abort")
 		}()
 	}
 
@@ -173,8 +170,7 @@ func TestRouteParam(t *testing.T) {
 		return nil
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/users/42", nil))
+	rec := doGet(r, "/users/42")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -189,8 +185,7 @@ func TestUnmatchedPathSkipsErrorHandler(t *testing.T) {
 	r := New(Config{ErrorHandler: func(_ *Ctx, err error) error { called = true; return err }})
 	r.Get("/health", func(*Ctx, struct{}) error { return nil })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", nil))
+	rec := doGet(r, "/nope")
 
 	if called {
 		t.Fatal("ErrorHandler called for unmatched path; want native 404")
@@ -205,41 +200,27 @@ func TestUnmatchedPathSkipsErrorHandler(t *testing.T) {
 
 func TestDefaultErrorHandlerWritesResponse(t *testing.T) {
 	r := New()
-	r.Get("/teapot", func(*Ctx, struct{}) error {
-		return NewError(http.StatusTeapot, "short and stout")
-	})
+	r.Get("/teapot", func(*Ctx, struct{}) error { return NewError(http.StatusTeapot, "short and stout") })
+	r.Get("/boom", func(*Ctx, struct{}) error { return errors.New("db down") })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/teapot", nil))
-
-	if rec.Code != http.StatusTeapot {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusTeapot)
-	}
-	if got := rec.Body.String(); got != "short and stout" {
-		t.Fatalf("body = %q, want %q", got, "short and stout")
-	}
-	if got := rec.Header().Get(HeaderContentType); got != MIMEText {
-		t.Fatalf("Content-Type = %q, want %q", got, MIMEText)
-	}
-	if got := rec.Header().Get(HeaderXContentTypeOptions); got != MIMEContentTypeNosniff {
-		t.Fatalf("X-Content-Type-Options = %q, want %q", got, MIMEContentTypeNosniff)
-	}
-}
-
-func TestDefaultErrorHandlerUnknownError(t *testing.T) {
-	r := New()
-	r.Get("/boom", func(*Ctx, struct{}) error {
-		return errors.New("db down")
-	})
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/boom", nil))
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
-	}
-	if got := rec.Body.String(); got != "db down" {
-		t.Fatalf("body = %q, want %q", got, "db down")
+	for _, tc := range []struct {
+		path string
+		code int
+		body string
+	}{
+		{"/teapot", http.StatusTeapot, "short and stout"},
+		{"/boom", http.StatusInternalServerError, "db down"},
+	} {
+		rec := doGet(r, tc.path)
+		if rec.Code != tc.code || rec.Body.String() != tc.body {
+			t.Fatalf("GET %s = (%d, %q), want (%d, %q)", tc.path, rec.Code, rec.Body.String(), tc.code, tc.body)
+		}
+		if got := rec.Header().Get(HeaderContentType); got != MIMEText {
+			t.Fatalf("GET %s Content-Type = %q, want %q", tc.path, got, MIMEText)
+		}
+		if got := rec.Header().Get(HeaderXContentTypeOptions); got != MIMEContentTypeNosniff {
+			t.Fatalf("GET %s X-Content-Type-Options = %q, want %q", tc.path, got, MIMEContentTypeNosniff)
+		}
 	}
 }
 
@@ -251,8 +232,7 @@ func TestWriteErrorKeepsWrittenResponse(t *testing.T) {
 		return errors.New("late failure")
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/partial", nil))
+	rec := doGet(r, "/partial")
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusCreated)
@@ -268,8 +248,7 @@ func TestWriteErrorSkipsBodyForNoContentStatuses(t *testing.T) {
 			r := New()
 			r.Get("/e", func(*Ctx, struct{}) error { return NewError(status, "no body") })
 
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/e", nil))
+			rec := doGet(r, "/e")
 
 			if rec.Code != status {
 				t.Fatalf("status = %d, want %d", rec.Code, status)
@@ -294,8 +273,7 @@ func TestErrorHandlerNilLeavesResponseUntouched(t *testing.T) {
 		return errors.New("handled elsewhere")
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/handled", nil))
+	rec := doGet(r, "/handled")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -305,88 +283,56 @@ func TestErrorHandlerNilLeavesResponseUntouched(t *testing.T) {
 	}
 }
 
-// 锁定：取消引起的错误不写响应体，状态记 499，访问日志仍记一条。
-func TestCanceledRequestWritesNoBody(t *testing.T) {
-	l, buf := testLogger()
-	r := New(Config{Logger: l})
-	r.Get("/canceled", func(*Ctx, struct{}) error {
-		return context.Canceled
-	})
+// 锁定：取消请求下未提交 499 无体、已提交流式沿用 200 分级、真实错误照常写 503。
+func TestCanceledRequestBehavior(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		h        func(*Ctx, struct{}) error
+		wantCode int
+		wantBody string
+		wantLogs []string
+	}{
+		{
+			name:     "uncommitted-499",
+			h:        func(*Ctx, struct{}) error { return context.Canceled },
+			wantCode: Status499ClientClosedRequest,
+			wantLogs: []string{"msg=access", "status=499", "level=INFO"},
+		},
+		{
+			name: "committed-keeps-level",
+			h: func(c *Ctx, _ struct{}) error {
+				c.W.WriteHeader(http.StatusOK)
+				_, _ = c.W.WriteString("chunk")
+				return context.Canceled
+			},
+			wantCode: http.StatusOK,
+			wantBody: "chunk",
+			wantLogs: []string{"level=DEBUG-4", "msg=access", "status=200", `error="context canceled"`},
+		},
+		{
+			name:     "real-error-keeps-status",
+			h:        func(*Ctx, struct{}) error { return NewError(http.StatusServiceUnavailable, "db down") },
+			wantCode: http.StatusServiceUnavailable,
+			wantBody: "db down",
+			wantLogs: []string{"status=503", "level=ERROR"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, buf := testLogger()
+			r := New(Config{Logger: l})
+			r.Get("/x", tc.h)
 
-	req := httptest.NewRequest(http.MethodGet, "/canceled", nil)
-	ctx, cancel := context.WithCancel(req.Context())
-	cancel()
-	req = req.WithContext(ctx)
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != Status499ClientClosedRequest {
-		t.Fatalf("status = %d, want %d", rec.Code, Status499ClientClosedRequest)
-	}
-	if rec.Body.Len() != 0 {
-		t.Fatalf("body = %q, want empty", rec.Body.String())
-	}
-	out := buf.String()
-	for _, want := range []string{"msg=access", "status=499", "level=INFO"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("日志 = %q，缺少 %q", out, want)
-		}
-	}
-}
-
-// 锁定：已提交的 200 流式响应遇到客户端取消时，访问日志沿用 200 的原分级，不升成 Error。
-func TestCanceledAfterCommittedResponseKeepsLevel(t *testing.T) {
-	l, buf := testLogger()
-	r := New(Config{Logger: l})
-	r.Get("/stream", func(c *Ctx, _ struct{}) error {
-		c.W.WriteHeader(http.StatusOK)
-		_, _ = c.W.WriteString("chunk")
-		return context.Canceled
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/stream", nil)
-	ctx, cancel := context.WithCancel(req.Context())
-	cancel()
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req.WithContext(ctx))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
-	}
-	if got := rec.Body.String(); got != "chunk" {
-		t.Fatalf("body = %q, want %q", got, "chunk")
-	}
-	out := buf.String()
-	for _, want := range []string{"level=DEBUG-4", "msg=access", "status=200", `error="context canceled"`} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("日志 = %q，缺少 %q", out, want)
-		}
-	}
-}
-
-// 锁定：取消时 handler 报的真实错误照常写，状态码保留给日志与指标。
-func TestCanceledRealErrorKeepsStatus(t *testing.T) {
-	l, buf := testLogger()
-	r := New(Config{Logger: l})
-	r.Get("/failed", func(*Ctx, struct{}) error {
-		return NewError(http.StatusServiceUnavailable, "db down")
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/failed", nil)
-	ctx, cancel := context.WithCancel(req.Context())
-	cancel()
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req.WithContext(ctx))
-
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
-	}
-	if !strings.Contains(rec.Body.String(), "db down") {
-		t.Fatalf("body = %q，want 错误文本", rec.Body.String())
-	}
-	if out := buf.String(); !strings.Contains(out, "status=503") || !strings.Contains(out, "level=ERROR") {
-		t.Fatalf("日志 = %q，want status=503、level=ERROR", out)
+			rec := doCanceledGet(r, "/x")
+			if rec.Code != tc.wantCode || rec.Body.String() != tc.wantBody {
+				t.Fatalf("status=%d body=%q, want %d %q", rec.Code, rec.Body.String(), tc.wantCode, tc.wantBody)
+			}
+			out := buf.String()
+			for _, want := range tc.wantLogs {
+				if !strings.Contains(out, want) {
+					t.Fatalf("日志 = %q，缺少 %q", out, want)
+				}
+			}
+		})
 	}
 }
 
@@ -404,26 +350,18 @@ func TestCanceledErrorSkipsErrorHandler(t *testing.T) {
 		return errors.New("boom")
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/canceled", nil)
-	ctx, cancel := context.WithCancel(req.Context())
-	cancel()
-	r.ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
-
+	doCanceledGet(r, "/canceled")
 	if calls != 0 {
 		t.Fatalf("ErrorHandler calls = %d, want 0 for canceled request", calls)
 	}
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/failed", nil))
-
+	doGet(r, "/failed")
 	if calls != 1 {
 		t.Fatalf("ErrorHandler calls = %d, want 1 for failed request", calls)
 	}
 
 	// 请求已取消，但处理器返回的不是 context.Canceled：仍应进入 ErrorHandler。
-	req = httptest.NewRequest(http.MethodGet, "/failed", nil)
-	ctx, cancel = context.WithCancel(req.Context())
-	cancel()
-	r.ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+	doCanceledGet(r, "/failed")
 
 	if calls != 2 {
 		t.Fatalf("ErrorHandler calls = %d, want 2 for canceled request with non-canceled error", calls)
@@ -437,8 +375,7 @@ func TestWriteErrorOverridesContentType(t *testing.T) {
 		return NewError(http.StatusBadRequest, "<script>alert(1)</script>")
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/html", nil))
+	rec := doGet(r, "/html")
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
@@ -475,5 +412,148 @@ func TestServeHTTPNormalizesNilRequestBody(t *testing.T) {
 	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.String() != "0" {
 		t.Fatalf("status/body = %d/%q, want 200/\"0\"", rec.Code, rec.Body.String())
+	}
+}
+
+// 端口被占用时 Run 必须立刻返回错误，而不是挂住等信号。
+func TestRunReturnsListenError(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	a := New()
+
+	if err := a.Run(ln.Addr().String()); err == nil {
+		t.Fatal("Run returned nil, want bind error")
+	}
+}
+
+// 只给一个证书文件时必须报错，不能静默降级成 HTTP。
+func TestRunRejectsHalfCertPair(t *testing.T) {
+	a := New()
+
+	done := make(chan error, 1)
+	go func() { done <- a.Run("127.0.0.1:0", "cert.pem") }()
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "cert files") {
+			t.Fatalf("Run error = %v, want cert files count error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run blocked instead of rejecting the cert file count")
+	}
+}
+
+// Run 不传证书时必须真的开始服务，而不是立刻返回。
+// 用 RunListen 而非 Run：不传证书时 Run 只是 net.Listen 再调它，
+// 直接给 listener 才能在断言后关掉服务，不留常驻 goroutine 和监听端口。
+func TestRunServesHTTP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	srvCh := make(chan *http.Server, 1)
+	done := make(chan error, 1)
+	a := New(Config{Server: func(s *http.Server) { srvCh <- s }})
+	a.Get("/", func(c *Ctx, _ struct{}) string { return "ok" })
+	go func() { done <- a.RunListen(ln) }()
+
+	s := <-srvCh
+	resp, err := http.Get("http://" + ln.Addr().String() + "/")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	if err := s.Shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("RunListen returned %v, want nil", err)
+	}
+}
+
+// 证书加载失败时 Run 必须关掉已建好的 listener，否则端口一直被占。
+func TestRunClosesListenerWhenTLSFails(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	a := New()
+
+	if err := a.Run(addr, "nope.pem", "nope.key"); err == nil {
+		t.Fatal("Run returned nil, want cert load error")
+	}
+
+	again, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("listener was not closed after Run failed: %v", err)
+	}
+	_ = again.Close()
+}
+
+// RunListen 在给定 listener 上提供服务，并在开始服务前应用 Config.Server。
+func TestRunListenServesAndAppliesConfig(t *testing.T) {
+	cfg := make(chan *http.Server, 1)
+	a := New(Config{Server: func(s *http.Server) {
+		s.ReadHeaderTimeout = 0
+		cfg <- s
+	}})
+	a.Handle(http.MethodGet, "/ping", func(c *Ctx, _ struct{}) error {
+		_, _ = c.W.WriteString("pong")
+		return nil
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- a.RunListen(ln)
+	}()
+
+	select {
+	case s := <-cfg:
+		if s.ReadHeaderTimeout != 0 {
+			t.Fatalf("ReadHeaderTimeout = %v, want 0 set by config", s.ReadHeaderTimeout)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("config callback was not called")
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get("http://" + ln.Addr().String() + "/ping")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+
+	// 关掉 listener 让 Serve 返回，避开信号（Windows 上发不了 SIGTERM）。
+	_ = ln.Close()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("RunListen returned nil, want accept error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunListen did not return after listener closed")
 	}
 }

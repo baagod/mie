@@ -15,12 +15,10 @@ import (
 
 func TestPlanForTypeValidation(t *testing.T) {
 	t.Run("rejects unsupported field type", func(t *testing.T) {
-		type in struct {
+		var v struct {
 			M map[string]int `form:"m"`
 		}
-
-		var v in
-		err := Decode[in](httptest.NewRequest(http.MethodGet, "/?m=1", nil), &v, nil, nil)
+		err := Decode(httptest.NewRequest(http.MethodGet, "/?m=1", nil), &v, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "unsupported binding type map[string]int") {
 			t.Fatalf("err = %v, want unsupported binding type", err)
 		}
@@ -29,21 +27,15 @@ func TestPlanForTypeValidation(t *testing.T) {
 	// 剥一层后的元素是 []string 时不能按标量放行：[]string 走整片写入，不是叶子。
 	t.Run("rejects nested string slice", func(t *testing.T) {
 		for _, typ := range []reflect.Type{reflect.TypeFor[[][]string](), reflect.TypeFor[[2][]string]()} {
-			withTag := reflect.StructOf([]reflect.StructField{{Name: "X", Type: typ, Tag: `form:"x"`}})
-			if _, err := PlanFor(withTag); err == nil || !strings.Contains(err.Error(), "unsupported binding type") {
-				t.Errorf("PlanFor(%v) = %v, want unsupported binding type", typ, err)
-			}
+			assertPlanErr(t, reflect.StructOf([]reflect.StructField{{Name: "X", Type: typ, Tag: `form:"x"`}}), "unsupported binding type")
 		}
 	})
 
 	// 声明校验与解析器必须同口径：Parse 能写多级指针，Validate 就不能拒绝它。
 	t.Run("accepts multi-level pointer", func(t *testing.T) {
-		withFormTag := func(typ reflect.Type) reflect.Type {
-			return reflect.StructOf([]reflect.StructField{{Name: "F", Type: typ, Tag: `form:"f"`}})
-		}
-
 		for _, typ := range []reflect.Type{reflect.TypeFor[*int](), reflect.TypeFor[**int]()} {
-			if _, err := PlanFor(withFormTag(typ)); err != nil {
+			st := reflect.StructOf([]reflect.StructField{{Name: "F", Type: typ, Tag: `form:"f"`}})
+			if _, err := PlanFor(st); err != nil {
 				t.Errorf("Validate(%v) = %v, want nil", typ, err)
 			}
 		}
@@ -53,22 +45,10 @@ func TestPlanForTypeValidation(t *testing.T) {
 		type in struct {
 			Name string `form:"name"`
 		}
-
-		_, err := PlanFor(reflect.TypeFor[**in]())
-		if err == nil {
-			t.Fatal("Validate(**in) = nil, want error")
-		}
-		if !strings.Contains(err.Error(), "pointer to a pointer") {
-			t.Errorf("Validate(**in) = %v, want error about pointer to a pointer", err)
-		}
+		assertPlanErr(t, reflect.TypeFor[**in](), "pointer to a pointer")
 
 		var dst **in
-		req := httptest.NewRequest(http.MethodPost, "/?name=x", nil)
-		err = Decode(req, &dst, nil, nil)
-		if err == nil {
-			t.Fatal("Decode(**in) = nil, want error")
-		}
-		if !strings.Contains(err.Error(), "pointer to a pointer") {
+		if err := Decode(httptest.NewRequest(http.MethodPost, "/?name=x", nil), &dst, nil, nil); err == nil || !strings.Contains(err.Error(), "pointer to a pointer") {
 			t.Errorf("Decode(**in) = %v, want error about pointer to a pointer", err)
 		}
 	})
@@ -82,54 +62,36 @@ func (u *upperText) UnmarshalText(b []byte) error {
 	return nil
 }
 
-type EmbedsNilTextPtr struct {
-	*upperText
-}
-
-type EmbedsNilTextPtrByValue struct {
-	EmbedsNilTextPtr
-}
-
+type EmbedsNilTextPtr struct{ *upperText }
+type EmbedsNilTextPtrByValue struct{ EmbedsNilTextPtr }
 type DirectNilTextPtr struct {
 	*time.Time `form:"x"`
 }
-
 type TaggedNilTextPtr struct {
 	EmbedsNilTextPtr `form:"x"`
 }
-
 type TaggedNilTextPtrNested struct {
 	EmbedsNilTextPtrByValue `form:"x"`
 }
-
-type EmbedsTextInterface struct {
-	encoding.TextUnmarshaler
-}
-
+type EmbedsTextInterface struct{ encoding.TextUnmarshaler }
 type DirectNilTextInterface struct {
 	encoding.TextUnmarshaler `form:"x"`
 }
-
 type TaggedNilTextInterface struct {
 	EmbedsTextInterface `form:"x"`
 }
-
 type embedsSafeTextValue struct {
 	upperText `form:"x"`
 }
-
 type holdsNilTextPtr struct {
 	X EmbedsNilTextPtr `form:"x"`
 }
-
 type holdsNilTextPtrSlice struct {
 	X []EmbedsNilTextPtr `form:"x"`
 }
 
 // overridesTextWithNilEmbed 自己实现 UnmarshalText，零值安全；用于锁定注册期的保守拒绝边界。
-type overridesTextWithNilEmbed struct {
-	*upperText
-}
+type overridesTextWithNilEmbed struct{ *upperText }
 
 func (u *overridesTextWithNilEmbed) UnmarshalText(b []byte) error {
 	if u.upperText == nil {
@@ -139,9 +101,6 @@ func (u *overridesTextWithNilEmbed) UnmarshalText(b []byte) error {
 }
 
 func TestPlanForRejectsTextUnmarshalerThroughNilableEmbedding(t *testing.T) {
-	type holdsAnonNilTextPtr struct {
-		X struct{ *time.Time } `form:"x"`
-	}
 	for _, typ := range []reflect.Type{
 		reflect.TypeFor[TaggedNilTextPtr](),
 		reflect.TypeFor[TaggedNilTextPtrNested](),
@@ -149,21 +108,15 @@ func TestPlanForRejectsTextUnmarshalerThroughNilableEmbedding(t *testing.T) {
 		reflect.TypeFor[TaggedNilTextInterface](),
 		reflect.TypeFor[holdsNilTextPtr](),
 		reflect.TypeFor[holdsNilTextPtrSlice](),
-		reflect.TypeFor[holdsAnonNilTextPtr](),
-	} {
-		if _, err := PlanFor(typ); err == nil || !strings.Contains(err.Error(), "unsupported binding type") {
-			t.Errorf("PlanFor(%v) = %v, want unsupported binding type", typ, err)
-		}
-	}
-
-	t.Run("own UnmarshalText still rejected", func(t *testing.T) {
-		type in struct {
+		reflect.TypeFor[struct {
+			X struct{ *time.Time } `form:"x"`
+		}](),
+		reflect.TypeFor[struct {
 			X overridesTextWithNilEmbed `form:"x"`
-		}
-		if _, err := PlanFor(reflect.TypeFor[in]()); err == nil || !strings.Contains(err.Error(), "unsupported binding type") {
-			t.Errorf("PlanFor(%v) = %v, want unsupported binding type", reflect.TypeFor[in](), err)
-		}
-	})
+		}](),
+	} {
+		assertPlanErr(t, typ, "unsupported binding type")
+	}
 }
 
 func TestBindTextUnmarshalerThroughValueEmbedding(t *testing.T) {
@@ -178,15 +131,11 @@ func TestBindTextUnmarshalerThroughValueEmbedding(t *testing.T) {
 	})
 
 	t.Run("named struct", func(t *testing.T) {
-		type in struct {
+		var v struct {
 			X embedsSafeTextValue `form:"x"`
 		}
-		var v in
-		if err := Decode[in](httptest.NewRequest(http.MethodGet, "/?x=hello", nil), &v, nil, nil); err != nil {
-			t.Fatal(err)
-		}
-		if v.X.upperText != "HELLO" {
-			t.Fatalf("X = %q, want HELLO", v.X.upperText)
+		if err := Decode(httptest.NewRequest(http.MethodGet, "/?x=hello", nil), &v, nil, nil); err != nil || v.X.upperText != "HELLO" {
+			t.Fatalf("X = %q/%v, want HELLO/nil", v.X.upperText, err)
 		}
 	})
 
@@ -196,90 +145,57 @@ func TestBindTextUnmarshalerThroughValueEmbedding(t *testing.T) {
 			*Meta
 			upperText
 		}
-		type in struct {
+		var v struct {
 			Safe `form:"x"`
 		}
-		var v in
-		if err := Decode[in](httptest.NewRequest(http.MethodGet, "/?x=hello", nil), &v, nil, nil); err != nil {
-			t.Fatal(err)
-		}
-		if v.upperText != "HELLO" {
-			t.Fatalf("upperText = %q, want HELLO", v.upperText)
+		if err := Decode(httptest.NewRequest(http.MethodGet, "/?x=hello", nil), &v, nil, nil); err != nil || v.upperText != "HELLO" {
+			t.Fatalf("upperText = %q/%v, want HELLO/nil", v.upperText, err)
 		}
 	})
 }
 
 func TestBindTextUnmarshaler(t *testing.T) {
-	type in struct {
-		At  time.Time  `form:"at"`
-		IP  netip.Addr `form:"ip"`
-		Tag upperText  `header:"X-Tag"`
+	var v struct {
+		At    time.Time  `form:"at"`
+		IP    netip.Addr `form:"ip"`
+		NetIP net.IP     `form:"netip"` // 命名切片实现 TextUnmarshaler
+		Tag   upperText  `header:"X-Tag"`
 	}
 
-	r := httptest.NewRequest(http.MethodGet, "/?at=2026-11-18T03:00:00Z&ip=127.0.0.1", nil)
+	r := httptest.NewRequest(http.MethodGet, "/?at=2026-11-18T03:00:00Z&ip=127.0.0.1&netip=::1", nil)
 	r.Header.Set("X-Tag", "low")
 
-	var v in
 	if err := Decode(r, &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
 	if want := time.Date(2026, 11, 18, 3, 0, 0, 0, time.UTC); !v.At.Equal(want) {
 		t.Fatalf("At = %v, want %v", v.At, want)
 	}
-	if v.IP != netip.MustParseAddr("127.0.0.1") {
-		t.Fatalf("IP = %v, want 127.0.0.1", v.IP)
-	}
-	if v.Tag != "LOW" {
-		t.Fatalf("Tag = %q, want LOW", v.Tag)
+	if v.IP != netip.MustParseAddr("127.0.0.1") || !v.NetIP.Equal(net.IPv6loopback) || v.Tag != "LOW" {
+		t.Fatalf("v = %+v", v)
 	}
 }
 
 func TestBindTextUnmarshalerError(t *testing.T) {
-	type in struct {
+	var v struct {
 		At time.Time `form:"at"`
 	}
-
-	var v in
-	err := Decode[in](httptest.NewRequest(http.MethodGet, "/?at=nope", nil), &v, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "bind: form.at:") {
+	if err := Decode(httptest.NewRequest(http.MethodGet, "/?at=nope", nil), &v, nil, nil); err == nil || !strings.Contains(err.Error(), "bind: form.at:") {
 		t.Fatalf("err = %v, want wrapped as bind: form.at", err)
 	}
 }
 
 func TestBindTextUnmarshalerSliceAndPointer(t *testing.T) {
-	type in struct {
+	var v struct {
 		Tags    []upperText `form:"tag"`
 		First   *upperText  `form:"first"`
 		Missing *upperText  `form:"none"`
 	}
-
-	r := httptest.NewRequest(http.MethodGet, "/?tag=a&tag=b&first=hi", nil)
-	var v in
-	if err := Decode(r, &v, nil, nil); err != nil {
+	if err := Decode(httptest.NewRequest(http.MethodGet, "/?tag=a&tag=b&first=hi", nil), &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
-	if len(v.Tags) != 2 || v.Tags[0] != "A" || v.Tags[1] != "B" {
-		t.Fatalf("Tags = %v, want [A B]", v.Tags)
-	}
-	if v.First == nil || *v.First != "HI" {
-		t.Fatalf("First = %v, want HI", v.First)
-	}
-	if v.Missing != nil {
-		t.Fatalf("Missing = %v, want nil", v.Missing)
-	}
-}
-
-func TestBindTextUnmarshalerNamedSlice(t *testing.T) {
-	type in struct {
-		IP net.IP `form:"ip"`
-	}
-
-	var v in
-	if err := Decode[in](httptest.NewRequest(http.MethodGet, "/?ip=::1", nil), &v, nil, nil); err != nil {
-		t.Fatalf("Bind: %v", err)
-	}
-	if !v.IP.Equal(net.IPv6loopback) {
-		t.Fatalf("IP = %v, want ::1", v.IP)
+	if !slices.Equal(v.Tags, []upperText{"A", "B"}) || v.First == nil || *v.First != "HI" || v.Missing != nil {
+		t.Fatalf("v = %+v", v)
 	}
 }
 
@@ -296,23 +212,17 @@ func (m *macAddr) UnmarshalText(b []byte) error {
 }
 
 func TestBindTextUnmarshalerArray(t *testing.T) {
-	type in struct {
+	var v struct {
 		At  [2]time.Time `form:"at"`
 		MAC macAddr      `form:"mac"`
 	}
-
 	r := httptest.NewRequest(http.MethodGet,
 		"/?at=2026-11-18T03:00:00Z&at=2026-11-19T03:00:00Z&mac=00:11:22:33:44:55", nil)
-
-	var v in
 	if err := Decode(r, &v, nil, nil); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
-	if v.At[0].IsZero() || v.At[1].IsZero() {
-		t.Fatalf("At = %v, want both elements parsed", v.At)
-	}
-	if v.MAC != (macAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}) {
-		t.Fatalf("MAC = %v, want 00:11:22:33:44:55", v.MAC)
+	if v.At[0].IsZero() || v.At[1].IsZero() || v.MAC != (macAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}) {
+		t.Fatalf("v = %+v", v)
 	}
 }
 
@@ -334,23 +244,17 @@ func TestBindEmptyValueFollowsTypeParser(t *testing.T) {
 		return v, err
 	}
 
-	for _, q := range []string{"?page=", "?page=&page=7", "?p=", "?n=", "?at=", "?mac="} {
+	for _, q := range []string{"?page=", "?page=&page=7", "?n=", "?at=", "?mac="} {
 		if _, err := decode(q); err == nil {
 			t.Fatalf("%s: want 400, got nil", q)
 		}
 	}
-
-	// 解析失败不分配指针。
 	if v, err := decode("?p="); err == nil || v.Ptr != nil {
 		t.Fatalf("pointer empty = %v/%v, want error/nil", err, v.Ptr)
 	}
-
-	// 空串是合法 string，切片保留空元素。
-	if v, err := decode("?tags="); err != nil || len(v.Tags) != 1 || v.Tags[0] != "" {
+	if v, err := decode("?tags="); err != nil || !slices.Equal(v.Tags, []string{""}) {
 		t.Fatalf("string slice empty = %v/%q, want nil/[\"\"]", err, v.Tags)
 	}
-
-	// net.IP 的 UnmarshalText 把空串解析成零值，这是类型自己的决定。
 	if v, err := decode("?ip=&ip=::1"); err != nil || v.IP != nil {
 		t.Fatalf("net.IP empty = %v/%v, want nil/nil", err, v.IP)
 	}
@@ -386,19 +290,14 @@ func TestParse(t *testing.T) {
 func checkScalar[T comparable](t *testing.T, ok map[string]T, bad []string) {
 	t.Helper()
 	for s, want := range ok {
-		got, err := parse[T]([]string{s})
-		if err != nil || got != want {
+		if got, err := parse[T]([]string{s}); err != nil || got != want {
 			t.Fatalf("Parse[%T](%q) = %v/%v, want %v/nil", got, s, got, err, want)
 		}
 	}
 	var zero T
 	for _, s := range bad {
-		got, err := parse[T]([]string{s})
-		if err == nil {
-			t.Errorf("Parse[%T](%q) = %v/nil, want error", got, s, got)
-		}
-		if got != zero {
-			t.Errorf("Parse[%T](%q) = %v on error, want zero %v", got, s, got, zero)
+		if got, err := parse[T]([]string{s}); err == nil || got != zero {
+			t.Errorf("Parse[%T](%q) = %v/%v, want zero/error", got, s, got, err)
 		}
 	}
 }
@@ -426,23 +325,17 @@ func TestParseScalarBounds(t *testing.T) {
 func TestBindNamedTypesWithoutTextUnmarshaler(t *testing.T) {
 	type UserID int64
 	type Tags []string
-	type in struct {
+	var got struct {
 		ID   UserID `path:"id"`
 		Tags Tags   `form:"tag"`
 	}
-
 	req := httptest.NewRequest(http.MethodGet, "/?tag=go&tag=http", nil)
 	req.SetPathValue("id", "99")
-
-	var got in
 	if err := Decode(req, &got, nil, nil); err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
-	if got.ID != 99 {
-		t.Fatalf("ID = %d, want 99", got.ID)
-	}
-	if len(got.Tags) != 2 || got.Tags[0] != "go" || got.Tags[1] != "http" {
-		t.Fatalf("Tags = %v, want [go http]", got.Tags)
+	if got.ID != 99 || !slices.Equal(got.Tags, Tags{"go", "http"}) {
+		t.Fatalf("got = %+v", got)
 	}
 }
 
@@ -458,16 +351,12 @@ func TestDecodeFieldKindFastPaths(t *testing.T) {
 	}
 
 	t.Run("valid values", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/?flag=true&i8=-128&u8=255&f32=3.5&f64=1.25&name=mie&tag=a&tag=b", nil)
 		var got in
-		if err := Decode(req, &got, nil, nil); err != nil {
+		if err := Decode(httptest.NewRequest(http.MethodGet, "/?flag=true&i8=-128&u8=255&f32=3.5&f64=1.25&name=mie&tag=a&tag=b", nil), &got, nil, nil); err != nil {
 			t.Fatalf("Decode: %v", err)
 		}
-		if !got.Flag || got.I8 != -128 || got.U8 != 255 || got.F32 != 3.5 || got.F64 != 1.25 || got.Name != "mie" {
+		if !got.Flag || got.I8 != -128 || got.U8 != 255 || got.F32 != 3.5 || got.F64 != 1.25 || got.Name != "mie" || !slices.Equal(got.Tags, []string{"a", "b"}) {
 			t.Fatalf("got = %+v", got)
-		}
-		if len(got.Tags) != 2 || got.Tags[0] != "a" || got.Tags[1] != "b" {
-			t.Fatalf("Tags = %v, want [a b]", got.Tags)
 		}
 	})
 
@@ -484,14 +373,9 @@ func TestDecodeFieldKindFastPaths(t *testing.T) {
 		{"float64 overflow", "f64=1e400", "f64"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/?"+tc.query, nil)
 			var got in
-			err := Decode(req, &got, nil, nil)
-			if err == nil {
-				t.Fatalf("Decode(%q) = nil, want error", tc.query)
-			}
-			if !strings.Contains(err.Error(), "bind: form."+tc.field+":") {
-				t.Fatalf("err = %v, want field %s", err, tc.field)
+			if err := Decode(httptest.NewRequest(http.MethodGet, "/?"+tc.query, nil), &got, nil, nil); err == nil || !strings.Contains(err.Error(), "bind: form."+tc.field+":") {
+				t.Fatalf("Decode(%q) err = %v, want field %s", tc.query, err, tc.field)
 			}
 		})
 	}
@@ -511,15 +395,11 @@ func (h *namedTextPtrHolder) UnmarshalText(b []byte) error {
 }
 
 func TestBindTextUnmarshalerWithNamedPointerField(t *testing.T) {
-	type in struct {
+	var v struct {
 		Val namedTextPtrHolder `form:"v"`
 	}
-	var v in
-	if err := Decode[in](httptest.NewRequest(http.MethodGet, "/?v=hello", nil), &v, nil, nil); err != nil {
-		t.Fatalf("Decode = %v", err)
-	}
-	if v.Val.Inner == nil || *v.Val.Inner != "HELLO" {
-		t.Fatalf("Val.Inner = %v, want HELLO", v.Val.Inner)
+	if err := Decode(httptest.NewRequest(http.MethodGet, "/?v=hello", nil), &v, nil, nil); err != nil || v.Val.Inner == nil || *v.Val.Inner != "HELLO" {
+		t.Fatalf("Val.Inner = %v/%v, want HELLO/nil", v.Val.Inner, err)
 	}
 }
 
@@ -547,34 +427,17 @@ func TestBindDuration(t *testing.T) {
 		if err := Decode(req, &got, nil, nil); err != nil {
 			t.Fatalf("Decode: %v", err)
 		}
-		if got.Timeout != 90*time.Minute {
-			t.Fatalf("Timeout = %v, want 1h30m", got.Timeout)
+		if got.Timeout != 90*time.Minute || got.Header != 250*time.Millisecond || got.Opt == nil || *got.Opt != 500*time.Millisecond || got.Missing != nil {
+			t.Fatalf("got = %+v", got)
 		}
-		if got.Header != 250*time.Millisecond {
-			t.Fatalf("Header = %v, want 250ms", got.Header)
-		}
-		if got.Opt == nil || *got.Opt != 500*time.Millisecond {
-			t.Fatalf("Opt = %v, want 500ms", got.Opt)
-		}
-		if got.Missing != nil {
-			t.Fatalf("Missing = %v, want nil", got.Missing)
-		}
-		wantList := []time.Duration{5 * time.Second, 0, -2 * time.Second}
-		if !slices.Equal(got.List, wantList) {
-			t.Fatalf("List = %v, want %v", got.List, wantList)
-		}
-		wantPair := [2]time.Duration{10 * time.Millisecond, 20 * time.Millisecond}
-		if got.Pair != wantPair {
-			t.Fatalf("Pair = %v, want %v", got.Pair, wantPair)
+		if !slices.Equal(got.List, []time.Duration{5 * time.Second, 0, -2 * time.Second}) || got.Pair != [2]time.Duration{10 * time.Millisecond, 20 * time.Millisecond} {
+			t.Fatalf("List=%v Pair=%v", got.List, got.Pair)
 		}
 	})
 
 	t.Run("invalid values preserve field and report key", func(t *testing.T) {
 		for _, tc := range []struct {
-			name    string
-			url     string
-			header  string
-			wantErr string
+			name, url, header, wantErr string
 		}{
 			{"bare number rejected", "/?timeout=5000", "", "bind: form.timeout:"},
 			{"invalid syntax", "/?timeout=nope", "", "bind: form.timeout:"},
@@ -588,12 +451,11 @@ func TestBindDuration(t *testing.T) {
 				if tc.header != "" {
 					req.Header.Set("X-Timeout", tc.header)
 				}
-				got := in{Timeout: time.Second, Header: time.Second, Pair: [2]time.Duration{time.Minute, time.Minute}}
-				err := Decode(req, &got, nil, nil)
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				wantPair := [2]time.Duration{time.Minute, time.Minute}
+				got := in{Timeout: time.Second, Header: time.Second, Pair: wantPair}
+				if err := Decode(req, &got, nil, nil); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tc.wantErr)
 				}
-				wantPair := [2]time.Duration{time.Minute, time.Minute}
 				if got.Timeout != time.Second || got.Header != time.Second || got.Opt != nil || got.Pair != wantPair {
 					t.Fatalf("invalid input mutated fields: %+v", got)
 				}
@@ -602,8 +464,7 @@ func TestBindDuration(t *testing.T) {
 	})
 
 	t.Run("parse helper and named duration types", func(t *testing.T) {
-		d, err := parse[time.Duration]([]string{"2m30s"})
-		if err != nil || d != 150*time.Second {
+		if d, err := parse[time.Duration]([]string{"2m30s"}); err != nil || d != 150*time.Second {
 			t.Fatalf("parse[time.Duration] = (%v, %v), want (2m30s, nil)", d, err)
 		}
 		if _, err := parse[time.Duration]([]string{"100"}); err == nil {
@@ -611,58 +472,43 @@ func TestBindDuration(t *testing.T) {
 		}
 
 		type rawDur time.Duration
-		type rawIn struct {
+		var raw struct {
 			D rawDur `form:"d"`
 		}
-		var raw rawIn
 		if err := Decode(httptest.NewRequest(http.MethodGet, "/?d=42", nil), &raw, nil, nil); err != nil || raw.D != 42 {
-			t.Fatalf("named duration without TextUnmarshaler = (%v, %v), want (42, nil)", raw.D, err)
+			t.Fatalf("named duration = (%v, %v), want (42, nil)", raw.D, err)
 		}
 	})
 }
 
+func assertParseZeroErr[T comparable](t *testing.T, label, val string) {
+	t.Helper()
+	var zero T
+	if got, err := parse[T]([]string{val}); err == nil || got != zero {
+		t.Fatalf("parse[%s] = (%v, %v), want zero + error", label, got, err)
+	}
+}
+
 // 锁定：parse 拒绝含 nil 匿名指针/接口 TextUnmarshaler 嵌入的结构体，不触发零值空指针解引用 panic。
 func TestParseRejectsNilableTextEmbedding(t *testing.T) {
-	type ptrEmbed struct {
-		*time.Time
-	}
-	type ifaceEmbed struct {
-		encoding.TextUnmarshaler
-	}
-	type nestedPtrEmbed struct {
-		ptrEmbed
-	}
-	type valEmbed struct {
-		time.Time
-	}
+	type ptrEmbed struct{ *time.Time }
+	type ifaceEmbed struct{ encoding.TextUnmarshaler }
+	type nestedPtrEmbed struct{ ptrEmbed }
+	type valEmbed struct{ time.Time }
 
 	const ts = "2026-12-17T10:00:00Z"
-
-	if got, err := parse[ptrEmbed]([]string{ts}); err == nil || got != (ptrEmbed{}) {
-		t.Fatalf("parse[ptrEmbed] = (%v, %v), want zero + error", got, err)
-	}
-	if got, err := parse[struct{ *time.Time }]([]string{ts}); err == nil || got != (struct{ *time.Time }{}) {
-		t.Fatalf("parse[anon ptrEmbed] = (%v, %v), want zero + error", got, err)
-	}
-	if got, err := parse[ifaceEmbed]([]string{ts}); err == nil || got != (ifaceEmbed{}) {
-		t.Fatalf("parse[ifaceEmbed] = (%v, %v), want zero + error", got, err)
-	}
-	if got, err := parse[nestedPtrEmbed]([]string{ts}); err == nil || got != (nestedPtrEmbed{}) {
-		t.Fatalf("parse[nestedPtrEmbed] = (%v, %v), want zero + error", got, err)
-	}
-	if got, err := parse[*ptrEmbed]([]string{ts}); err == nil || got != nil {
-		t.Fatalf("parse[*ptrEmbed] = (%v, %v), want nil + error", got, err)
-	}
+	assertParseZeroErr[ptrEmbed](t, "ptrEmbed", ts)
+	assertParseZeroErr[struct{ *time.Time }](t, "anon ptrEmbed", ts)
+	assertParseZeroErr[ifaceEmbed](t, "ifaceEmbed", ts)
+	assertParseZeroErr[nestedPtrEmbed](t, "nestedPtrEmbed", ts)
+	assertParseZeroErr[*ptrEmbed](t, "*ptrEmbed", ts)
+	assertParseZeroErr[[2]ptrEmbed](t, "[2]ptrEmbed", ts)
 	if got, err := parse[[]ptrEmbed]([]string{ts}); err == nil || got != nil {
 		t.Fatalf("parse[[]ptrEmbed] = (%v, %v), want nil + error", got, err)
 	}
-	if got, err := parse[[2]ptrEmbed]([]string{ts}); err == nil || got != ([2]ptrEmbed{}) {
-		t.Fatalf("parse[[2]ptrEmbed] = (%v, %v), want zero + error", got, err)
-	}
 
 	// 对照：值嵌入无 nil 入口，正常解析。
-	got, err := parse[valEmbed]([]string{ts})
-	if err != nil || got.Year() != 2026 {
+	if got, err := parse[valEmbed]([]string{ts}); err != nil || got.Year() != 2026 {
 		t.Fatalf("parse[valEmbed] = (%v, %v), want year 2026 + nil", got, err)
 	}
 }

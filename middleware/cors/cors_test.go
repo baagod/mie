@@ -25,9 +25,9 @@ func assertPanics(t *testing.T, name string, fn func()) {
 	fn()
 }
 
-func newTestApp(mw mie.HandlerFunc[struct{}, error]) *mie.App {
+func newTestApp(cfg cors.Config) *mie.App {
 	app := mie.New(mie.Config{Logger: slog.New(slog.DiscardHandler)})
-	app.Use(mw)
+	app.Use(cors.New(cfg))
 	app.Get("/items", func(c *mie.Ctx, _ struct{}) error {
 		c.W.WriteHeader(http.StatusOK)
 		return nil
@@ -50,8 +50,15 @@ func doReq(app *mie.App, method, path string, hdrs ...string) *httptest.Response
 	return rec
 }
 
+func assertSilentPreflightReject(t *testing.T, rec *httptest.ResponseRecorder, label string) {
+	t.Helper()
+	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("%s: expected silent 204 rejection, got status=%d ACAO=%q", label, rec.Code, rec.Header().Get("Access-Control-Allow-Origin"))
+	}
+}
+
 func TestNewStartupPanics(t *testing.T) {
-	cases := []struct {
+	for _, tc := range []struct {
 		name string
 		cfg  cors.Config
 	}{
@@ -73,12 +80,8 @@ func TestNewStartupPanics(t *testing.T) {
 		{"empty method", cors.Config{AllowOrigins: []string{"*"}, AllowMethods: []string{""}}},
 		{"empty allow header", cors.Config{AllowOrigins: []string{"*"}, AllowHeaders: []string{""}}},
 		{"empty expose header", cors.Config{AllowOrigins: []string{"*"}, ExposeHeaders: []string{""}}},
-	}
-
-	for _, tc := range cases {
-		assertPanics(t, tc.name, func() {
-			cors.New(tc.cfg)
-		})
+	} {
+		assertPanics(t, tc.name, func() { cors.New(tc.cfg) })
 	}
 
 	// 仅配 AllowOriginFunc + AllowCredentials: true 合法，不应 panic。
@@ -90,12 +93,12 @@ func TestNewStartupPanics(t *testing.T) {
 
 func TestPreflightMatrix(t *testing.T) {
 	t.Run("default 7 methods including QUERY", func(t *testing.T) {
-		app := newTestApp(cors.New(cors.Config{
+		app := newTestApp(cors.Config{
 			AllowOrigins:     []string{"https://app.example.com"},
 			AllowHeaders:     []string{"Content-Type", "X-Token"},
 			AllowCredentials: true,
 			MaxAge:           600,
-		}))
+		})
 
 		for _, m := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "QUERY"} {
 			rec := doReq(app, http.MethodOptions, "/items",
@@ -103,45 +106,35 @@ func TestPreflightMatrix(t *testing.T) {
 				"Access-Control-Request-Method", m,
 				"Access-Control-Request-Headers", "x-token, Content-Type",
 			)
-			if rec.Code != http.StatusNoContent {
-				t.Fatalf("method %s: status = %d, want 204", m, rec.Code)
+			if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+				t.Fatalf("method %s: status=%d body=%q, want 204 empty", m, rec.Code, rec.Body.String())
 			}
-			if rec.Body.Len() != 0 {
-				t.Fatalf("method %s: unexpected body %q", m, rec.Body.String())
-			}
-			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://app.example.com" {
-				t.Fatalf("method %s: ACAO = %q", m, got)
-			}
-			if got := rec.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
-				t.Fatalf("method %s: ACAC = %q", m, got)
-			}
-			if got := rec.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, X-Token" {
-				t.Fatalf("method %s: ACAH = %q", m, got)
-			}
-			if got := rec.Header().Get("Access-Control-Max-Age"); got != "600" {
-				t.Fatalf("method %s: ACMA = %q", m, got)
+			for k, want := range map[string]string{
+				"Access-Control-Allow-Origin":      "https://app.example.com",
+				"Access-Control-Allow-Credentials": "true",
+				"Access-Control-Allow-Headers":     "Content-Type, X-Token",
+				"Access-Control-Max-Age":           "600",
+				"X-Options-Handler":                "",
+			} {
+				if got := rec.Header().Get(k); got != want {
+					t.Fatalf("method %s: %s = %q, want %q", m, k, got, want)
+				}
 			}
 			if got := rec.Header().Values("Vary"); len(got) != 0 {
 				t.Fatalf("method %s: preflight must not emit Vary, got %v", m, got)
-			}
-			if rec.Header().Get("X-Options-Handler") != "" {
-				t.Fatalf("method %s: preflight must not reach business handler", m)
 			}
 		}
 	})
 
 	t.Run("custom narrowed, deduplicated, and wildcard AllowMethods", func(t *testing.T) {
-		appNarrow := newTestApp(cors.New(cors.Config{
+		appNarrow := newTestApp(cors.Config{
 			AllowOrigins: []string{"https://app.example.com"},
 			AllowMethods: []string{"GET", "GET", "POST"},
-		}))
-		recReject := doReq(appNarrow, http.MethodOptions, "/items",
+		})
+		assertSilentPreflightReject(t, doReq(appNarrow, http.MethodOptions, "/items",
 			"Origin", "https://app.example.com",
 			"Access-Control-Request-Method", "DELETE",
-		)
-		if recReject.Code != http.StatusNoContent || recReject.Header().Get("Access-Control-Allow-Origin") != "" {
-			t.Fatalf("rejected preflight must return silent 204, got code=%d ACAO=%q", recReject.Code, recReject.Header().Get("Access-Control-Allow-Origin"))
-		}
+		), "disallowed method")
 
 		recDedup := doReq(appNarrow, http.MethodOptions, "/items",
 			"Origin", "https://app.example.com",
@@ -151,10 +144,10 @@ func TestPreflightMatrix(t *testing.T) {
 			t.Fatalf("ACAM = %q, want %q", got, "GET, POST")
 		}
 
-		appWild := newTestApp(cors.New(cors.Config{
+		appWild := newTestApp(cors.Config{
 			AllowOrigins: []string{"https://app.example.com"},
 			AllowMethods: []string{"*"},
-		}))
+		})
 		recWild := doReq(appWild, http.MethodOptions, "/items",
 			"Origin", "https://app.example.com",
 			"Access-Control-Request-Method", "MKCOL",
@@ -165,22 +158,17 @@ func TestPreflightMatrix(t *testing.T) {
 	})
 
 	t.Run("empty AllowHeaders rejects ACRH and uppercase ACRH hits EqualFold", func(t *testing.T) {
-		appEmpty := newTestApp(cors.New(cors.Config{
-			AllowOrigins: []string{"https://app.example.com"},
-		}))
-		recEmpty := doReq(appEmpty, http.MethodOptions, "/items",
+		appEmpty := newTestApp(cors.Config{AllowOrigins: []string{"https://app.example.com"}})
+		assertSilentPreflightReject(t, doReq(appEmpty, http.MethodOptions, "/items",
 			"Origin", "https://app.example.com",
 			"Access-Control-Request-Method", "POST",
 			"Access-Control-Request-Headers", "content-type",
-		)
-		if recEmpty.Code != http.StatusNoContent || recEmpty.Header().Get("Access-Control-Allow-Origin") != "" {
-			t.Fatalf("expected silent 204 rejection, got status=%d ACAO=%q", recEmpty.Code, recEmpty.Header().Get("Access-Control-Allow-Origin"))
-		}
+		), "empty AllowHeaders")
 
-		appFold := newTestApp(cors.New(cors.Config{
+		appFold := newTestApp(cors.Config{
 			AllowOrigins: []string{"https://app.example.com"},
 			AllowHeaders: []string{"Content-Type", "X-Token", "x-token"},
-		}))
+		})
 		recFold := doReq(appFold, http.MethodOptions, "/items",
 			"Origin", "https://app.example.com",
 			"Access-Control-Request-Method", http.MethodPost,
@@ -192,71 +180,40 @@ func TestPreflightMatrix(t *testing.T) {
 	})
 
 	t.Run("wildcard AllowHeaders excludes Authorization unless explicitly listed", func(t *testing.T) {
-		appNoAuth := newTestApp(cors.New(cors.Config{
-			AllowOrigins: []string{"*"},
-			AllowHeaders: []string{"*"},
-		}))
-
-		rec1 := doReq(appNoAuth, http.MethodOptions, "/items",
-			"Origin", "https://any.example",
-			"Access-Control-Request-Method", "POST",
-			"Access-Control-Request-Headers", "X-Custom",
-		)
-		if rec1.Header().Get("Access-Control-Allow-Headers") != "*" {
-			t.Fatalf("ACAH = %q, want *", rec1.Header().Get("Access-Control-Allow-Headers"))
-		}
-
-		for _, acrh := range []string{"Authorization", "authorization", "AUTHORIZATION", "X-Custom, Authorization"} {
-			rec := doReq(appNoAuth, http.MethodOptions, "/items",
+		for _, tc := range []struct {
+			name         string
+			allowHeaders []string
+			acrh         string
+			wantACAH     string // 空表示拒绝
+		}{
+			{"star allows custom", []string{"*"}, "X-Custom", "*"},
+			{"star rejects Authorization", []string{"*"}, "Authorization", ""},
+			{"star rejects lowercase authorization", []string{"*"}, "authorization", ""},
+			{"star rejects UPPERCASE AUTHORIZATION", []string{"*"}, "AUTHORIZATION", ""},
+			{"star rejects mixed Authorization", []string{"*"}, "X-Custom, Authorization", ""},
+			{"star+Auth allows Authorization", []string{"*", "Authorization"}, "Authorization", "*, Authorization"},
+			{"star+nonAuth allows custom", []string{"*", "X-Custom"}, "X-Other", "*"},
+			{"star+nonAuth rejects Authorization", []string{"*", "X-Custom"}, "Authorization", ""},
+		} {
+			app := newTestApp(cors.Config{AllowOrigins: []string{"*"}, AllowHeaders: tc.allowHeaders})
+			rec := doReq(app, http.MethodOptions, "/items",
 				"Origin", "https://any.example",
 				"Access-Control-Request-Method", "POST",
-				"Access-Control-Request-Headers", acrh,
+				"Access-Control-Request-Headers", tc.acrh,
 			)
-			if rec.Header().Get("Access-Control-Allow-Origin") != "" {
-				t.Fatalf("wildcard AllowHeaders without Authorization must reject %q", acrh)
+			if tc.wantACAH == "" {
+				assertSilentPreflightReject(t, rec, tc.name)
+			} else if got := rec.Header().Get("Access-Control-Allow-Headers"); got != tc.wantACAH {
+				t.Fatalf("%s: ACAH = %q, want %q", tc.name, got, tc.wantACAH)
 			}
-		}
-
-		appWithAuth := newTestApp(cors.New(cors.Config{
-			AllowOrigins: []string{"*"},
-			AllowHeaders: []string{"*", "Authorization"},
-		}))
-		rec3 := doReq(appWithAuth, http.MethodOptions, "/items",
-			"Origin", "https://any.example",
-			"Access-Control-Request-Method", "POST",
-			"Access-Control-Request-Headers", "Authorization",
-		)
-		if rec3.Header().Get("Access-Control-Allow-Headers") != "*, Authorization" {
-			t.Fatalf("ACAH = %q, want '*, Authorization'", rec3.Header().Get("Access-Control-Allow-Headers"))
-		}
-
-		appMixedNoAuth := newTestApp(cors.New(cors.Config{
-			AllowOrigins: []string{"*"},
-			AllowHeaders: []string{"*", "X-Custom"},
-		}))
-		rec4 := doReq(appMixedNoAuth, http.MethodOptions, "/items",
-			"Origin", "https://any.example",
-			"Access-Control-Request-Method", "POST",
-			"Access-Control-Request-Headers", "X-Other",
-		)
-		if rec4.Header().Get("Access-Control-Allow-Headers") != "*" {
-			t.Fatalf("ACAH = %q, want *", rec4.Header().Get("Access-Control-Allow-Headers"))
-		}
-		rec5 := doReq(appMixedNoAuth, http.MethodOptions, "/items",
-			"Origin", "https://any.example",
-			"Access-Control-Request-Method", "POST",
-			"Access-Control-Request-Headers", "Authorization",
-		)
-		if rec5.Header().Get("Access-Control-Allow-Origin") != "" {
-			t.Fatalf("wildcard AllowHeaders with non-Auth extra header must still reject Authorization")
 		}
 	})
 
 	t.Run("multi-line ACRH and >64 items DoS cap", func(t *testing.T) {
-		app := newTestApp(cors.New(cors.Config{
+		app := newTestApp(cors.Config{
 			AllowOrigins: []string{"*"},
 			AllowHeaders: []string{"X-A", "X-B"},
-		}))
+		})
 
 		rec := doReq(app, http.MethodOptions, "/items",
 			"Origin", "https://any.example",
@@ -277,33 +234,17 @@ func TestPreflightMatrix(t *testing.T) {
 			t.Fatalf("exactly 64 ACRH items must pass")
 		}
 
+		line33 := strings.Repeat("x-a,", 32) + "x-a"
 		for _, tc := range []struct {
 			name string
-			acrh string
+			hdrs []string
 		}{
-			{"65 items", strings.Repeat("x-a,", 64) + "x-a"},
-			{">64 empty comma segments", strings.Repeat(",", 65)},
+			{"65 items", []string{"Access-Control-Request-Headers", strings.Repeat("x-a,", 64) + "x-a"}},
+			{">64 empty comma segments", []string{"Access-Control-Request-Headers", strings.Repeat(",", 65)}},
+			{"multi-line 66 items", []string{"Access-Control-Request-Headers", line33, "Access-Control-Request-Headers", line33}},
 		} {
-			recDoS := doReq(app, http.MethodOptions, "/items",
-				"Origin", "https://any.example",
-				"Access-Control-Request-Method", "GET",
-				"Access-Control-Request-Headers", tc.acrh,
-			)
-			if recDoS.Header().Get("Access-Control-Allow-Origin") != "" {
-				t.Fatalf("%s must be rejected", tc.name)
-			}
-		}
-
-		// 跨多行累计超 64 项（33 + 33 = 66）同样必须拒绝
-		line33 := strings.Repeat("x-a,", 32) + "x-a"
-		recMultiDoS := doReq(app, http.MethodOptions, "/items",
-			"Origin", "https://any.example",
-			"Access-Control-Request-Method", "GET",
-			"Access-Control-Request-Headers", line33,
-			"Access-Control-Request-Headers", line33,
-		)
-		if recMultiDoS.Header().Get("Access-Control-Allow-Origin") != "" {
-			t.Fatalf("multi-line 66 ACRH items must be rejected")
+			hdrs := append([]string{"Origin", "https://any.example", "Access-Control-Request-Method", "GET"}, tc.hdrs...)
+			assertSilentPreflightReject(t, doReq(app, http.MethodOptions, "/items", hdrs...), tc.name)
 		}
 	})
 
@@ -316,10 +257,7 @@ func TestPreflightMatrix(t *testing.T) {
 			{-1, "0"},
 			{300, "300"},
 		} {
-			app := newTestApp(cors.New(cors.Config{
-				AllowOrigins: []string{"*"},
-				MaxAge:       tc.maxAge,
-			}))
+			app := newTestApp(cors.Config{AllowOrigins: []string{"*"}, MaxAge: tc.maxAge})
 			rec := doReq(app, http.MethodOptions, "/items",
 				"Origin", "https://a.com",
 				"Access-Control-Request-Method", "GET",
@@ -331,9 +269,7 @@ func TestPreflightMatrix(t *testing.T) {
 	})
 
 	t.Run("allow null under star and reject empty, multiple, or unlisted origins", func(t *testing.T) {
-		app := newTestApp(cors.New(cors.Config{
-			AllowOrigins: []string{"*"},
-		}))
+		app := newTestApp(cors.Config{AllowOrigins: []string{"*"}})
 
 		// Fetch §4.9: non-credential "*" allows Origin: null on preflight consistently with actual requests
 		recNullStar := doReq(app, http.MethodOptions, "/items",
@@ -344,7 +280,6 @@ func TestPreflightMatrix(t *testing.T) {
 			t.Fatalf("null origin under '*' preflight must return ACAO=*, got code=%d ACAO=%q", recNullStar.Code, recNullStar.Header().Get("Access-Control-Allow-Origin"))
 		}
 
-		// empty Origin, duplicate Origin, duplicate ACRM all rejected silently
 		for _, tc := range []struct {
 			name string
 			hdrs []string
@@ -353,153 +288,101 @@ func TestPreflightMatrix(t *testing.T) {
 			{"duplicate Origin headers", []string{"Origin", "https://a.com", "Origin", "https://b.com", "Access-Control-Request-Method", "GET"}},
 			{"duplicate ACRM headers", []string{"Origin", "https://a.com", "Access-Control-Request-Method", "GET", "Access-Control-Request-Method", "POST"}},
 		} {
-			rec := doReq(app, http.MethodOptions, "/items", tc.hdrs...)
-			if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Origin") != "" {
-				t.Fatalf("%s must be rejected", tc.name)
-			}
+			assertSilentPreflightReject(t, doReq(app, http.MethodOptions, "/items", tc.hdrs...), tc.name)
 		}
 
-		// non-wildcard strictly rejects null origin without calling AllowOriginFunc
+		// non-wildcard strictly rejects null/empty origin without calling AllowOriginFunc
 		called := false
-		appStrict := newTestApp(cors.New(cors.Config{
+		appStrict := newTestApp(cors.Config{
 			AllowOriginFunc: func(*mie.Ctx, string) bool {
 				called = true
 				return true
 			},
-		}))
-		recNullStrict := doReq(appStrict, http.MethodOptions, "/items",
+		})
+		assertSilentPreflightReject(t, doReq(appStrict, http.MethodOptions, "/items",
 			"Origin", "null",
 			"Access-Control-Request-Method", "GET",
-		)
-		if recNullStrict.Code != http.StatusNoContent || recNullStrict.Header().Get("Access-Control-Allow-Origin") != "" || called {
-			t.Fatalf("non-wildcard must reject null origin without calling AllowOriginFunc")
-		}
+		), "non-wildcard null origin")
 		for _, rec := range []*httptest.ResponseRecorder{
 			doReq(appStrict, http.MethodOptions, "/items", "Origin", "", "Access-Control-Request-Method", "GET"),
 			doReq(appStrict, http.MethodGet, "/items", "Origin", ""),
 		} {
 			if rec.Header().Get("Access-Control-Allow-Origin") != "" || called {
-				t.Fatalf("non-wildcard must reject explicit empty Origin without calling AllowOriginFunc")
+				t.Fatalf("non-wildcard must reject null/empty Origin without calling AllowOriginFunc")
 			}
 		}
 
 		// empty ACRM rejected even under AllowMethods: ["*"]
-		appStarMethod := newTestApp(cors.New(cors.Config{
-			AllowOrigins: []string{"*"},
-			AllowMethods: []string{"*"},
-		}))
-		recEmptyACRM := doReq(appStarMethod, http.MethodOptions, "/items",
+		appStarMethod := newTestApp(cors.Config{AllowOrigins: []string{"*"}, AllowMethods: []string{"*"}})
+		assertSilentPreflightReject(t, doReq(appStarMethod, http.MethodOptions, "/items",
 			"Origin", "https://a.com",
 			"Access-Control-Request-Method", "",
-		)
-		if recEmptyACRM.Code != http.StatusNoContent || recEmptyACRM.Header().Get("Access-Control-Allow-Origin") != "" {
-			t.Fatalf("empty ACRM must be rejected even under wildcard AllowMethods")
-		}
+		), "empty ACRM under wildcard AllowMethods")
 	})
 
 	t.Run("non-preflight OPTIONS passes through without Vary: Origin", func(t *testing.T) {
-		app := newTestApp(cors.New(cors.Config{
-			AllowOrigins: []string{"https://app.example.com"},
-		}))
+		app := newTestApp(cors.Config{AllowOrigins: []string{"https://app.example.com"}})
 
 		rec := doReq(app, http.MethodOptions, "/items", "Origin", "https://app.example.com")
-		if rec.Header().Get("X-Options-Handler") != "hit" {
-			t.Fatalf("non-preflight OPTIONS must reach route handler")
-		}
-		if rec.Header().Get("Access-Control-Allow-Origin") != "https://app.example.com" {
-			t.Fatalf("ACAO = %q", rec.Header().Get("Access-Control-Allow-Origin"))
-		}
-		if len(rec.Header().Values("Vary")) != 0 {
-			t.Fatalf("non-preflight OPTIONS must not emit Vary, got %v", rec.Header().Values("Vary"))
+		if rec.Header().Get("X-Options-Handler") != "hit" ||
+			rec.Header().Get("Access-Control-Allow-Origin") != "https://app.example.com" ||
+			len(rec.Header().Values("Vary")) != 0 {
+			t.Fatalf("non-preflight OPTIONS unexpected headers: %v", rec.Header())
 		}
 
 		// 无 Origin 但带 ACRM 的 OPTIONS 不是预检，必须透传业务路由
 		recNoOrigin := doReq(app, http.MethodOptions, "/items", "Access-Control-Request-Method", http.MethodPost)
-		if recNoOrigin.Header().Get("X-Options-Handler") != "hit" {
-			t.Fatalf("OPTIONS without Origin must reach route handler")
-		}
-		if recNoOrigin.Header().Get("Access-Control-Allow-Origin") != "" || len(recNoOrigin.Header().Values("Vary")) != 0 {
-			t.Fatalf("OPTIONS without Origin must not emit ACAO/Vary: %v", recNoOrigin.Header())
+		if recNoOrigin.Header().Get("X-Options-Handler") != "hit" ||
+			recNoOrigin.Header().Get("Access-Control-Allow-Origin") != "" ||
+			len(recNoOrigin.Header().Values("Vary")) != 0 {
+			t.Fatalf("OPTIONS without Origin unexpected headers: %v", recNoOrigin.Header())
 		}
 	})
 }
 
 func TestActualRequestsAndVary(t *testing.T) {
 	t.Run("wildcard emits ACAO:* and ExposeHeaders without Vary", func(t *testing.T) {
-		app := newTestApp(cors.New(cors.Config{
-			AllowOrigins:  []string{"*"},
-			ExposeHeaders: []string{"X-Request-Id", "x-request-id"},
-		}))
-		rec := doReq(app, http.MethodGet, "/items", "Origin", "https://any.example")
-		if rec.Code != http.StatusOK ||
-			rec.Header().Get("Access-Control-Allow-Origin") != "*" ||
-			rec.Header().Get("Access-Control-Expose-Headers") != "X-Request-Id" ||
-			len(rec.Header().Values("Vary")) != 0 {
-			t.Fatalf("unexpected response: status=%d headers=%v", rec.Code, rec.Header())
-		}
-
-		appWild := newTestApp(cors.New(cors.Config{
-			AllowOrigins:  []string{"*"},
-			ExposeHeaders: []string{"*"},
-		}))
-		recWild := doReq(appWild, http.MethodGet, "/items")
-		if recWild.Header().Get("Access-Control-Allow-Origin") != "*" ||
-			recWild.Header().Get("Access-Control-Expose-Headers") != "*" {
-			t.Fatalf("unexpected headers: ACAO=%q ACEH=%q",
-				recWild.Header().Get("Access-Control-Allow-Origin"),
-				recWild.Header().Get("Access-Control-Expose-Headers"))
-		}
-
-		appDedup := newTestApp(cors.New(cors.Config{
-			AllowOrigins:  []string{"*"},
-			ExposeHeaders: []string{"X-Total", "x-total", "X-Page"},
-		}))
-		recDedup := doReq(appDedup, http.MethodGet, "/items")
-		if got := recDedup.Header().Get("Access-Control-Expose-Headers"); got != "X-Total, X-Page" {
-			t.Fatalf("ACEH=%q, want %q", got, "X-Total, X-Page")
-		}
-
-		appPlain := newTestApp(cors.New(cors.Config{AllowOrigins: []string{"*"}}))
-		recPlain := doReq(appPlain, http.MethodGet, "/items", "Origin", "https://any.example")
-		if recPlain.Header().Get("Access-Control-Allow-Origin") != "*" ||
-			recPlain.Header().Get("Access-Control-Expose-Headers") != "" ||
-			len(recPlain.Header().Values("Vary")) != 0 {
-			t.Fatalf("plain wildcard unexpected headers: %v", recPlain.Header())
+		for _, tc := range []struct {
+			name     string
+			expose   []string
+			hdrs     []string
+			wantACEH string
+		}{
+			{"dedup single", []string{"X-Request-Id", "x-request-id"}, []string{"Origin", "https://any.example"}, "X-Request-Id"},
+			{"wildcard expose", []string{"*"}, nil, "*"},
+			{"dedup multi", []string{"X-Total", "x-total", "X-Page"}, nil, "X-Total, X-Page"},
+			{"plain", nil, []string{"Origin", "https://any.example"}, ""},
+		} {
+			app := newTestApp(cors.Config{AllowOrigins: []string{"*"}, ExposeHeaders: tc.expose})
+			rec := doReq(app, http.MethodGet, "/items", tc.hdrs...)
+			if rec.Code != http.StatusOK ||
+				rec.Header().Get("Access-Control-Allow-Origin") != "*" ||
+				rec.Header().Get("Access-Control-Expose-Headers") != tc.wantACEH ||
+				len(rec.Header().Values("Vary")) != 0 {
+				t.Fatalf("%s: status=%d headers=%v", tc.name, rec.Code, rec.Header())
+			}
 		}
 	})
 
 	t.Run("non-wildcard always appends Vary: Origin even without Origin or on miss", func(t *testing.T) {
-		app := newTestApp(cors.New(cors.Config{
-			AllowOrigins: []string{"https://*.example.com"},
-		}))
+		app := newTestApp(cors.Config{AllowOrigins: []string{"https://*.example.com"}})
 
-		for _, origin := range []string{"", "https://evil.com", "https://api.example.com"} {
-			var hdrs []string
-			if origin != "" {
-				hdrs = []string{"Origin", origin}
-			}
-			rec := doReq(app, http.MethodGet, "/items", hdrs...)
+		for _, tc := range []struct {
+			hdrs     []string
+			wantACAO string
+		}{
+			{nil, ""},
+			{[]string{"Origin", "https://evil.com"}, ""},
+			{[]string{"Origin", "https://api.example.com"}, "https://api.example.com"},
+			{[]string{"Origin", "https://api.example.com", "Origin", "https://evil.com"}, ""},
+		} {
+			rec := doReq(app, http.MethodGet, "/items", tc.hdrs...)
 			if !slices.Contains(rec.Header().Values("Vary"), "Origin") {
-				t.Errorf("origin=%q: missing Vary: Origin, got %v", origin, rec.Header().Values("Vary"))
+				t.Errorf("hdrs=%v: missing Vary: Origin, got %v", tc.hdrs, rec.Header().Values("Vary"))
 			}
-			wantACAO := ""
-			if origin == "https://api.example.com" {
-				wantACAO = origin
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != tc.wantACAO {
+				t.Errorf("hdrs=%v: ACAO=%q, want %q", tc.hdrs, got, tc.wantACAO)
 			}
-			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != wantACAO {
-				t.Errorf("origin=%q: ACAO=%q, want %q", origin, got, wantACAO)
-			}
-		}
-
-		recDup := doReq(app, http.MethodGet, "/items",
-			"Origin", "https://api.example.com",
-			"Origin", "https://evil.com",
-		)
-		if !slices.Contains(recDup.Header().Values("Vary"), "Origin") {
-			t.Errorf("duplicate Origin on actual request: missing Vary: Origin")
-		}
-		if got := recDup.Header().Get("Access-Control-Allow-Origin"); got != "" {
-			t.Errorf("duplicate Origin on actual request: ACAO=%q, want empty", got)
 		}
 	})
 
@@ -518,9 +401,7 @@ func TestActualRequestsAndVary(t *testing.T) {
 				c.W.Header().Add("Vary", existing.initial)
 				return c.Next()
 			})
-			app.Use(cors.New(cors.Config{
-				AllowOrigins: []string{"https://app.example.com"},
-			}))
+			app.Use(cors.New(cors.Config{AllowOrigins: []string{"https://app.example.com"}}))
 			app.Get("/items", func(c *mie.Ctx, _ struct{}) error {
 				c.W.WriteHeader(http.StatusNoContent)
 				return nil
@@ -535,37 +416,32 @@ func TestActualRequestsAndVary(t *testing.T) {
 
 	t.Run("AllowOriginFunc static short-circuit, null skip, and path-aware allow", func(t *testing.T) {
 		called := 0
-		app := newTestApp(cors.New(cors.Config{
+		app := newTestApp(cors.Config{
 			AllowOrigins: []string{"https://static.example.com"},
 			AllowOriginFunc: func(c *mie.Ctx, o string) bool {
 				called++
 				return c.R.URL.Path == "/items" && o == "https://dynamic.example.com"
 			},
-		}))
+		})
 
-		// static hit and null origin must not invoke callback
 		doReq(app, http.MethodGet, "/items", "Origin", "https://static.example.com")
-		if called != 0 {
-			t.Fatalf("static match must short-circuit callback, called=%d", called)
-		}
 		doReq(app, http.MethodGet, "/items", "Origin", "null")
 		if called != 0 {
-			t.Fatalf("null origin must not invoke callback, called=%d", called)
+			t.Fatalf("static hit or null origin must short-circuit callback, called=%d", called)
 		}
 
-		// dynamic match
 		rec3 := doReq(app, http.MethodGet, "/items", "Origin", "https://dynamic.example.com")
 		if called != 1 || rec3.Header().Get("Access-Control-Allow-Origin") != "https://dynamic.example.com" {
 			t.Fatalf("dynamic match failed: called=%d ACAO=%q", called, rec3.Header().Get("Access-Control-Allow-Origin"))
 		}
 
 		// AllowOriginFunc 追加的 Vary（如按租户头判定）不得被覆盖
-		appVary := newTestApp(cors.New(cors.Config{
+		appVary := newTestApp(cors.Config{
 			AllowOriginFunc: func(c *mie.Ctx, o string) bool {
 				c.W.Header().Add("Vary", "X-Tenant-ID")
 				return o == "https://tenant.example.com"
 			},
-		}))
+		})
 		recVary := doReq(appVary, http.MethodGet, "/items", "Origin", "https://tenant.example.com")
 		if got := recVary.Header().Values("Vary"); !slices.Equal(got, []string{"X-Tenant-ID", "Origin"}) {
 			t.Fatalf("Vary = %v, want [X-Tenant-ID Origin]", got)
@@ -573,14 +449,14 @@ func TestActualRequestsAndVary(t *testing.T) {
 
 		// 预检非法方法或非法请求头必须在纯内存阶段短路，不触发 AllowOriginFunc
 		preCalled := 0
-		appPre := newTestApp(cors.New(cors.Config{
+		appPre := newTestApp(cors.Config{
 			AllowMethods: []string{http.MethodGet},
 			AllowHeaders: []string{"X-Allowed"},
 			AllowOriginFunc: func(c *mie.Ctx, o string) bool {
 				preCalled++
 				return true
 			},
-		}))
+		})
 		doReq(appPre, http.MethodOptions, "/items",
 			"Origin", "https://probe.example",
 			"Access-Control-Request-Method", http.MethodDelete,
@@ -599,15 +475,12 @@ func TestActualRequestsAndVary(t *testing.T) {
 func TestFrameworkIntegrationAndConcurrency(t *testing.T) {
 	t.Run("unregistered OPTIONS preflight returns 204 and 404 keeps CORS headers", func(t *testing.T) {
 		app := mie.New(mie.Config{Logger: slog.New(slog.DiscardHandler)})
-		app.Use(cors.New(cors.Config{
-			AllowOrigins: []string{"https://app.example.com"},
-		}))
+		app.Use(cors.New(cors.Config{AllowOrigins: []string{"https://app.example.com"}}))
 		app.Post("/orders", func(c *mie.Ctx, _ struct{}) error {
 			c.W.WriteHeader(http.StatusNoContent)
 			return nil
 		})
 
-		// unregistered OPTIONS preflight -> 204 (not 405)
 		recPre := doReq(app, http.MethodOptions, "/orders",
 			"Origin", "https://app.example.com",
 			"Access-Control-Request-Method", "POST",
@@ -616,7 +489,6 @@ func TestFrameworkIntegrationAndConcurrency(t *testing.T) {
 			t.Fatalf("preflight: status=%d ACAO=%q", recPre.Code, recPre.Header().Get("Access-Control-Allow-Origin"))
 		}
 
-		// unregistered OPTIONS preflight rejected -> clean 204 without 405 Allow/Content-Type/nosniff residue
 		recRej := doReq(app, http.MethodOptions, "/orders",
 			"Origin", "https://evil.example",
 			"Access-Control-Request-Method", "POST",
@@ -629,7 +501,6 @@ func TestFrameworkIntegrationAndConcurrency(t *testing.T) {
 			t.Fatalf("rejected preflight: status=%d headers=%v", recRej.Code, recRej.Header())
 		}
 
-		// 404 preserves ACAO and Vary
 		rec404 := doReq(app, http.MethodGet, "/missing", "Origin", "https://app.example.com")
 		if rec404.Code != http.StatusNotFound ||
 			rec404.Header().Get("Access-Control-Allow-Origin") != "https://app.example.com" ||
@@ -660,13 +531,13 @@ func TestFrameworkIntegrationAndConcurrency(t *testing.T) {
 	})
 
 	t.Run("concurrent preflight and actual requests under race detector", func(t *testing.T) {
-		app := newTestApp(cors.New(cors.Config{
+		app := newTestApp(cors.Config{
 			AllowOrigins:     []string{"https://app.example.com"},
 			AllowHeaders:     []string{"Content-Type", "X-Token"},
 			ExposeHeaders:    []string{"X-Request-Id"},
 			AllowCredentials: true,
 			MaxAge:           600,
-		}))
+		})
 
 		var wg sync.WaitGroup
 		for range 32 {
@@ -680,8 +551,7 @@ func TestFrameworkIntegrationAndConcurrency(t *testing.T) {
 					if recPre.Code != http.StatusNoContent {
 						t.Errorf("preflight status=%d", recPre.Code)
 					}
-					recGet := doReq(app, http.MethodGet, "/items", "Origin", "https://app.example.com")
-					if recGet.Code != http.StatusOK {
+					if recGet := doReq(app, http.MethodGet, "/items", "Origin", "https://app.example.com"); recGet.Code != http.StatusOK {
 						t.Errorf("get status=%d", recGet.Code)
 					}
 				}
@@ -692,30 +562,34 @@ func TestFrameworkIntegrationAndConcurrency(t *testing.T) {
 }
 
 func TestHeaderSliceIsolation(t *testing.T) {
-	t.Run("actual 3-index slices isolate Vary append and ACAO mutation within and across requests", func(t *testing.T) {
+	newIsolationApp := func(cfg cors.Config, mutate func(http.Header)) *mie.App {
 		app := mie.New(mie.Config{Logger: slog.New(slog.DiscardHandler)})
-		app.Use(cors.New(cors.Config{
-			AllowOrigins:     []string{"https://app.example.com"},
-			AllowCredentials: true,
-			ExposeHeaders:    []string{"X-Request-Id"},
-		}))
+		app.Use(cors.New(cfg))
 		app.Get("/mutate", func(c *mie.Ctx, _ struct{}) error {
-			wh := c.W.Header()
-			// 对 Vary/ACAO/ACAC 执行 append 均不得覆盖相邻响应头槽（依赖 cap==1）
-			wh.Add(mie.HeaderVary, "Accept-Encoding")
-			if got := wh.Get(mie.HeaderAccessControlAllowOrigin); got != "https://app.example.com" {
-				t.Errorf("ACAO corrupted by Vary append: got %q", got)
-			}
-			wh.Add(mie.HeaderAccessControlAllowOrigin, "https://extra.invalid")
-			wh.Add(mie.HeaderAccessControlAllowCredentials, "extra")
-			// 就地改写 ACAO 不得污染同一请求的 ACAC/ACEH 或后续请求
-			wh[mie.HeaderAccessControlAllowOrigin][0] = "https://tampered.invalid"
+			mutate(c.W.Header())
 			c.W.WriteHeader(http.StatusOK)
 			return nil
 		})
 		app.Get("/clean", func(c *mie.Ctx, _ struct{}) error {
 			c.W.WriteHeader(http.StatusOK)
 			return nil
+		})
+		return app
+	}
+
+	t.Run("actual 3-index slices isolate Vary append and ACAO mutation within and across requests", func(t *testing.T) {
+		app := newIsolationApp(cors.Config{
+			AllowOrigins:     []string{"https://app.example.com"},
+			AllowCredentials: true,
+			ExposeHeaders:    []string{"X-Request-Id"},
+		}, func(wh http.Header) {
+			wh.Add(mie.HeaderVary, "Accept-Encoding")
+			if got := wh.Get(mie.HeaderAccessControlAllowOrigin); got != "https://app.example.com" {
+				t.Errorf("ACAO corrupted by Vary append: got %q", got)
+			}
+			wh.Add(mie.HeaderAccessControlAllowOrigin, "https://extra.invalid")
+			wh.Add(mie.HeaderAccessControlAllowCredentials, "extra")
+			wh[mie.HeaderAccessControlAllowOrigin][0] = "https://tampered.invalid"
 		})
 
 		rec1 := doReq(app, http.MethodGet, "/mutate", "Origin", "https://app.example.com")
@@ -736,28 +610,17 @@ func TestHeaderSliceIsolation(t *testing.T) {
 	})
 
 	t.Run("actual wildcard with ExposeHeaders isolates mutation across requests", func(t *testing.T) {
-		app := mie.New(mie.Config{Logger: slog.New(slog.DiscardHandler)})
-		app.Use(cors.New(cors.Config{
+		app := newIsolationApp(cors.Config{
 			AllowOrigins:  []string{"*"},
 			ExposeHeaders: []string{"X-Trace"},
-		}))
-		app.Get("/mutate", func(c *mie.Ctx, _ struct{}) error {
-			wh := c.W.Header()
+		}, func(wh http.Header) {
 			wh.Add(mie.HeaderAccessControlAllowOrigin, "extra")
 			wh[mie.HeaderAccessControlAllowOrigin][0] = "tampered"
-			c.W.WriteHeader(http.StatusOK)
-			return nil
-		})
-		app.Get("/clean", func(c *mie.Ctx, _ struct{}) error {
-			c.W.WriteHeader(http.StatusOK)
-			return nil
 		})
 
-		rec1 := doReq(app, http.MethodGet, "/mutate")
-		if got := rec1.Header().Get(mie.HeaderAccessControlExposeHeaders); got != "X-Trace" {
-			t.Fatalf("ACEH corrupted by ACAO append: %q", got)
+		if rec1 := doReq(app, http.MethodGet, "/mutate"); rec1.Header().Get(mie.HeaderAccessControlExposeHeaders) != "X-Trace" {
+			t.Fatalf("ACEH corrupted by ACAO append: %q", rec1.Header().Get(mie.HeaderAccessControlExposeHeaders))
 		}
-
 		rec2 := doReq(app, http.MethodGet, "/clean")
 		if rec2.Header().Get(mie.HeaderAccessControlAllowOrigin) != "*" ||
 			rec2.Header().Get(mie.HeaderAccessControlExposeHeaders) != "X-Trace" {
@@ -768,13 +631,13 @@ func TestHeaderSliceIsolation(t *testing.T) {
 	})
 
 	t.Run("preflight 3-index slices isolate Add and mutation within and across requests", func(t *testing.T) {
-		app := newTestApp(cors.New(cors.Config{
+		app := newTestApp(cors.Config{
 			AllowOrigins:     []string{"https://app.example.com"},
 			AllowMethods:     []string{"GET", "POST"},
 			AllowHeaders:     []string{"X-Token"},
 			AllowCredentials: true,
 			MaxAge:           600,
-		}))
+		})
 
 		req := httptest.NewRequest(http.MethodOptions, "/items", nil)
 		req.Header.Set("Origin", "https://app.example.com")
@@ -791,13 +654,11 @@ func TestHeaderSliceIsolation(t *testing.T) {
 
 		rec1 := httptest.NewRecorder()
 		app.ServeHTTP(rec1, req)
-		// 在 Add 前先确定性锁死每个预检头切片 cap==1（避开 map 随机遍历序导致兄弟槽先重分配而漏检）
 		for k := range preflightWant {
 			if gotCap := cap(rec1.Header()[k]); gotCap != 1 {
 				t.Fatalf("preflight header %s cap = %d, want 1", k, gotCap)
 			}
 		}
-		// 对任一预检响应头执行 Add 均不得覆写相邻响应头槽
 		for k := range preflightWant {
 			rec1.Header().Add(k, "EXTRA")
 		}
@@ -827,14 +688,13 @@ func TestConfigDefensiveCopy(t *testing.T) {
 	headers := []string{"X-Token"}
 	expose := []string{"X-Trace"}
 
-	app := newTestApp(cors.New(cors.Config{
+	app := newTestApp(cors.Config{
 		AllowOrigins:  origins,
 		AllowMethods:  methods,
 		AllowHeaders:  headers,
 		ExposeHeaders: expose,
-	}))
+	})
 
-	// 启动后篡改调用方传入的切片，不得影响中间件行为
 	origins[0] = "https://evil.example.com"
 	methods[0] = http.MethodDelete
 	headers[0] = "X-Evil"
@@ -939,4 +799,102 @@ func ExampleNew() {
 	fmt.Println(rec.Header().Get("Access-Control-Allow-Origin"), rec.Header().Get("Access-Control-Allow-Credentials"))
 	// Output:
 	// https://app.example.com true
+}
+
+type benchWriter struct {
+	header http.Header
+	code   int
+}
+
+func (w *benchWriter) Header() http.Header         { return w.header }
+func (w *benchWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (w *benchWriter) WriteHeader(statusCode int)  { w.code = statusCode }
+
+func newBenchApp(cfg cors.Config) *mie.App {
+	app := mie.New(mie.Config{Logger: slog.New(slog.DiscardHandler)})
+	app.Use(cors.New(cfg))
+	app.Get("/items", func(c *mie.Ctx, _ struct{}) error {
+		return nil
+	})
+	return app
+}
+
+func BenchmarkActualWildcard(b *testing.B) {
+	app := newBenchApp(cors.Config{AllowOrigins: []string{"*"}})
+	req := httptest.NewRequest(http.MethodGet, "/items", nil)
+	req.Header.Set("Origin", "https://app.example.com")
+	w := &benchWriter{header: make(http.Header, 4)}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		clear(w.header)
+		app.ServeHTTP(w, req)
+	}
+}
+
+func BenchmarkActualExactOrigin(b *testing.B) {
+	app := newBenchApp(cors.Config{
+		AllowOrigins:     []string{"https://app.example.com"},
+		AllowCredentials: true,
+	})
+	req := httptest.NewRequest(http.MethodGet, "/items", nil)
+	req.Header.Set("Origin", "https://app.example.com")
+	w := &benchWriter{header: make(http.Header, 4)}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		clear(w.header)
+		app.ServeHTTP(w, req)
+	}
+}
+
+func BenchmarkActualSubdomainOrigin(b *testing.B) {
+	app := newBenchApp(cors.Config{
+		AllowOrigins: []string{"https://**.example.com"},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/items", nil)
+	req.Header.Set("Origin", "https://a.b.example.com")
+	w := &benchWriter{header: make(http.Header, 4)}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		clear(w.header)
+		app.ServeHTTP(w, req)
+	}
+}
+
+func BenchmarkPreflightHit(b *testing.B) {
+	app := newBenchApp(cors.Config{
+		AllowOrigins:     []string{"https://app.example.com"},
+		AllowHeaders:     []string{"Content-Type", "X-Token", "X-Request-Id"},
+		AllowCredentials: true,
+		MaxAge:           600,
+	})
+	req := httptest.NewRequest(http.MethodOptions, "/items", nil)
+	req.Header.Set("Origin", "https://app.example.com")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	req.Header.Set("Access-Control-Request-Headers", "content-type, x-token, x-request-id")
+	w := &benchWriter{header: make(http.Header, 8)}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		clear(w.header)
+		app.ServeHTTP(w, req)
+	}
+}
+
+func BenchmarkPreflightReject(b *testing.B) {
+	app := newBenchApp(cors.Config{
+		AllowOrigins: []string{"https://app.example.com"},
+	})
+	req := httptest.NewRequest(http.MethodOptions, "/items", nil)
+	req.Header.Set("Origin", "https://evil.example.com")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	w := &benchWriter{header: make(http.Header, 4)}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		clear(w.header)
+		app.ServeHTTP(w, req)
+	}
 }

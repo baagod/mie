@@ -19,54 +19,23 @@ type bodyIn struct {
 func TestBindBodyOnlyExplicitJSONFields(t *testing.T) {
 	var got bodyIn
 	r := New()
-	r.Post("/users", func(c *Ctx, in bodyIn) error {
-		got = in
-		return nil
-	})
+	r.Post("/users", func(c *Ctx, in bodyIn) error { got = in; return nil })
 
-	// 只有 CT 明确是 JSON 才解 body；键名精确匹配：Extra 写字段，extra/unknown 忽略。
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/users",
-		strings.NewReader(`{"name":"alice","Extra":"hack","extra":"low","unknown":1}`),
-	)
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	if got.Name != "alice" || got.Extra != "hack" {
-		t.Fatalf("bound = %+v, want Name=alice、Extra=hack", got)
-	}
-
-	// CT 没有解码器：返回 415，不读 body，字段保持零值。
-	got = bodyIn{}
-	req = httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`{"name":"alice"}`))
-	req.Header.Set(HeaderContentType, "text/plain")
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnsupportedMediaType || got != (bodyIn{}) {
-		t.Fatalf("text/plain: status=%d in=%+v, want 415 且零值", rec.Code, got)
-	}
-}
-
-func TestBindBodyKeyIsCaseSensitive(t *testing.T) {
-	var got bodyIn
-	r := New()
-	r.Post("/users", func(c *Ctx, in bodyIn) error {
-		got = in
-		return nil
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`{"Name":"alice"}`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	r.ServeHTTP(httptest.NewRecorder(), req)
-
-	if got.Name != "" {
-		t.Fatalf("Name = %q, want 空（键名精确匹配）", got.Name)
+	for _, tc := range []struct {
+		name     string
+		ct, body string
+		wantCode int
+		want     bodyIn
+	}{
+		{"exact match", MIMEJSON, `{"name":"alice","Extra":"hack","extra":"low","unknown":1}`, http.StatusOK, bodyIn{Name: "alice", Extra: "hack"}},
+		{"case sensitive", MIMEJSON, `{"Name":"alice"}`, http.StatusOK, bodyIn{}},
+		{"unsupported ct", "text/plain", `{"name":"alice"}`, http.StatusUnsupportedMediaType, bodyIn{}},
+	} {
+		got = bodyIn{}
+		rec := doReq(r, http.MethodPost, "/users", strings.NewReader(tc.body), HeaderContentType, tc.ct)
+		if rec.Code != tc.wantCode || got != tc.want {
+			t.Fatalf("%s: status=%d in=%+v, want %d %+v", tc.name, rec.Code, got, tc.wantCode, tc.want)
+		}
 	}
 }
 
@@ -78,10 +47,7 @@ func TestEmptyStructInputSkipsBody(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/noin", strings.NewReader("not json"))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doJSON(r, http.MethodPost, "/noin", "not json")
 
 	if rec.Code != http.StatusOK || !served || rec.Body.Len() != 0 {
 		t.Fatalf("status=%d served=%v body=%q, want 200、handler 执行、空 body", rec.Code, served, rec.Body.String())
@@ -97,20 +63,14 @@ func TestBindBodyNonObjectAndNull(t *testing.T) {
 	})
 
 	// 数组不是对象：解进 map 失败，仍然是 400。
-	req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`[1,2]`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doJSON(r, http.MethodPost, "/users", `[1,2]`)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bind body") {
 		t.Fatalf("array: status=%d body=%q, want 400 且含 bind body", rec.Code, rec.Body.String())
 	}
 
 	// null 等同空 body：handler 拿到零值 IN。
 	got = bodyIn{}
-	req = httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`null`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec = doJSON(r, http.MethodPost, "/users", `null`)
 	if rec.Code != http.StatusOK || got != (bodyIn{}) {
 		t.Fatalf("null: status=%d in=%+v, want 200 且零值", rec.Code, got)
 	}
@@ -126,10 +86,7 @@ func TestBindBodyTooLargeByMiddleware(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`{"name":"0123456789"}`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doJSON(r, http.MethodPost, "/users", `{"name":"0123456789"}`)
 
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", rec.Code)
@@ -182,10 +139,7 @@ func TestMaxBodyBytesDefaultIs1MiB(t *testing.T) {
 	})
 
 	body := `{"name":"` + strings.Repeat("a", 1<<20) + `"}`
-	req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(body))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doJSON(r, http.MethodPost, "/users", body)
 
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", rec.Code)
@@ -198,10 +152,7 @@ func TestMaxBodyBytesDisabled(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/echo", strings.NewReader(`{"name":"0123456789"}`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doJSON(r, http.MethodPost, "/echo", `{"name":"0123456789"}`)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -216,33 +167,62 @@ func TestMaxBodyBytesSkipsMultipart(t *testing.T) {
 	})
 
 	body := "--x\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n" + strings.Repeat("a", 64) + "\r\n--x--\r\n"
-	req := httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader(body))
-	req.Header.Set(HeaderContentType, "multipart/form-data; boundary=x")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/upload", strings.NewReader(body), HeaderContentType, "multipart/form-data; boundary=x")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 }
 
-type bodyErrorReader struct{}
-
-func (bodyErrorReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
-
-func TestBindBodyReadErrorIs500(t *testing.T) {
-	r := New()
-	r.Post("/users", func(c *Ctx, in bodyIn) error {
-		return nil
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/users", bodyErrorReader{})
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", rec.Code)
+func TestBodyReadErrorsReturn500(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(r *App)
+		req   func() *http.Request
+	}{
+		{
+			name:  "json bind read error",
+			setup: func(r *App) { r.Post("/p", func(*Ctx, bodyIn) error { return nil }) },
+			req: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/p", errReader{errors.New("read failed")})
+				req.Header.Set(HeaderContentType, MIMEJSON)
+				return req
+			},
+		},
+		{
+			name: "truncated connection",
+			setup: func(r *App) {
+				r.Post("/p", func(c *Ctx, _ struct{}) (res Result[int]) {
+					b, err := c.Body()
+					return *res.With(len(b), err)
+				})
+			},
+			req: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/p", errReader{io.ErrUnexpectedEOF})
+				req.ContentLength = 10
+				return req
+			},
+		},
+		{
+			name:  "urlencoded form read error",
+			setup: func(r *App) { r.Post("/p", func(*Ctx, formIn) error { return nil }) },
+			req: func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/p", errReader{errors.New("read failed")})
+				req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
+				return req
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := New()
+			tc.setup(r)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, tc.req())
+			if rec.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500", rec.Code)
+			}
+		})
 	}
 }
 
@@ -260,8 +240,7 @@ func TestBodyIsCached(t *testing.T) {
 		return *res.With(string(first) + "|" + string(second))
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/echo", strings.NewReader("hi")))
+	rec := doReq(r, http.MethodPost, "/echo", strings.NewReader("hi"))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -282,8 +261,7 @@ func TestBodyErrorIsCached(t *testing.T) {
 		return *res.With("", first)
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/echo", strings.NewReader("0123456789")))
+	rec := doReq(r, http.MethodPost, "/echo", strings.NewReader("0123456789"))
 
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", rec.Code)
@@ -302,8 +280,7 @@ func TestBodyReadsPayloadAbovePreallocLimit(t *testing.T) {
 		return *res.With(string(b), err)
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/echo", strings.NewReader(payload)))
+	rec := doReq(r, http.MethodPost, "/echo", strings.NewReader(payload))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -336,27 +313,6 @@ func TestBodyReadsPastDeclaredLength(t *testing.T) {
 	}
 }
 
-type truncatedBody struct{}
-
-func (truncatedBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
-
-func TestBodyTruncatedConnectionIs500(t *testing.T) {
-	r := New()
-	r.Post("/echo", func(c *Ctx, _ struct{}) (res Result[int]) {
-		b, err := c.Body()
-		return *res.With(len(b), err)
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/echo", truncatedBody{})
-	req.ContentLength = 10
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", rec.Code)
-	}
-}
-
 func TestBodyPreallocatesDeclaredLength(t *testing.T) {
 	const body = "0123456789"
 
@@ -368,9 +324,7 @@ func TestBodyPreallocatesDeclaredLength(t *testing.T) {
 		return *res.With(len(b), err)
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/echo", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/echo", strings.NewReader(body))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -431,10 +385,7 @@ func TestBindBodyByContentType(t *testing.T) {
 		{http.MethodPost, "application/vnd.api+json", "alice"},
 	}
 	for _, tc := range cases {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(tc.method, "/p", strings.NewReader(body))
-		req.Header.Set(HeaderContentType, tc.ct)
-		r.ServeHTTP(rec, req)
+		rec := doReq(r, tc.method, "/p", strings.NewReader(body), HeaderContentType, tc.ct)
 		if rec.Code != http.StatusOK || rec.Body.String() != tc.want {
 			t.Fatalf("%s %s status/body = %d/%q, want 200/%q", tc.method, tc.ct, rec.Code, rec.Body.String(), tc.want)
 		}
@@ -461,12 +412,7 @@ func TestBindBodyUnsupportedMediaType(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader(tc.body))
-			if tc.contentType != "" {
-				req.Header.Set(HeaderContentType, tc.contentType)
-			}
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, req)
+			rec := doReq(r, http.MethodPost, "/p", strings.NewReader(tc.body), HeaderContentType, tc.contentType)
 
 			if rec.Code != http.StatusUnsupportedMediaType {
 				t.Fatalf("status = %d, want 415", rec.Code)
@@ -478,30 +424,22 @@ func TestBindBodyUnsupportedMediaType(t *testing.T) {
 // XML 解码默认不开启（返回 415），显式配置 Codecs.XML.Decode 后按 XML 解析。
 
 func TestBindBodyXMLOptIn(t *testing.T) {
-	type in struct {
-		Name string
-	}
-
-	plain := New()
-	plain.Post("/p", func(c *Ctx, v in) string { return v.Name })
-
-	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("<in><Name>alice</Name></in>"))
-	req.Header.Set(HeaderContentType, MIMEXML)
-	rec := httptest.NewRecorder()
-	plain.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("default status = %d, want 415", rec.Code)
-	}
-
-	withXML := New(Config{Codecs: Codecs{XML: Codec{Decode: xml.Unmarshal}}})
-	withXML.Post("/p", func(c *Ctx, v in) string { return v.Name })
-
-	req2 := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("<in><Name>alice</Name></in>"))
-	req2.Header.Set(HeaderContentType, MIMEXML)
-	rec2 := httptest.NewRecorder()
-	withXML.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusOK || rec2.Body.String() != "alice" {
-		t.Fatalf("status/body = %d/%q, want 200/alice", rec2.Code, rec2.Body.String())
+	type in struct{ Name string }
+	for _, tc := range []struct {
+		name     string
+		cfg      []Config
+		wantCode int
+		wantBody string
+	}{
+		{"default", nil, http.StatusUnsupportedMediaType, ""},
+		{"opt-in", []Config{{Codecs: Codecs{XML: Codec{Decode: xml.Unmarshal}}}}, http.StatusOK, "alice"},
+	} {
+		r := New(tc.cfg...)
+		r.Post("/p", func(c *Ctx, v in) string { return v.Name })
+		rec := doReq(r, http.MethodPost, "/p", strings.NewReader("<in><Name>alice</Name></in>"), HeaderContentType, MIMEXML)
+		if rec.Code != tc.wantCode || (tc.wantBody != "" && rec.Body.String() != tc.wantBody) {
+			t.Fatalf("%s: status/body = %d/%q, want %d/%q", tc.name, rec.Code, rec.Body.String(), tc.wantCode, tc.wantBody)
+		}
 	}
 }
 
@@ -515,10 +453,7 @@ func TestBindBodySkipsMultipart(t *testing.T) {
 	r := New()
 	r.Post("/p", func(c *Ctx, v in) string { return v.Name })
 
-	req := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader("--x--"))
-	req.Header.Set(HeaderContentType, MIMEMultipartForm+"; boundary=x")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/p", strings.NewReader("--x--"), HeaderContentType, MIMEMultipartForm+"; boundary=x")
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "" {
 		t.Fatalf("status/body = %d/%q, want 200/empty", rec.Code, rec.Body.String())
@@ -567,10 +502,7 @@ func TestBindBodyStructuredSuffixUsesBaseDecoder(t *testing.T) {
 	r := New(Config{Codecs: Codecs{XML: Codec{Decode: decode}}})
 	r.Post("/s", func(c *Ctx, v in) string { return v.Name })
 
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/s", strings.NewReader("alice"))
-	req.Header.Set(HeaderContentType, "application/atom+xml")
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/s", strings.NewReader("alice"), HeaderContentType, "application/atom+xml")
 	if rec.Code != http.StatusOK || rec.Body.String() != "alice" {
 		t.Fatalf("status/body = %d/%q, want 200/alice", rec.Code, rec.Body.String())
 	}
@@ -589,10 +521,7 @@ func TestBindBodyUsesConfiguredDecoder(t *testing.T) {
 	}}})
 	r.Post("/decode", func(c *Ctx, in string) string { return in })
 
-	req := httptest.NewRequest(http.MethodPost, "/decode", strings.NewReader("raw"))
-	req.Header.Set(HeaderContentType, MIMEMsgpack)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/decode", strings.NewReader("raw"), HeaderContentType, MIMEMsgpack)
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "decoded:raw" {
 		t.Fatalf("status/body = %d/%q, want 200 with decoded body", rec.Code, rec.Body.String())
@@ -611,11 +540,7 @@ func TestBindSeesContentTypeRewrittenByMiddleware(t *testing.T) {
 	})
 	r.Post("/rewrite", func(c *Ctx, in *bodyIn) string { return in.Name })
 
-	req := httptest.NewRequest(http.MethodPost, "/rewrite", strings.NewReader(`{"name":"x"}`))
-	req.Header.Set(HeaderContentType, "text/plain")
-	req.Header.Set(HeaderAccept, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/rewrite", strings.NewReader(`{"name":"x"}`), HeaderContentType, "text/plain", HeaderAccept, MIMEJSON)
 
 	if rec.Code != http.StatusOK || rec.Body.String() != `"x"` {
 		t.Fatalf("status/body = %d/%q, want 200 with \"x\"", rec.Code, rec.Body.String())
@@ -640,10 +565,7 @@ func TestBodyBeforeFormBind(t *testing.T) {
 	})
 	r.Post("/form", func(c *Ctx, in in) string { return in.Name })
 
-	req := httptest.NewRequest(http.MethodPost, "/form", strings.NewReader("name=alice"))
-	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/form", strings.NewReader("name=alice"), HeaderContentType, MIMEFormURLEncoded)
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "alice" || raw != "name=alice" {
 		t.Fatalf("status=%d body=%q raw=%q, want 200/alice/name=alice", rec.Code, rec.Body.String(), raw)
@@ -665,10 +587,7 @@ func TestFormBindAfterMiddlewareParseForm(t *testing.T) {
 	})
 	r.Post("/form", func(c *Ctx, in in) string { return in.Name })
 
-	req := httptest.NewRequest(http.MethodPost, "/form", strings.NewReader("name=alice"))
-	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/form", strings.NewReader("name=alice"), HeaderContentType, MIMEFormURLEncoded)
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "alice" {
 		t.Fatalf("status=%d body=%q, want 200/alice", rec.Code, rec.Body.String())
@@ -689,32 +608,10 @@ func TestFormBindBeforeBody(t *testing.T) {
 		return in.Name
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/form", strings.NewReader("name=bob"))
-	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/form", strings.NewReader("name=bob"), HeaderContentType, MIMEFormURLEncoded)
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "bob" || raw != "name=bob" {
 		t.Fatalf("status=%d body=%q raw=%q, want 200/bob/name=bob", rec.Code, rec.Body.String(), raw)
-	}
-}
-
-type bodyCancelReader struct{}
-
-func (bodyCancelReader) Read([]byte) (int, error) { return 0, context.Canceled }
-
-// 锁定：urlencoded 表单体读取失败返回 500，与 BindBody 一致。
-func TestBindFormReadErrorIs500(t *testing.T) {
-	r := New()
-	r.Post("/form", func(c *Ctx, in formIn) error { return nil })
-
-	req := httptest.NewRequest(http.MethodPost, "/form", bodyErrorReader{})
-	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", rec.Code)
 	}
 }
 
@@ -735,7 +632,7 @@ func TestBindFormCanceledIs499(t *testing.T) {
 			}})
 			r.Post("/form", func(c *Ctx, in formIn) error { return nil })
 
-			req := httptest.NewRequest(http.MethodPost, "/form", bodyCancelReader{})
+			req := httptest.NewRequest(http.MethodPost, "/form", errReader{context.Canceled})
 			req.Header.Set(HeaderContentType, tc.ct)
 			ctx, cancel := context.WithCancel(req.Context())
 			cancel()
@@ -749,20 +646,29 @@ func TestBindFormCanceledIs499(t *testing.T) {
 	}
 }
 
+func newWarmBodyCtx(t *testing.T, warmup string) (*Ctx, *byte, int) {
+	t.Helper()
+	c := newTestCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(warmup)))
+	b, err := c.Body()
+	if err != nil || string(b) != warmup {
+		t.Fatalf("warmup Body() = (%q, %v), want (%q, nil)", b, err, warmup)
+	}
+	return c, &b[0], cap(b)
+}
+
+func resetBodyReq(c *Ctx, req *http.Request) {
+	c.release()
+	c.reset(httptest.NewRecorder(), req, testApp)
+}
+
+func resetBodyStr(c *Ctx, body string) {
+	resetBodyReq(c, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+}
+
 // 锁定：同一 Ctx 跨请求复用小包 bodyBuf，不串台且底层数组一致。
 func TestBodyReusesPooledBuffer(t *testing.T) {
-	app := New()
-	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello world")), app)
-
-	b1, err := c.Body()
-	if err != nil || string(b1) != "hello world" {
-		t.Fatalf("first Body() = (%q, %v), want (%q, nil)", b1, err, "hello world")
-	}
-	ptr1 := &b1[0]
-	cap1 := cap(b1)
-
-	c.release()
-	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hi")), app)
+	c, ptr1, cap1 := newWarmBodyCtx(t, "hello world")
+	resetBodyStr(c, "hi")
 
 	b2, err := c.Body()
 	if err != nil || string(b2) != "hi" {
@@ -775,20 +681,10 @@ func TestBodyReusesPooledBuffer(t *testing.T) {
 
 // 锁定：超过 preallocBody 的大包单独读取，不常驻池中也不冲掉原有小缓冲。
 func TestBodyOversizedDoesNotOverwritePooledBuffer(t *testing.T) {
-	app := New()
-	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello")), app)
-
-	b1, err := c.Body()
-	if err != nil || string(b1) != "hello" {
-		t.Fatalf("warmup Body() = (%q, %v)", b1, err)
-	}
-	ptr1 := &b1[0]
-	cap1 := cap(b1)
+	c, ptr1, cap1 := newWarmBodyCtx(t, "hello")
 
 	large := strings.Repeat("x", preallocBody+10)
-	c.release()
-	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(large)), app)
-
+	resetBodyStr(c, large)
 	bLarge, err := c.Body()
 	if err != nil || string(bLarge) != large {
 		t.Fatalf("large Body() len=%d err=%v, want %d", len(bLarge), err, len(large))
@@ -797,35 +693,20 @@ func TestBodyOversizedDoesNotOverwritePooledBuffer(t *testing.T) {
 		t.Fatalf("cap(bodyBuf) = %d after large body, want preserved %d", cap(c.body.buf), cap1)
 	}
 
-	c.release()
-	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("yo")), app)
-
-	b3, err := c.Body()
-	if err != nil || string(b3) != "yo" {
-		t.Fatalf("third Body() = (%q, %v)", b3, err)
-	}
-	if &b3[0] != ptr1 {
-		t.Fatalf("preserved bodyBuf not reused after large body")
+	resetBodyStr(c, "yo")
+	if b3, err := c.Body(); err != nil || string(b3) != "yo" || &b3[0] != ptr1 {
+		t.Fatalf("preserved bodyBuf not reused after large body: (%q, %v)", b3, err)
 	}
 }
 
 // 锁定：解压类场景实际体超过 preallocBody+1 时，不把扩容后的大缓冲留进 bodyBuf。
 func TestBodyPastDeclaredLengthAboveLimitDoesNotRetain(t *testing.T) {
-	app := New()
-	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello")), app)
-
-	b1, err := c.Body()
-	if err != nil {
-		t.Fatalf("warmup Body() err = %v", err)
-	}
-	cap1 := cap(b1)
+	c, _, cap1 := newWarmBodyCtx(t, "hello")
 
 	expanded := strings.Repeat("z", preallocBody+100)
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(expanded))
 	req.ContentLength = 10 // 模拟解压中间件：声明长度很小，实际体超过 preallocBody+1
-
-	c.release()
-	c.reset(httptest.NewRecorder(), req, app)
+	resetBodyReq(c, req)
 
 	bExp, err := c.Body()
 	if err != nil || string(bExp) != expanded {
@@ -853,20 +734,11 @@ func (r *errAfterReader) Read(p []byte) (int, error) {
 
 // 锁定：读取中途报错时，不把这次新建的缓冲回写覆盖已预热的 bodyBuf。
 func TestBodyReadErrorDoesNotOverwritePooledBuffer(t *testing.T) {
-	app := New()
-	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello")), app)
-
-	b1, err := c.Body()
-	if err != nil || string(b1) != "hello" {
-		t.Fatalf("warmup Body() = (%q, %v)", b1, err)
-	}
-	ptr1 := &b1[0]
-	cap1 := cap(b1)
+	c, ptr1, cap1 := newWarmBodyCtx(t, "hello")
 
 	req := httptest.NewRequest(http.MethodPost, "/", &errAfterReader{data: []byte("part"), err: io.ErrUnexpectedEOF})
 	req.ContentLength = 64 // 比 cap1 大，会触发新 make([]byte, 0, 65)
-	c.release()
-	c.reset(httptest.NewRecorder(), req, app)
+	resetBodyReq(c, req)
 
 	if _, err := c.Body(); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("Body() err = %v, want io.ErrUnexpectedEOF", err)
@@ -875,56 +747,35 @@ func TestBodyReadErrorDoesNotOverwritePooledBuffer(t *testing.T) {
 		t.Fatalf("cap(bodyBuf) = %d after read error, want preserved %d", cap(c.body.buf), cap1)
 	}
 
-	c.release()
-	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("yo")), app)
-	b3, err := c.Body()
-	if err != nil || string(b3) != "yo" || &b3[0] != ptr1 {
+	resetBodyStr(c, "yo")
+	if b3, err := c.Body(); err != nil || string(b3) != "yo" || &b3[0] != ptr1 {
 		t.Fatalf("after error: Body() = (%q, %v) ptr=%p/%p", b3, err, &b3[0], ptr1)
 	}
 }
 
 // 锁定：Body(true) 返回脱离池化缓冲的独立副本，跨请求不被覆写，且不破坏 bodyBuf 复用与同请求缓存。
 func TestBodyCloneDetachesFromPooledBuffer(t *testing.T) {
-	app := New()
-	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello world")), app)
-
-	// 先默认读（命中池化缓冲），再传 true 脱离
-	bPool, err := c.Body()
-	if err != nil || string(bPool) != "hello world" {
-		t.Fatalf("Body() = (%q, %v)", bPool, err)
-	}
-	poolPtr := &bPool[0]
+	c, poolPtr, _ := newWarmBodyCtx(t, "hello world")
 
 	// 显式传 false 仍复用池化缓冲，不触发克隆
-	bFalse, err := c.Body(false)
-	if err != nil || &bFalse[0] != poolPtr {
+	if bFalse, err := c.Body(false); err != nil || &bFalse[0] != poolPtr {
 		t.Fatalf("Body(false) ptr=%p/%p err=%v, want pooled buffer", &bFalse[0], poolPtr, err)
 	}
 
 	b1, err := c.Body(true)
-	if err != nil || string(b1) != "hello world" {
-		t.Fatalf("Body(true) = (%q, %v)", b1, err)
-	}
-	if &b1[0] == poolPtr {
-		t.Fatalf("Body(true) still aliases pooled buffer %p", poolPtr)
+	if err != nil || string(b1) != "hello world" || &b1[0] == poolPtr {
+		t.Fatalf("Body(true) = (%q, %v) aliased=%v", b1, err, &b1[0] == poolPtr)
 	}
 
 	// 同请求内再次调 Body(true) 复用已脱离的缓存，不再重复拷贝
-	b2, err := c.Body(true)
-	if err != nil || &b2[0] != &b1[0] {
+	if b2, err := c.Body(true); err != nil || &b2[0] != &b1[0] {
 		t.Fatalf("second Body(true) ptr=%p/%p err=%v, want same detached slice", &b2[0], &b1[0], err)
 	}
 
 	// 归还并复用到下个请求：池化缓冲仍被复用，但之前 clone 的 b1 内容不受影响
-	c.release()
-	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("next req")), app)
-
-	bNext, err := c.Body()
-	if err != nil || string(bNext) != "next req" {
-		t.Fatalf("next Body() = (%q, %v)", bNext, err)
-	}
-	if &bNext[0] != poolPtr {
-		t.Fatalf("bodyBuf not preserved after clone: ptr=%p/%p", &bNext[0], poolPtr)
+	resetBodyStr(c, "next req")
+	if bNext, err := c.Body(); err != nil || string(bNext) != "next req" || &bNext[0] != poolPtr {
+		t.Fatalf("next Body() = (%q, %v) ptr=%p/%p", bNext, err, &bNext[0], poolPtr)
 	}
 	if string(b1) != "hello world" {
 		t.Fatalf("cloned slice corrupted after next request: got %q, want %q", b1, "hello world")
@@ -933,21 +784,18 @@ func TestBodyCloneDetachesFromPooledBuffer(t *testing.T) {
 
 // 锁定：大包/chunked 本身独立分配，Body(true) 不重复拷贝；读错时原样返回错误。
 func TestBodyCloneNonPooledAndError(t *testing.T) {
-	app := New()
 	large := strings.Repeat("x", preallocBody+10)
-	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(large)), app)
+	c := newTestCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(large)))
 
 	b1, err := c.Body()
 	if err != nil || len(b1) != len(large) {
 		t.Fatalf("large Body() len=%d err=%v", len(b1), err)
 	}
-	b2, err := c.Body(true)
-	if err != nil || &b2[0] != &b1[0] {
+	if b2, err := c.Body(true); err != nil || &b2[0] != &b1[0] {
 		t.Fatalf("large Body(true) copied non-pooled slice: ptr=%p/%p err=%v", &b2[0], &b1[0], err)
 	}
 
-	c.release()
-	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", bodyErrorReader{}), app)
+	resetBodyReq(c, httptest.NewRequest(http.MethodPost, "/", errReader{errors.New("read failed")}))
 	if _, err := c.Body(true); err == nil {
 		t.Fatalf("Body(true) on error reader = nil, want error")
 	}
@@ -956,46 +804,29 @@ func TestBodyCloneNonPooledAndError(t *testing.T) {
 // 锁定：预热后的池化缓冲在定长小请求中途读错时，Body() 仍返回已读部分字节，
 // Body(true) 必须克隆脱离池缓冲不被下个请求覆写；已扩容、独立分配或 413 置空时不做多余拷贝。
 func TestBodyCloneDetachesOnPooledReadError(t *testing.T) {
-	app := New()
-	c := newCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("hello world")), app)
-
-	warm, err := c.Body()
-	if err != nil || string(warm) != "hello world" {
-		t.Fatalf("warmup Body() = (%q, %v)", warm, err)
+	c, poolPtr, poolCap := newWarmBodyCtx(t, "hello world")
+	resetErr := func(data string, cl int64) {
+		req := httptest.NewRequest(http.MethodPost, "/", &errAfterReader{data: []byte(data), err: io.ErrUnexpectedEOF})
+		req.ContentLength = cl
+		resetBodyReq(c, req)
 	}
-	poolPtr := &warm[0]
-	poolCap := cap(warm)
 
 	// 1) 复用池缓冲且未扩容，中途读错：Body() 返回池内半截字节，Body(true) 必须克隆脱离。
-	req := httptest.NewRequest(http.MethodPost, "/", &errAfterReader{data: []byte("part"), err: io.ErrUnexpectedEOF})
-	req.ContentLength = 8
-	c.release()
-	c.reset(httptest.NewRecorder(), req, app)
-
-	bPool, err := c.Body()
-	if !errors.Is(err, io.ErrUnexpectedEOF) || string(bPool) != "part" || &bPool[0] != poolPtr {
+	resetErr("part", 8)
+	if bPool, err := c.Body(); !errors.Is(err, io.ErrUnexpectedEOF) || string(bPool) != "part" || &bPool[0] != poolPtr {
 		t.Fatalf("Body() on pooled error = (%q, %v) ptr=%p/%p", bPool, err, &bPool[0], poolPtr)
 	}
-
 	bCloned, err := c.Body(true)
-	if !errors.Is(err, io.ErrUnexpectedEOF) || string(bCloned) != "part" {
-		t.Fatalf("Body(true) on pooled error = (%q, %v)", bCloned, err)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || string(bCloned) != "part" || &bCloned[0] == poolPtr {
+		t.Fatalf("Body(true) on pooled error = (%q, %v) aliased=%v", bCloned, err, &bCloned[0] == poolPtr)
 	}
-	if &bCloned[0] == poolPtr {
-		t.Fatalf("Body(true) on pooled error still aliases pooled buffer %p", poolPtr)
-	}
-
 	// 同请求再次调 Body(true) 复用已脱离副本，不重复拷贝。
-	bCloned2, err := c.Body(true)
-	if !errors.Is(err, io.ErrUnexpectedEOF) || &bCloned2[0] != &bCloned[0] {
+	if bCloned2, err := c.Body(true); !errors.Is(err, io.ErrUnexpectedEOF) || &bCloned2[0] != &bCloned[0] {
 		t.Fatalf("second Body(true) ptr=%p/%p err=%v", &bCloned2[0], &bCloned[0], err)
 	}
-
 	// 下个请求复用池缓冲后，之前克隆的半截字节不被覆写。
-	c.release()
-	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("next req")), app)
-	bNext, err := c.Body()
-	if err != nil || string(bNext) != "next req" || &bNext[0] != poolPtr {
+	resetBodyStr(c, "next req")
+	if bNext, err := c.Body(); err != nil || string(bNext) != "next req" || &bNext[0] != poolPtr {
 		t.Fatalf("next Body() = (%q, %v) ptr=%p/%p", bNext, err, &bNext[0], poolPtr)
 	}
 	if string(bCloned) != "part" {
@@ -1003,23 +834,13 @@ func TestBodyCloneDetachesOnPooledReadError(t *testing.T) {
 	}
 
 	// 1b) 预热池后首次调用即 Body(true)：同样在复用池缓冲且未扩容时克隆脱离，下个请求不影响。
-	reqFirst := httptest.NewRequest(http.MethodPost, "/", &errAfterReader{data: []byte("part"), err: io.ErrUnexpectedEOF})
-	reqFirst.ContentLength = 8
-	c.release()
-	c.reset(httptest.NewRecorder(), reqFirst, app)
-
+	resetErr("part", 8)
 	bFirst, err := c.Body(true)
-	if !errors.Is(err, io.ErrUnexpectedEOF) || string(bFirst) != "part" {
-		t.Fatalf("first Body(true) on pooled error = (%q, %v)", bFirst, err)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || string(bFirst) != "part" || &bFirst[0] == poolPtr {
+		t.Fatalf("first Body(true) on pooled error = (%q, %v) aliased=%v", bFirst, err, &bFirst[0] == poolPtr)
 	}
-	if &bFirst[0] == poolPtr {
-		t.Fatalf("first Body(true) on pooled error still aliases pooled buffer %p", poolPtr)
-	}
-
-	c.release()
-	c.reset(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("later req")), app)
-	bNextFirst, err := c.Body()
-	if err != nil || string(bNextFirst) != "later req" || &bNextFirst[0] != poolPtr {
+	resetBodyStr(c, "later req")
+	if bNextFirst, err := c.Body(); err != nil || string(bNextFirst) != "later req" || &bNextFirst[0] != poolPtr {
 		t.Fatalf("next Body() after first Body(true) = (%q, %v) ptr=%p/%p", bNextFirst, err, &bNextFirst[0], poolPtr)
 	}
 	if string(bFirst) != "part" {
@@ -1027,33 +848,22 @@ func TestBodyCloneDetachesOnPooledReadError(t *testing.T) {
 	}
 
 	// 2) 复用池缓冲但在读错前已触发 append 扩容：底层数组已脱离，Body(true) 不重复拷贝。
-	over := strings.Repeat("a", poolCap+8)
-	reqGrow := httptest.NewRequest(http.MethodPost, "/", &errAfterReader{data: []byte(over), err: io.ErrUnexpectedEOF})
-	reqGrow.ContentLength = 4
-	c.release()
-	c.reset(httptest.NewRecorder(), reqGrow, app)
-
+	resetErr(strings.Repeat("a", poolCap+8), 4)
 	bGrow1, err := c.Body()
 	if !errors.Is(err, io.ErrUnexpectedEOF) || len(bGrow1) != poolCap || cap(bGrow1) <= poolCap {
 		t.Fatalf("grown error Body() len=%d cap=%d err=%v, want len=%d cap>%d", len(bGrow1), cap(bGrow1), err, poolCap, poolCap)
 	}
-	bGrow2, err := c.Body(true)
-	if !errors.Is(err, io.ErrUnexpectedEOF) || &bGrow2[0] != &bGrow1[0] {
+	if bGrow2, err := c.Body(true); !errors.Is(err, io.ErrUnexpectedEOF) || &bGrow2[0] != &bGrow1[0] {
 		t.Fatalf("grown error Body(true) redundantly copied: ptr=%p/%p err=%v", &bGrow2[0], &bGrow1[0], err)
 	}
 
 	// 3) 独立分配的新缓冲（need > poolCap）中途读错：Body(true) 不重复拷贝。
-	reqFresh := httptest.NewRequest(http.MethodPost, "/", &errAfterReader{data: []byte("fresh"), err: io.ErrUnexpectedEOF})
-	reqFresh.ContentLength = int64(poolCap + 32)
-	c.release()
-	c.reset(httptest.NewRecorder(), reqFresh, app)
-
+	resetErr("fresh", int64(poolCap+32))
 	bFresh1, err := c.Body()
 	if !errors.Is(err, io.ErrUnexpectedEOF) || string(bFresh1) != "fresh" {
 		t.Fatalf("fresh error Body() = (%q, %v)", bFresh1, err)
 	}
-	bFresh2, err := c.Body(true)
-	if !errors.Is(err, io.ErrUnexpectedEOF) || &bFresh2[0] != &bFresh1[0] {
+	if bFresh2, err := c.Body(true); !errors.Is(err, io.ErrUnexpectedEOF) || &bFresh2[0] != &bFresh1[0] {
 		t.Fatalf("fresh error Body(true) redundantly copied: ptr=%p/%p err=%v", &bFresh2[0], &bFresh1[0], err)
 	}
 
@@ -1061,8 +871,7 @@ func TestBodyCloneDetachesOnPooledReadError(t *testing.T) {
 	// 再验证 Body(true) 结果一致。
 	reqMax := httptest.NewRequest(http.MethodPost, "/", http.MaxBytesReader(nil, io.NopCloser(strings.NewReader("0123456789")), 4))
 	reqMax.ContentLength = 8
-	c.release()
-	c.reset(httptest.NewRecorder(), reqMax, app)
+	resetBodyReq(c, reqMax)
 
 	bMax, err := c.Body()
 	if e, ok := errors.AsType[*Error](err); !ok || e.Status != http.StatusRequestEntityTooLarge || bMax != nil {
@@ -1078,13 +887,9 @@ func TestBodyCloneDetachesOnPooledReadError(t *testing.T) {
 
 // 锁定：显式传 nil 目标时，GET 与空 body 的 POST 也返回 400，而不是静默成功。
 func TestBindBodyNilReturns400(t *testing.T) {
-	type in struct {
-		V string `json:"v"`
-	}
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		app := New()
-		c := newCtx(httptest.NewRecorder(), httptest.NewRequest(method, "/", nil), app)
-		err := c.BindBody[in](nil)
+		c := newTestCtx(httptest.NewRecorder(), httptest.NewRequest(method, "/", nil))
+		err := c.BindBody[bodyIn](nil)
 		if e, ok := errors.AsType[*Error](err); !ok || e.Status != http.StatusBadRequest {
 			t.Fatalf("%s: BindBody(nil) err = %v, want *Error 400", method, err)
 		}

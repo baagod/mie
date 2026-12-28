@@ -42,29 +42,12 @@ func (w *capabilityWriter) SetReadDeadline(time.Time) error  { w.readDeadline = 
 func (w *capabilityWriter) SetWriteDeadline(time.Time) error { w.writeDeadline = true; return nil }
 func (w *capabilityWriter) EnableFullDuplex() error          { w.fullDuplex = true; return nil }
 
-// testApp 只给写层测试提供 Logger 与 context 注入，不参与路由。
-var testApp = New()
-
-func newTestCtx(w http.ResponseWriter, req *http.Request) *Ctx {
-	return newCtx(w, req, testApp)
-}
-
 func newCapabilityCtx() (*Ctx, *capabilityWriter) {
 	cw := &capabilityWriter{ResponseRecorder: httptest.NewRecorder()}
 	return newTestCtx(cw, httptest.NewRequest(http.MethodGet, "/", nil)), cw
 }
 
 type plainWriter struct{ http.ResponseWriter }
-
-// headerCodeSpy 只记录状态码；httptest.ResponseRecorder 在 101 之后会拒绝 body。
-type headerCodeSpy struct {
-	h     http.Header
-	codes []int
-}
-
-func (s *headerCodeSpy) Header() http.Header         { return s.h }
-func (s *headerCodeSpy) WriteHeader(code int)        { s.codes = append(s.codes, code) }
-func (s *headerCodeSpy) Write(p []byte) (int, error) { return len(p), nil }
 
 func TestWriterFlushForwards(t *testing.T) {
 	c, cw := newCapabilityCtx()
@@ -230,7 +213,7 @@ func TestWriterStatusCode(t *testing.T) {
 
 // 101 是最终状态：之后再写 body 不能再补一个 200 头。
 func TestWriterSwitchingProtocolsIsFinal(t *testing.T) {
-	spy := &headerCodeSpy{h: http.Header{}}
+	spy := &spyWriter{h: http.Header{}}
 	c := newTestCtx(spy, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	c.W.WriteHeader(http.StatusSwitchingProtocols)
@@ -247,39 +230,26 @@ func TestWriterSwitchingProtocolsIsFinal(t *testing.T) {
 }
 
 func TestWriterHijackStatus(t *testing.T) {
-	c, _ := newCapabilityCtx()
-	if _, _, err := c.W.Hijack(); err != nil {
-		t.Fatal(err)
-	}
-	if got := c.W.StatusCode(); got != 0 {
-		t.Fatalf("StatusCode after Hijack without write = %d, want 0", got)
-	}
-
-	c2, _ := newCapabilityCtx()
-	c2.W.WriteHeader(http.StatusSwitchingProtocols)
-	if _, _, err := c2.W.Hijack(); err != nil {
-		t.Fatal(err)
-	}
-	if got := c2.W.StatusCode(); got != http.StatusSwitchingProtocols {
-		t.Fatalf("StatusCode after 101 then Hijack = %d, want 101", got)
-	}
-
-	c3, _ := newCapabilityCtx()
-	c3.W.SetStatus(http.StatusCreated)
-	if _, _, err := c3.W.Hijack(); err != nil {
-		t.Fatal(err)
-	}
-	if got := c3.W.StatusCode(); got != 0 {
-		t.Fatalf("StatusCode after SetStatus then Hijack = %d, want 0", got)
-	}
-
-	c4, _ := newCapabilityCtx()
-	c4.W.WriteHeader(http.StatusEarlyHints)
-	if _, _, err := c4.W.Hijack(); err != nil {
-		t.Fatal(err)
-	}
-	if got := c4.W.StatusCode(); got != 0 {
-		t.Fatalf("StatusCode after 103 then Hijack = %d, want 0", got)
+	for _, tc := range []struct {
+		name  string
+		setup func(*ResponseWriter)
+		want  int
+	}{
+		{"without write", nil, 0},
+		{"after 101", func(w *ResponseWriter) { w.WriteHeader(http.StatusSwitchingProtocols) }, http.StatusSwitchingProtocols},
+		{"after SetStatus", func(w *ResponseWriter) { w.SetStatus(http.StatusCreated) }, 0},
+		{"after 103", func(w *ResponseWriter) { w.WriteHeader(http.StatusEarlyHints) }, 0},
+	} {
+		c, _ := newCapabilityCtx()
+		if tc.setup != nil {
+			tc.setup(c.W)
+		}
+		if _, _, err := c.W.Hijack(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := c.W.StatusCode(); got != tc.want {
+			t.Fatalf("%s: StatusCode = %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -313,7 +283,7 @@ func TestCtxStatusCode(t *testing.T) {
 }
 
 func TestCtxStatusInformationalIsImmediate(t *testing.T) {
-	spy := &headerCodeSpy{h: http.Header{}}
+	spy := &spyWriter{h: http.Header{}}
 	c := newTestCtx(spy, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	if got := c.Status(http.StatusEarlyHints); got != c {
@@ -340,12 +310,7 @@ func TestStatusRejectsInvalidCode(t *testing.T) {
 	for _, code := range []int{99, 1000} {
 		t.Run(fmt.Sprintf("code=%d", code), func(t *testing.T) {
 			c := newTestCtx(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
-			defer func() {
-				if recover() == nil {
-					t.Fatalf("Status(%d) did not panic", code)
-				}
-			}()
-			c.Status(code)
+			mustPanicWith(t, "", func() { c.Status(code) })
 		})
 	}
 }
@@ -460,7 +425,7 @@ func TestPresetStatusCommitsOnWrite(t *testing.T) {
 }
 
 func TestCommitPromotesInformationalStatus(t *testing.T) {
-	spy := &headerCodeSpy{h: make(http.Header)}
+	spy := &spyWriter{h: make(http.Header)}
 	c := newTestCtx(spy, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	c.Status(http.StatusEarlyHints)
@@ -553,19 +518,17 @@ func TestWriterUnwrapForwardsThroughMiddleware(t *testing.T) {
 	}
 
 	// 不支持 Flush 时 FlushError 不得提前提交响应头，且 nil Unwrap 安全返回 ErrNotSupported
-	plain := &plainWriter{httptest.NewRecorder()}
-	c3 := newTestCtx(&unwrapOnlyWriter{w: plain}, httptest.NewRequest(http.MethodGet, "/", nil))
-	if err := c3.W.FlushError(); !errors.Is(err, http.ErrNotSupported) {
-		t.Fatalf("FlushError on plain = %v, want ErrNotSupported", err)
-	}
-	c3.W.SetStatus(http.StatusAccepted)
-	if c3.W.StatusCode() != http.StatusAccepted {
-		t.Fatalf("FlushError on unsupported writer committed prematurely: status = %d", c3.W.StatusCode())
-	}
-
-	c4 := newTestCtx(&unwrapOnlyWriter{w: nil}, httptest.NewRequest(http.MethodGet, "/", nil))
-	if err := c4.W.FlushError(); !errors.Is(err, http.ErrNotSupported) {
-		t.Fatalf("FlushError on nil Unwrap = %v, want ErrNotSupported", err)
+	for _, w := range []http.ResponseWriter{&plainWriter{httptest.NewRecorder()}, nil} {
+		cu := newTestCtx(&unwrapOnlyWriter{w: w}, httptest.NewRequest(http.MethodGet, "/", nil))
+		if err := cu.W.FlushError(); !errors.Is(err, http.ErrNotSupported) {
+			t.Fatalf("FlushError on %T = %v, want ErrNotSupported", w, err)
+		}
+		if w != nil {
+			cu.W.SetStatus(http.StatusAccepted)
+			if cu.W.StatusCode() != http.StatusAccepted {
+				t.Fatalf("FlushError on unsupported writer committed prematurely: status = %d", cu.W.StatusCode())
+			}
+		}
 	}
 
 	// 穿透外层 Unwrap 包装器调用底层 FlushError() error：先提交预设状态码再透传错误

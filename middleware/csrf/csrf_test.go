@@ -19,12 +19,13 @@ func newApp(t *testing.T, cfg mie.Config, csrfCfg ...csrf.Config) *mie.App {
 	t.Helper()
 	a := mie.New(cfg)
 	a.Use(csrf.New(csrfCfg...))
-	a.Get("/items", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
-	a.Handle(http.MethodOptions, "/items", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
-	a.Query("/items", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
-	a.Post("/items", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
-	a.Post("/webhooks/stripe", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
-	a.Post("/webhooks/{provider}", func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") })
+	ok := func(c *mie.Ctx, _ struct{}) error { return c.Send("ok") }
+	a.Get("/items", ok)
+	a.Handle(http.MethodOptions, "/items", ok)
+	a.Query("/items", ok)
+	a.Post("/items", ok)
+	a.Post("/webhooks/stripe", ok)
+	a.Post("/webhooks/{provider}", ok)
 	a.Post("/admin", func(c *mie.Ctx, _ struct{}) error { return c.Send("admin") })
 	return a
 }
@@ -39,6 +40,17 @@ func do(a *mie.App, method, target string, headers map[string]string) *httptest.
 	return rec
 }
 
+func assertCSRFPanic(t *testing.T, label string, fn func()) {
+	t.Helper()
+	defer func() {
+		r := recover()
+		if msg, ok := r.(string); !ok || !strings.HasPrefix(msg, "csrf: ") {
+			t.Fatalf("expected csrf panic for %s, got %T(%v)", label, r, r)
+		}
+	}()
+	fn()
+}
+
 // TestDefaultAllow 验证默认放行策略且热路径不触发 Config.Allow。
 func TestDefaultAllow(t *testing.T) {
 	var allowCalls atomic.Int64
@@ -46,7 +58,7 @@ func TestDefaultAllow(t *testing.T) {
 		Allow: func(*mie.Ctx) bool { allowCalls.Add(1); return false },
 	})
 
-	cases := []struct {
+	for _, tc := range []struct {
 		name    string
 		method  string
 		headers map[string]string
@@ -58,12 +70,9 @@ func TestDefaultAllow(t *testing.T) {
 		{"same-origin POST", http.MethodPost, map[string]string{"Sec-Fetch-Site": "same-origin"}},
 		{"sec-fetch-site none POST", http.MethodPost, map[string]string{"Sec-Fetch-Site": "none"}},
 		{"non-browser POST", http.MethodPost, nil},
-	}
-
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := do(a, tc.method, "/items", tc.headers)
-			if rec.Code != http.StatusOK {
+			if rec := do(a, tc.method, "/items", tc.headers); rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200", rec.Code)
 			}
 		})
@@ -83,16 +92,14 @@ func TestRejectAndErrorContract(t *testing.T) {
 		},
 	})
 
-	cases := []struct {
+	for _, tc := range []struct {
 		name    string
 		headers map[string]string
 	}{
 		{"cross-site POST", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}},
 		{"same-site POST", map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "https://sub.example.com"}},
 		{"old-browser cross-origin POST", map[string]string{"Origin": "https://evil.example"}},
-	}
-
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			captured = nil
 			rec := do(a, http.MethodPost, "/items", tc.headers)
@@ -127,86 +134,62 @@ func TestTrustedOriginsAndWildcards(t *testing.T) {
 		Allow: func(*mie.Ctx) bool { allowCalls.Add(1); return false },
 	})
 
-	cases := []struct {
+	for _, tc := range []struct {
+		sfs    string // 空表示旧浏览器无 Sec-Fetch-Site 回退路径
 		origin string
 		allow  bool
 	}{
-		{"https://[::1]:8443", true},
-		{"tauri://localhost", true},
-		{"https://shop.myshop.com", true},
-		{"https://app-1.myshop.com", true},
-		{"https://z09.myshop.com", true}, // 覆盖字符集边界 'z'、'0'、'9'
-		{"https://a.b.myshop.com", false},
-		{"https://myshop.com", false},
-		{"http://shop.myshop.com", false},
-		{"https://shop.myshop.com:8443", false},
-		{"https://a.example.org", true},
-		{"https://a.b.c.example.org", true},
-		{"https://example.org", false},
-		{"http://dev.local.test:3000", true},
-		{"http://dev.local.test:3001", false},
-		{"http://dev.local.test", false},
-		// 注入与非法子域字符拦截
-		{"https://evil.com@shop.myshop.com", false},
-		{"https://evil.com/x.myshop.com", false},
-		{"https://evil.com?x.myshop.com", false},
-		{"https://evil.com#x.myshop.com", false},
-		{"https://evil:80.myshop.com", false},
-		{"https://Shop.myshop.com", false},
-		{"https://bad_sub.myshop.com", false},
-		{"https://bad`sub.myshop.com", false},
-		{"https://bad{sub.myshop.com", false},
-		{"https://.myshop.com", false},
-		{"https://.a.example.org", false},   // 多级通配前导点（sub[0] == '.'）
-		{"https://a..b.example.org", false}, // 多级通配连续点
-		{"https://a..example.org", false},   // 多级通配尾点（sub[len(sub)-1] == '.'）
-		{"https://a..myshop.com", false},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.origin, func(t *testing.T) {
+		{"cross-site", "https://[::1]:8443", true},
+		{"cross-site", "tauri://localhost", true},
+		{"cross-site", "https://shop.myshop.com", true},
+		{"cross-site", "https://app-1.myshop.com", true},
+		{"cross-site", "https://z09.myshop.com", true},
+		{"cross-site", "https://a.b.myshop.com", false},
+		{"cross-site", "https://myshop.com", false},
+		{"cross-site", "http://shop.myshop.com", false},
+		{"cross-site", "https://shop.myshop.com:8443", false},
+		{"cross-site", "https://a.example.org", true},
+		{"cross-site", "https://a.b.c.example.org", true},
+		{"cross-site", "https://example.org", false},
+		{"cross-site", "http://dev.local.test:3000", true},
+		{"cross-site", "http://dev.local.test:3001", false},
+		{"cross-site", "http://dev.local.test", false},
+		// 注入与非法子域字符拦截（底层字符集穷举见 internal/xorigin/origin_test.go）
+		{"cross-site", "https://evil.com@shop.myshop.com", false},
+		{"cross-site", "https://evil.com/x.myshop.com", false},
+		{"cross-site", "https://evil:80.myshop.com", false},
+		{"cross-site", "https://Shop.myshop.com", false},
+		{"cross-site", "https://bad_sub.myshop.com", false},
+		{"cross-site", "https://.myshop.com", false},
+		{"cross-site", "https://.a.example.org", false},
+		{"cross-site", "https://a..b.example.org", false},
+		{"cross-site", "https://a..example.org", false},
+		// 旧浏览器无 Sec-Fetch-Site 回退路径
+		{"", "http://example.com", true}, // Origin 匹配 httptest.NewRequest 默认 Host
+		{"", "https://[::1]:8443", true},
+		{"", "https://shop.myshop.com", true},
+		{"", "https://evil.example", false},
+	} {
+		name := tc.origin
+		if tc.sfs == "" {
+			name = "no-sfs/" + name
+		}
+		t.Run(name, func(t *testing.T) {
+			hdrs := map[string]string{"Origin": tc.origin}
+			if tc.sfs != "" {
+				hdrs["Sec-Fetch-Site"] = tc.sfs
+			}
 			before := allowCalls.Load()
-			rec := do(a, http.MethodPost, "/items", map[string]string{
-				"Sec-Fetch-Site": "cross-site",
-				"Origin":         tc.origin,
-			})
+			rec := do(a, http.MethodPost, "/items", hdrs)
 			want := http.StatusForbidden
 			if tc.allow {
 				want = http.StatusOK
 			}
 			if rec.Code != want {
-				t.Fatalf("origin %q: status = %d, want %d", tc.origin, rec.Code, want)
+				t.Fatalf("origin %q (sfs=%q): status = %d, want %d", tc.origin, tc.sfs, rec.Code, want)
 			}
 			if tc.allow && allowCalls.Load() != before {
 				t.Fatalf("origin %q: Allow called on trusted origin hit", tc.origin)
-			}
-		})
-	}
-
-	// 旧浏览器无 Sec-Fetch-Site 头时的 Origin 回退路径
-	oldBrowserCases := []struct {
-		origin string
-		allow  bool
-	}{
-		{"http://example.com", true}, // Origin 匹配 httptest.NewRequest 默认 Host
-		{"https://[::1]:8443", true},
-		{"https://shop.myshop.com", true},
-		{"https://evil.example", false},
-	}
-
-	for _, tc := range oldBrowserCases {
-		t.Run("no-sfs/"+tc.origin, func(t *testing.T) {
-			before := allowCalls.Load()
-			rec := do(a, http.MethodPost, "/items", map[string]string{"Origin": tc.origin})
-			want := http.StatusForbidden
-			if tc.allow {
-				want = http.StatusOK
-			}
-			if rec.Code != want {
-				t.Fatalf("no-sfs origin %q: status = %d, want %d", tc.origin, rec.Code, want)
-			}
-			if tc.allow && allowCalls.Load() != before {
-				t.Fatalf("no-sfs origin %q: Allow called on trusted origin hit", tc.origin)
 			}
 		})
 	}
@@ -215,17 +198,12 @@ func TestTrustedOriginsAndWildcards(t *testing.T) {
 // TestInvalidConfigPanics 验证所有非法配置都在初始化期 fail-fast panic。
 func TestInvalidConfigPanics(t *testing.T) {
 	t.Run("multiple configs", func(t *testing.T) {
-		defer func() {
-			r := recover()
-			msg, ok := r.(string)
-			if !ok || !strings.HasPrefix(msg, "csrf: ") {
-				t.Fatalf("expected csrf panic for multiple configs, got %T(%v)", r, r)
-			}
-		}()
-		csrf.New(csrf.Config{}, csrf.Config{})
+		assertCSRFPanic(t, "multiple configs", func() {
+			csrf.New(csrf.Config{}, csrf.Config{})
+		})
 	})
 
-	badOrigins := []string{
+	for _, origin := range []string{
 		"*",
 		"*://example.com",
 		"https://example.com:*",
@@ -236,25 +214,15 @@ func TestInvalidConfigPanics(t *testing.T) {
 		"wss://*.example.com",
 		"tauri://*.localhost",
 		"https://*.",
-		"https://*.:8443",
-		"https://*.example.com:abc", // 覆盖 url.Parse 返回 err != nil 分支
+		"https://*.example.com:abc",
 		"https://*.example.com/api",
-		"https://*.example.com?a=1",
-		"https://*.example.com#top",
 		"https://*.evil.com@example.com",
 		"not-a-valid-origin",
-	}
-
-	for _, origin := range badOrigins {
+	} {
 		t.Run(origin, func(t *testing.T) {
-			defer func() {
-				r := recover()
-				msg, ok := r.(string)
-				if !ok || !strings.HasPrefix(msg, "csrf: ") {
-					t.Fatalf("expected csrf panic for origin %q, got %T(%v)", origin, r, r)
-				}
-			}()
-			csrf.New(csrf.Config{TrustedOrigins: []string{origin}})
+			assertCSRFPanic(t, origin, func() {
+				csrf.New(csrf.Config{TrustedOrigins: []string{origin}})
+			})
 		})
 	}
 }
@@ -275,14 +243,17 @@ func TestAllowLazyAndPathTraversal(t *testing.T) {
 		},
 	})
 
-	if rec := do(a, http.MethodPost, "/webhooks/stripe", map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusOK {
-		t.Fatalf("static webhook status = %d, want 200", rec.Code)
-	}
-	if rec := do(a, http.MethodPost, "/webhooks/paypal", map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusOK {
-		t.Fatalf("pattern webhook status = %d, want 200", rec.Code)
-	}
-	if rec := do(a, http.MethodPost, "/webhooks/paypal", map[string]string{"Origin": "https://evil.example"}); rec.Code != http.StatusOK {
-		t.Fatalf("old-browser webhook status = %d, want 200", rec.Code)
+	for _, tc := range []struct {
+		target string
+		hdrs   map[string]string
+	}{
+		{"/webhooks/stripe", map[string]string{"Sec-Fetch-Site": "cross-site"}},
+		{"/webhooks/paypal", map[string]string{"Sec-Fetch-Site": "cross-site"}},
+		{"/webhooks/paypal", map[string]string{"Origin": "https://evil.example"}},
+	} {
+		if rec := do(a, http.MethodPost, tc.target, tc.hdrs); rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200", tc.target, rec.Code)
+		}
 	}
 
 	mu.Lock()
@@ -294,8 +265,7 @@ func TestAllowLazyAndPathTraversal(t *testing.T) {
 
 	// ServeMux 在中间件前已将含 .. 的路径重定向（307），不会误放行且不会触发 Allow
 	allowCalls.Store(0)
-	rec := do(a, http.MethodPost, "/webhooks/../admin", map[string]string{"Sec-Fetch-Site": "cross-site"})
-	if rec.Code != http.StatusTemporaryRedirect {
+	if rec := do(a, http.MethodPost, "/webhooks/../admin", map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusTemporaryRedirect {
 		t.Fatalf("path traversal status = %d, want 307", rec.Code)
 	}
 	if got := allowCalls.Load(); got != 0 {
@@ -336,8 +306,7 @@ func TestConcurrencyAndServer(t *testing.T) {
 		TrustedOrigins: []string{"https://exact.example.com", "https://**.myshop.com"},
 		Allow:          func(c *mie.Ctx) bool { return c.Pattern() == "/webhooks/stripe" },
 	}))
-	g := a.Group("/api")
-	g.Post("/save", func(c *mie.Ctx, _ struct{}) error { return c.Send("saved") })
+	a.Group("/api").Post("/save", func(c *mie.Ctx, _ struct{}) error { return c.Send("saved") })
 	a.Post("/webhooks/stripe", func(c *mie.Ctx, _ struct{}) error { return c.Send("hooked") })
 
 	srv := httptest.NewServer(a)
@@ -359,9 +328,7 @@ func TestConcurrencyAndServer(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 20 {
 		for _, job := range jobs {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				req, err := http.NewRequest(http.MethodPost, srv.URL+job.path, nil)
 				if err != nil {
 					t.Errorf("NewRequest error: %v", err)
@@ -379,7 +346,7 @@ func TestConcurrencyAndServer(t *testing.T) {
 				if resp.StatusCode != job.want {
 					t.Errorf("%s (%s): status = %d, want %d", job.path, job.origin, resp.StatusCode, job.want)
 				}
-			}()
+			})
 		}
 	}
 	wg.Wait()

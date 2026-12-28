@@ -2,7 +2,6 @@ package mie
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -39,8 +38,7 @@ func TestTypedRouterUsePlainMiddleware(t *testing.T) {
 	})
 	app.Get("/mixed", func(a *typedApp, _ struct{}) string { return a.User })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mixed", nil))
+	rec := doGet(r, "/mixed")
 
 	if got := strings.Join(order, ","); got != "plain,named,factory,typed" {
 		t.Fatalf("order = %s, want plain,named,factory,typed", got)
@@ -83,8 +81,7 @@ func TestTypedHandlerCachesContextPerRequest(t *testing.T) {
 	app.Get("/app", func(a *typedApp, _ struct{}) string { return a.User })
 
 	for range 2 {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app", nil))
+		rec := doGet(r, "/app")
 
 		if body := rec.Body.String(); body != "alice" {
 			t.Fatalf("body = %q, want %q", body, "alice")
@@ -97,17 +94,11 @@ func TestTypedHandlerCachesContextPerRequest(t *testing.T) {
 }
 
 func TestTypedRouterUseInputConflict(t *testing.T) {
-	r := New()
-	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
+	app := New().WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
 	app.Use(func(a *typedApp, in routerInput) error { return a.Next() })
-
-	defer func() {
-		if recover() == nil {
-			t.Fatal("want panic on input mismatch")
-		}
-	}()
-
-	app.Get("/x", func(a *typedApp, _ struct{}) string { return "" })
+	mustPanicWith(t, "", func() {
+		app.Get("/x", func(a *typedApp, _ struct{}) string { return "" })
+	})
 }
 
 func TestTypedRouterGroupKeepsFactory(t *testing.T) {
@@ -115,8 +106,7 @@ func TestTypedRouterGroupKeepsFactory(t *testing.T) {
 	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c, User: "bob"} })
 	app.Group("/api").Get("/me", func(a *typedApp, _ struct{}) string { return a.User })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/me", nil))
+	rec := doGet(r, "/api/me")
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "bob" {
 		t.Fatalf("status = %d, body = %s, want 200 and bob", rec.Code, rec.Body.String())
@@ -132,8 +122,7 @@ func TestTypedRouterPerRequestIsolation(t *testing.T) {
 	})
 
 	for i := range 2 {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/n", nil))
+		rec := doGet(r, "/n")
 
 		if rec.Body.String() != "x" {
 			t.Fatalf("request %d body = %s, want x", i, rec.Body.String())
@@ -153,8 +142,7 @@ func TestTypedRouterCoexistsWithPlain(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		rec := doGet(r, tc.path)
 
 		if rec.Code != http.StatusOK || rec.Body.String() != tc.body {
 			t.Fatalf("GET %s: status = %d, body = %s, want 200 and %s", tc.path, rec.Code, rec.Body.String(), tc.body)
@@ -173,8 +161,7 @@ func TestTypedMiddlewareBindsInput(t *testing.T) {
 		return a.User + "/" + in.Name
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/in?name=alice", nil))
+	rec := doGet(r, "/in?name=alice")
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "alice/alice" {
 		t.Fatalf("status = %d, body = %s, want 200 and alice/alice", rec.Code, rec.Body.String())
@@ -182,9 +169,20 @@ func TestTypedMiddlewareBindsInput(t *testing.T) {
 }
 
 func TestWithContextRequiresFactory(t *testing.T) {
-	mustPanicWith(t, "mie: WithContext requires a non-nil factory", func() {
-		New().WithContext[typedApp](nil)
-	})
+	cases := []struct {
+		name string
+		fn   func()
+	}{
+		{"root", func() { New().WithContext[typedApp](nil) }},
+		{"typed", func() {
+			New().WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} }).WithContext[typedAdmin](nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mustPanicWith(t, "mie: WithContext requires a non-nil factory", tc.fn)
+		})
+	}
 }
 
 // 指针类型能过接口约束（*Ctx 自身有 mieCtx），但 C 必须是结构体。
@@ -202,52 +200,53 @@ type typedNestedApp struct{ typedBase }
 type typedValueInner struct{ Ctx }
 type typedValueNested struct{ *typedValueInner }
 
-// 工厂返回 nil 属于配置错误：在首次用到上下文处 panic，而不是把 nil 缓存进 c.typed。
-func TestWithContextFactoryNilPanics(t *testing.T) {
-	var got any
-	r := New(Config{RecoverHandler: func(_ *Ctx, p *Panic) error {
-		got = p.Value
-		return nil
-	}})
-	r.WithContext(func(*Ctx) *typedApp { return nil }).
-		Get[struct{}, string]("/nil", func(*typedApp, struct{}) string { return "x" })
-
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/nil", nil))
-
-	if s, _ := got.(string); s != "mie: WithContext factory returned nil or a *mie.typedApp with wrong *Ctx" {
-		t.Fatalf("panic = %v, want factory returned nil or wrong *Ctx", got)
-	}
-}
-
-// 工厂返回的 *C 里的 *Ctx 必须就是本次请求的 c；遗忘字段或值嵌入拷贝都会在这里暴露。
-func TestWithContextRejectsCopiedCtx(t *testing.T) {
-	cases := []struct {
+// 工厂返回 nil、遗忘 *Ctx 字段或值嵌入拷贝均属配置错误：在首次用到上下文处 panic，而不是缓存错误值。
+func TestWithContextInvalidFactoryReturnPanics(t *testing.T) {
+	for _, tc := range []struct {
 		name string
-		run  func(r *App)
+		reg  func(r *App)
 		want string
 	}{
-		{"nil-ctx", func(r *App) {
-			r.WithContext(func(*Ctx) *typedApp { return &typedApp{} }).
-				Get[struct{}, string]("/x", func(*typedApp, struct{}) string { return "x" })
-		}, "mie: WithContext factory returned nil or a *mie.typedApp with wrong *Ctx"},
-		{"nested-value", func(r *App) {
-			r.WithContext(func(*Ctx) *typedValueNested {
-				return &typedValueNested{typedValueInner: &typedValueInner{}}
-			}).Get[struct{}, string]("/x", func(*typedValueNested, struct{}) string { return "x" })
-		}, "mie: WithContext factory returned nil or a *mie.typedValueNested with wrong *Ctx"},
-	}
-
-	for _, tc := range cases {
+		{
+			"root-nil",
+			func(r *App) {
+				r.WithContext(func(*Ctx) *typedApp { return nil }).
+					Get[struct{}, string]("/x", func(*typedApp, struct{}) string { return "x" })
+			},
+			"mie: WithContext factory returned nil or a *mie.typedApp with wrong *Ctx",
+		},
+		{
+			"typed-nil",
+			func(r *App) {
+				app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
+				app.WithContext[typedAdmin](func(*typedApp) *typedAdmin { return nil }).
+					Get[struct{}, string]("/x", func(*typedAdmin, struct{}) string { return "x" })
+			},
+			"mie: WithContext factory returned nil or a *mie.typedAdmin with wrong *Ctx",
+		},
+		{
+			"nil-ctx",
+			func(r *App) {
+				r.WithContext(func(*Ctx) *typedApp { return &typedApp{} }).
+					Get[struct{}, string]("/x", func(*typedApp, struct{}) string { return "x" })
+			},
+			"mie: WithContext factory returned nil or a *mie.typedApp with wrong *Ctx",
+		},
+		{
+			"nested-value",
+			func(r *App) {
+				r.WithContext(func(*Ctx) *typedValueNested {
+					return &typedValueNested{typedValueInner: &typedValueInner{}}
+				}).Get[struct{}, string]("/x", func(*typedValueNested, struct{}) string { return "x" })
+			},
+			"mie: WithContext factory returned nil or a *mie.typedValueNested with wrong *Ctx",
+		},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got any
-			r := New(Config{RecoverHandler: func(_ *Ctx, p *Panic) error {
-				got = p.Value
-				return nil
-			}})
-			tc.run(r)
-
-			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
-
+			r := New(Config{RecoverHandler: func(_ *Ctx, p *Panic) error { got = p.Value; return nil }})
+			tc.reg(r)
+			doGet(r, "/x")
 			if s, _ := got.(string); s != tc.want {
 				t.Fatalf("panic = %v, want %q", got, tc.want)
 			}
@@ -264,8 +263,7 @@ func TestWithContextAcceptsNestedPointerEmbed(t *testing.T) {
 	app.Use(func(a *typedNestedApp, _ struct{}) error { return a.Next() })
 	app.Get("/nested", func(a *typedNestedApp, _ struct{}) string { return "nested" })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nested", nil))
+	rec := doGet(r, "/nested")
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "nested" {
 		t.Fatalf("status = %d, body = %s, want 200 and nested", rec.Code, rec.Body.String())
@@ -286,8 +284,7 @@ func TestTypedRouterInheritsParentMiddleware(t *testing.T) {
 			return "missed"
 		})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/p", nil))
+	rec := doGet(r, "/p")
 
 	if rec.Body.String() != "seen" {
 		t.Fatalf("body = %s, want seen", rec.Body.String())
@@ -308,8 +305,7 @@ func TestTypedRouterDoesNotInheritParentInput(t *testing.T) {
 	g.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} }).
 		Get("/x", func(_ *typedApp, in otherInput) otherInput { return in })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/x?id=7&name=bob", nil))
+	rec := doGet(r, "/api/x?id=7&name=bob")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
@@ -331,8 +327,7 @@ func TestTypedRouterHandleCustomMethod(t *testing.T) {
 	})
 	app.Handle("PROPFIND", "/p", func(a *typedApp, _ struct{}) string { return a.User })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest("PROPFIND", "/p", nil))
+	rec := doReq(r, "PROPFIND", "/p", nil)
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "alice" {
 		t.Fatalf("status = %d, body = %s, want 200 and alice", rec.Code, rec.Body.String())
@@ -359,8 +354,7 @@ func TestTypedRouterVerbs(t *testing.T) {
 	for _, method := range []string{
 		http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, xhttp.MethodQuery,
 	} {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(method, "/verb", nil))
+		rec := doReq(r, method, "/verb", nil)
 
 		if rec.Code != http.StatusOK || rec.Body.String() != "alice" {
 			t.Fatalf("%s /verb: status = %d, body = %s, want 200 and alice", method, rec.Code, rec.Body.String())
@@ -386,12 +380,12 @@ func TestTypedWithContextParentIsLazy(t *testing.T) {
 	app.Get("/plain", func(a *typedApp, _ struct{}) string { return "ok" })
 	admin.Get("/admin", func(a *typedAdmin, _ struct{}) string { return "ok" })
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/plain", nil))
+	doGet(r, "/plain")
 	if appRuns != 1 || adminRuns != 0 {
 		t.Fatalf("after /plain: app = %d, admin = %d, want 1 and 0", appRuns, adminRuns)
 	}
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/admin", nil))
+	doGet(r, "/admin")
 	if appRuns != 2 || adminRuns != 1 {
 		t.Fatalf("after /admin: app = %d, admin = %d, want 2 and 1", appRuns, adminRuns)
 	}
@@ -412,7 +406,7 @@ func TestTypedWithContextReusesParent(t *testing.T) {
 	})
 	admin.Get("/x", func(a *typedAdmin, _ struct{}) string { return "ok" })
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+	doGet(r, "/x")
 
 	if middleware == nil || parent != middleware {
 		t.Fatalf("middleware = %p, factory parent = %p, want same instance", middleware, parent)
@@ -430,33 +424,13 @@ func TestTypedWithContextInheritsPrefix(t *testing.T) {
 	})
 	admin.Get("/x", func(a *typedAdmin, _ struct{}) string { fromHandler = a.typedApp; return "ok" })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/x", nil))
+	rec := doGet(r, "/api/admin/x")
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
 		t.Fatalf("/api/admin/x: status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	if fromMiddleware == nil || fromHandler != fromMiddleware {
 		t.Fatalf("group lost the layer cache: middleware = %p, handler = %p", fromMiddleware, fromHandler)
-	}
-}
-
-// D 工厂返回 nil 属于配置错误：首次请求 panic，被 recoverer 接住并报出具体上下文类型。
-func TestTypedWithContextFactoryNilPanics(t *testing.T) {
-	var got any
-	r := New(Config{RecoverHandler: func(_ *Ctx, p *Panic) error {
-		got = p.Value
-		return nil
-	}})
-	app := r.WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
-	app.WithContext[typedAdmin](func(*typedApp) *typedAdmin { return nil }).
-		Get[struct{}, string]("/nil", func(*typedAdmin, struct{}) string { return "x" })
-
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/nil", nil))
-
-	want := "mie: WithContext factory returned nil or a *mie.typedAdmin with wrong *Ctx"
-	if s, _ := got.(string); s != want {
-		t.Fatalf("panic = %v, want %q", got, want)
 	}
 }
 
@@ -473,7 +447,7 @@ func TestTypedWithContextSameTypeKeepsLayers(t *testing.T) {
 	})
 	again.Get("/x", func(a *typedApp, _ struct{}) string { handler = a; return "ok" })
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+	doGet(r, "/x")
 
 	if appRuns != 1 || againRuns != 1 || handler == middleware {
 		t.Fatalf("app = %d, again = %d, same pointer = %v", appRuns, againRuns, handler == middleware)
@@ -494,18 +468,11 @@ func TestTypedWithContextAncestorSameType(t *testing.T) {
 	})
 	back.Get("/x", func(a *typedApp, _ struct{}) string { handler = a; return "ok" })
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+	doGet(r, "/x")
 
 	if appRuns != 1 || backRuns != 1 || handler == middleware {
 		t.Fatalf("app = %d, back = %d, same pointer = %v", appRuns, backRuns, handler == middleware)
 	}
-}
-
-func TestTypedWithContextRequiresFactory(t *testing.T) {
-	app := New().WithContext(func(c *Ctx) *typedApp { return &typedApp{Ctx: c} })
-	mustPanicWith(t, "mie: WithContext requires a non-nil factory", func() {
-		app.WithContext[typedAdmin](nil)
-	})
 }
 
 func TestTypedRouterHandlePanicsOnEmptyMethod(t *testing.T) {
@@ -543,12 +510,7 @@ func TestTypedRouterStatic(t *testing.T) {
 		{"/spa/users/1", "text/html", "spa"},
 		{"/favicon.ico", "", "icon"},
 	} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-		if tc.accept != "" {
-			req.Header.Set("Accept", tc.accept)
-		}
-		r.ServeHTTP(rec, req)
+		rec := doGet(r, tc.path, HeaderAccept, tc.accept)
 		if rec.Code != http.StatusOK || rec.Body.String() != tc.body {
 			t.Fatalf("GET %s: status=%d body=%q, want 200 %q", tc.path, rec.Code, rec.Body.String(), tc.body)
 		}

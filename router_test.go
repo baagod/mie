@@ -2,7 +2,6 @@ package mie
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -31,8 +30,7 @@ func TestGroupPrefix(t *testing.T) {
 			r := New()
 			r.Group(tc.group).Get(tc.pattern, routerOK)
 
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			rec := doGet(r, tc.path)
 
 			if rec.Code != http.StatusOK {
 				t.Fatalf("GET %s: status = %d, want %d", tc.path, rec.Code, http.StatusOK)
@@ -45,8 +43,7 @@ func TestGroupNests(t *testing.T) {
 	r := New()
 	r.Group("/api").Group("v1").Get("/users", routerOK)
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users", nil))
+	rec := doGet(r, "/api/v1/users")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -63,8 +60,7 @@ func TestGroupMiddlewareIsolation(t *testing.T) {
 	r.Get("/b", routerOK)
 
 	for _, path := range []string{"/b", "/api/a", "/other/c"} {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		rec := doGet(r, path)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s: status = %d, want %d", path, rec.Code, http.StatusOK)
 		}
@@ -80,8 +76,7 @@ func TestChainedRegistration(t *testing.T) {
 	r.Get("/a", routerOK).Post("/a", routerOK)
 
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(method, "/a", nil))
+		rec := doReq(r, method, "/a", nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s /a: status = %d, want %d", method, rec.Code, http.StatusOK)
 		}
@@ -109,8 +104,7 @@ func TestUseTypedMiddleware(t *testing.T) {
 		return in
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/users?name=bob", nil))
+	rec := doGet(r, "/api/users?name=bob")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
@@ -133,8 +127,7 @@ func TestUsePointerInputShared(t *testing.T) {
 	})
 	g.Get("/ptr", func(c *Ctx, in *routerInput) string { return in.Name })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ptr?name=bob", nil))
+	rec := doGet(r, "/api/ptr?name=bob")
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "rewritten" {
 		t.Fatalf("status = %d, body = %s, want 200 and rewritten", rec.Code, rec.Body.String())
@@ -151,8 +144,7 @@ func TestUseValueInputIsSnapshot(t *testing.T) {
 	})
 	g.Get("/val", func(c *Ctx, in routerInput) string { return in.Name })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/val?name=bob", nil))
+	rec := doGet(r, "/api/val?name=bob")
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "bob" {
 		t.Fatalf("status = %d, body = %s, want 200 and bob", rec.Code, rec.Body.String())
@@ -172,8 +164,7 @@ func TestGroupRootTrailingSlash(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		rec := doGet(r, tc.path)
 
 		if rec.Code != http.StatusOK || rec.Body.String() != tc.body {
 			t.Fatalf("GET %s: status = %d, body = %s, want 200 and %s", tc.path, rec.Code, rec.Body.String(), tc.body)
@@ -181,42 +172,37 @@ func TestGroupRootTrailingSlash(t *testing.T) {
 	}
 }
 
-func TestUseInputMismatchPanics(t *testing.T) {
-	r := New()
-	g := r.Group("/api")
-	g.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
-
-	mustPanicWith(t, "does not match middleware input", func() {
-		g.Get("/users", func(_ *Ctx, in otherInput) otherInput { return in })
-	})
-}
-
-func TestUseInputConflictPanics(t *testing.T) {
-	r := New()
-	g := r.Group("/api")
-	g.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
-
-	mustPanicWith(t, "conflicts with", func() {
-		g.Use(func(c *Ctx, _ otherInput) error { return c.Next() })
-	})
-}
-
-func TestRootUseTypedInputPanics(t *testing.T) {
-	r := New()
-	mustPanicWith(t, "root App.Use does not support input binding", func() {
-		r.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
-	})
-}
-
-// 多层指针 IN 在注册期就 panic，不该留给首个请求。
-func TestRouteDoublePointerInputPanics(t *testing.T) {
+func TestInputRegistrationPanics(t *testing.T) {
 	type in struct {
 		Name string `form:"name"`
 	}
-
-	mustPanicWith(t, "pointer to a pointer", func() {
-		New().Post[**in, error]("/x", func(*Ctx, **in) error { return nil })
-	})
+	cases := []struct {
+		name string
+		want string
+		fn   func()
+	}{
+		{"middleware input mismatch", "does not match middleware input", func() {
+			g := New().Group("/api")
+			g.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
+			g.Get("/users", func(_ *Ctx, in otherInput) otherInput { return in })
+		}},
+		{"middleware input conflict", "conflicts with", func() {
+			g := New().Group("/api")
+			g.Use(func(c *Ctx, _ routerInput) error { return c.Next() })
+			g.Use(func(c *Ctx, _ otherInput) error { return c.Next() })
+		}},
+		{"root App.Use typed input", "root App.Use does not support input binding", func() {
+			New().Use(func(c *Ctx, _ routerInput) error { return c.Next() })
+		}},
+		{"double pointer input", "pointer to a pointer", func() {
+			New().Post[**in, error]("/x", func(*Ctx, **in) error { return nil })
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mustPanicWith(t, tc.want, tc.fn)
+		})
+	}
 }
 
 // nil 处理器在注册期就 panic：Router 的中间件、路由与 TypedRouter 的路由三条入口一致。
@@ -239,20 +225,6 @@ func TestNilHandlerPanicsAtRegistration(t *testing.T) {
 	}
 }
 
-func mustPanicWith(t *testing.T, want string, f func()) {
-	t.Helper()
-	defer func() {
-		v := recover()
-		if v == nil {
-			t.Fatalf("want panic containing %q", want)
-		}
-		if got, ok := v.(string); !ok || !strings.Contains(got, want) {
-			t.Fatalf("panic = %v, want containing %q", v, want)
-		}
-	}()
-	f()
-}
-
 // 注册之后再加中间件，不能改动已注册路由的链。
 func TestRegisteredRouteKeepsChain(t *testing.T) {
 	var calls []string
@@ -265,8 +237,7 @@ func TestRegisteredRouteKeepsChain(t *testing.T) {
 	})
 	r.Use(recording(&calls, "d"))
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	doGet(r, "/x")
 
 	if got := strings.Join(calls, ","); got != "a,b,c,handler" {
 		t.Fatalf("calls = %q, want %q", got, "a,b,c,handler")
@@ -284,8 +255,7 @@ func TestGroupKeepsOwnMiddleware(t *testing.T) {
 	r.Use(recording(&calls, "e"))
 	api.Get("/x", routerOK)
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/x", nil))
+	doGet(r, "/api/x")
 
 	if got := strings.Join(calls, ","); got != "a,b,c,d" {
 		t.Fatalf("calls = %q, want %q", got, "a,b,c,d")
@@ -305,8 +275,7 @@ func TestGroupDoesNotInheritMiddlewareInput(t *testing.T) {
 
 	g.Group("/api").Get("/x", func(_ *Ctx, in otherInput) otherInput { return in })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/api/x?id=7&name=bob", nil))
+	rec := doGet(r, "/v1/api/x?id=7&name=bob")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
@@ -324,8 +293,7 @@ func TestRootEmptyPattern(t *testing.T) {
 	r := New()
 	r.Get("", routerOK)
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	rec := doGet(r, "/")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /: status = %d, want %d", rec.Code, http.StatusOK)
@@ -392,16 +360,7 @@ func TestUsePanicsOnInvalidInput(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			defer func() {
-				v := recover()
-				if v == nil {
-					t.Fatal("expected panic")
-				}
-				if msg, ok := v.(string); !ok || !strings.HasPrefix(msg, "mie: Use: ") {
-					t.Fatalf("panic = %v, want prefix %q", v, "mie: Use: ")
-				}
-			}()
-			tc.fn()
+			mustPanicWith(t, "mie: Use: ", tc.fn)
 		})
 	}
 }
@@ -425,20 +384,14 @@ func TestQueryRoute(t *testing.T) {
 	})
 
 	t.Run("json body", func(t *testing.T) {
-		req := httptest.NewRequest(xhttp.MethodQuery, "/search", strings.NewReader(`{"keyword":"mie"}`))
-		req.Header.Set("Content-Type", MIMEJSON)
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
+		rec := doJSON(r, xhttp.MethodQuery, "/search", `{"keyword":"mie"}`)
 		if rec.Code != http.StatusOK || rec.Body.String() != "mie" {
 			t.Fatalf("QUERY json: status = %d, body = %q", rec.Code, rec.Body.String())
 		}
 	})
 
 	t.Run("form body", func(t *testing.T) {
-		req := httptest.NewRequest(xhttp.MethodQuery, "/search", strings.NewReader("keyword=cors"))
-		req.Header.Set("Content-Type", MIMEFormURLEncoded)
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
+		rec := doReq(r, xhttp.MethodQuery, "/search", strings.NewReader("keyword=cors"), HeaderContentType, MIMEFormURLEncoded)
 		if rec.Code != http.StatusOK || rec.Body.String() != "cors" {
 			t.Fatalf("QUERY form: status = %d, body = %q", rec.Code, rec.Body.String())
 		}

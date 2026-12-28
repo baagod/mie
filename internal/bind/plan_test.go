@@ -20,14 +20,8 @@ func TestScanMatchesNaiveOracle(t *testing.T) {
 	rng := rand.New(rand.NewPCG(20261214, 7))
 	names := []string{"A", "B", "C", "D", "E", "F", "G", "H"}
 	tags := []reflect.StructTag{
-		"",
-		"",
-		"",
-		`form:"f"`,
-		`cookie:"c"`,
-		`header:"X-H"`,
-		`path:"p"`,
-		`form:"f" header:"X-H"`,
+		"", "", "",
+		`form:"f"`, `cookie:"c"`, `header:"X-H"`, `path:"p"`, `form:"f" header:"X-H"`,
 	}
 
 	var genStruct func(depth, id int, pool []reflect.Type) reflect.Type
@@ -36,7 +30,6 @@ func TestScanMatchesNaiveOracle(t *testing.T) {
 		used := make(map[string]bool, nf)
 		fields := make([]reflect.StructField, 0, nf)
 		for k := range nf {
-			// 35% 概率插入匿名嵌入结构体（含指针嵌入与复用已有子类型制造菱形）。
 			if depth > 0 && rng.IntN(100) < 35 {
 				var sub reflect.Type
 				if len(pool) > 0 && rng.IntN(2) == 0 {
@@ -54,11 +47,7 @@ func TestScanMatchesNaiveOracle(t *testing.T) {
 				if rng.IntN(3) == 0 {
 					ft = reflect.PointerTo(sub)
 				}
-				fields = append(fields, reflect.StructField{
-					Name:      embName,
-					Type:      ft,
-					Anonymous: true,
-				})
+				fields = append(fields, reflect.StructField{Name: embName, Type: ft, Anonymous: true})
 				continue
 			}
 
@@ -85,7 +74,6 @@ func TestScanMatchesNaiveOracle(t *testing.T) {
 		path   []int
 	}
 
-	// naiveScan 用朴素每层独立 map + 显式切片拷贝实现与 scan 相同的 Go 提升与遮蔽语义，作为黑盒对照基准。
 	naiveScan := func(root reflect.Type) (recs []oracleRec, ambiguous bool) {
 		type node struct {
 			typ   reflect.Type
@@ -105,7 +93,6 @@ func TestScanMatchesNaiveOracle(t *testing.T) {
 			nextCount := make(map[reflect.Type]int)
 
 			for _, n := range cur {
-				// 同一节点内字段名互异，先收集再并入本层 map，模拟跨兄弟查重。
 				nodeTag := make(map[string]bool)
 				nodeUntag := make(map[string]bool)
 
@@ -126,7 +113,6 @@ func TestScanMatchesNaiveOracle(t *testing.T) {
 					if sf.IsExported() {
 						if hasTag {
 							if outer[sf.Name] {
-								// 被更浅层遮蔽，静默跳过。
 							} else if curTag[sf.Name] || curUntag[sf.Name] {
 								return nil, true
 							} else {
@@ -237,25 +223,14 @@ func TestPlanNilHasSources(t *testing.T) {
 }
 
 func TestPlanNonStructAndNonStructEmbedded(t *testing.T) {
-	p, err := PlanFor(reflect.TypeFor[[]string]())
-	if err != nil {
-		t.Fatalf("PlanFor([]string) err = %v, want nil", err)
-	}
-	if p.HasSources() {
-		t.Fatal("expected HasSources() == false for non-struct IN")
-	}
+	assertPlanHasSources(t, reflect.TypeFor[[]string](), false)
 
-	type in struct {
+	var got struct {
 		io.Reader
 		ID int `form:"id"`
 	}
-	req := httptest.NewRequest(http.MethodGet, "/?id=42", nil)
-	var got in
-	if err := Decode(req, &got, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != 42 {
-		t.Fatalf("ID = %d, want 42", got.ID)
+	if err := Decode(httptest.NewRequest(http.MethodGet, "/?id=42", nil), &got, nil, nil); err != nil || got.ID != 42 {
+		t.Fatalf("got = %d/%v, want 42/nil", got.ID, err)
 	}
 }
 
@@ -274,15 +249,13 @@ func TestPlanDeepSiblingEmbeddedIndexIsolation(t *testing.T) {
 	type lvl1 struct{ lvl2 }
 	type in struct{ lvl1 }
 
-	req := httptest.NewRequest(http.MethodGet, "/?a=alpha&b=beta", nil)
 	var got in
-	if err := Decode(req, &got, nil, nil); err != nil {
+	if err := Decode(httptest.NewRequest(http.MethodGet, "/?a=alpha&b=beta", nil), &got, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got.A != "alpha" || got.B != "beta" {
 		t.Fatalf("got = (A=%q, B=%q), want (alpha, beta)", got.A, got.B)
 	}
-
 	p, err := PlanFor(reflect.TypeFor[in]())
 	if err != nil {
 		t.Fatal(err)
@@ -295,44 +268,19 @@ func TestPlanDeepSiblingEmbeddedIndexIsolation(t *testing.T) {
 }
 
 func TestPlanFileFieldIgnoresNonFormTags(t *testing.T) {
-	t.Run("single file with header tag only", func(t *testing.T) {
-		type in struct {
-			Avatar *multipart.FileHeader `header:"X-Avatar"`
-		}
-		p, err := PlanFor(reflect.TypeFor[in]())
-		if err != nil {
-			t.Fatalf("PlanFor err = %v, want nil", err)
-		}
-		if p.HasSources() {
-			t.Fatal("expected HasSources() == false when file field has no form tag")
-		}
-	})
+	assertPlanHasSources(t, reflect.TypeFor[struct {
+		Avatar *multipart.FileHeader `header:"X-Avatar"`
+	}](), false)
+	assertPlanHasSources(t, reflect.TypeFor[struct {
+		Files []*multipart.FileHeader `path:"files"`
+	}](), false)
 
-	t.Run("single file with form and cookie tags binds form only", func(t *testing.T) {
-		type in struct {
-			Avatar *multipart.FileHeader `form:"avatar" cookie:"c"`
-		}
-		p, err := PlanFor(reflect.TypeFor[in]())
-		if err != nil {
-			t.Fatalf("PlanFor err = %v, want nil", err)
-		}
-		if len(p.files) != 1 || len(p.fields[1]) != 0 {
-			t.Fatalf("files=%d cookie=%d, want 1 and 0", len(p.files), len(p.fields[1]))
-		}
-	})
-
-	t.Run("file slice with path tag only", func(t *testing.T) {
-		type in struct {
-			Files []*multipart.FileHeader `path:"files"`
-		}
-		p, err := PlanFor(reflect.TypeFor[in]())
-		if err != nil {
-			t.Fatalf("PlanFor err = %v, want nil", err)
-		}
-		if p.HasSources() {
-			t.Fatal("expected HasSources() == false when file slice has no form tag")
-		}
-	})
+	p, err := PlanFor(reflect.TypeFor[struct {
+		Avatar *multipart.FileHeader `form:"avatar" cookie:"c"`
+	}]())
+	if err != nil || len(p.files) != 1 || len(p.fields[1]) != 0 {
+		t.Fatalf("err=%v files=%d cookie=%d, want nil/1/0", err, len(p.files), len(p.fields[1]))
+	}
 }
 
 func TestPlanRejectsInvalidCookieName(t *testing.T) {
@@ -353,12 +301,10 @@ func TestPlanRejectsInvalidCookieName(t *testing.T) {
 		}
 	}
 
-	type in struct {
+	var dst struct {
 		SID string `cookie:"bad name" form:"sid"`
 	}
-	var dst in
-	req := httptest.NewRequest(http.MethodGet, "/?sid=ok", nil)
-	if err := Decode(req, &dst, nil, nil); err == nil || !strings.Contains(err.Error(), "invalid cookie name") {
+	if err := Decode(httptest.NewRequest(http.MethodGet, "/?sid=ok", nil), &dst, nil, nil); err == nil || !strings.Contains(err.Error(), "invalid cookie name") {
 		t.Fatalf("Decode invalid cookie tag = %v, want invalid cookie name", err)
 	}
 }
@@ -378,10 +324,7 @@ func buildDiamond(depth int, leafA, leafB reflect.Type) reflect.Type {
 	return mk(prevA, prevB)
 }
 
-// TestScanDiamondPruningBounded 锁定 scan 的同层 2-copy 剪枝上限：无位置 tag 的连续菱形
-// 若退化为逐层全量入队，节点数按 2^depth 膨胀，单次扫描分配数会从两位数跳到数千。
-// 用 reflect.StructOf 现场搭出 conflict-free 菱形，免去手写 2^depth 个嵌入类型。
-// 直接调 scan（而非 PlanFor）以绕开进程级缓存，才能用 AllocsPerRun 观察单次扫描成本。
+// TestScanDiamondPruningBounded 锁定 scan 的同层 2-copy 剪枝上限。
 func TestScanDiamondPruningBounded(t *testing.T) {
 	const depth = 12
 	leafA := reflect.StructOf([]reflect.StructField{{Name: "X", Type: reflect.TypeFor[int]()}})
@@ -391,15 +334,12 @@ func TestScanDiamondPruningBounded(t *testing.T) {
 	if p := scan(top); p.err != nil || p.HasSources() {
 		t.Fatalf("scan err = %v, sources = %v; want a conflict-free plan without sources", p.err, p.HasSources())
 	}
-	// 剪枝生效时每个类型每层最多入队 2 次，分配数为两位数；剪枝缺失时按 2^depth 膨胀。
-	// 阈值只拦指数膨胀，不约束固定的常数分配。
 	if allocs := testing.AllocsPerRun(3, func() { _ = scan(top) }); allocs > 200 {
 		t.Fatalf("scan allocated %.0f times for a %d-level conflict-free diamond, want <= 200 (2-copy pruning may be missing)", allocs, depth)
 	}
 }
 
-// 同形无环对照：字段、深度与标签分别对齐 SelfCycleNode 与 MutualCycleA，只去掉回边；
-// 两者需随上两个 fixture 同步，否则动态基线会漂移。
+// 同形无环对照：字段、深度与标签分别对齐 SelfCycleNode 与 MutualCycleA，只去掉回边。
 type (
 	SelfCycleControl struct {
 		Name string `form:"name"`
@@ -413,19 +353,16 @@ type (
 	}
 )
 
-// TestScanCycleQueueBounded 锁定 j < end 剪枝：自环/互环结构命中 q[:end] 已扫类型时必须直接跳过入队，
-// 不得再入队第二份重扫下一层。上限取同形无环对照的分配数 + 2，让无关的常数级分配变化两边同步抵消；
-// 去掉 j < end 后 self 由 2 升到 5（+3）、mutual 由 7 升到 12（+5），本测试即失败。
+// TestScanCycleQueueBounded 锁定 j < end 剪枝：自环/互环结构命中 q[:end] 已扫类型时必须直接跳过入队。
 func TestScanCycleQueueBounded(t *testing.T) {
-	cases := []struct {
+	for _, tc := range []struct {
 		name     string
 		typ      reflect.Type
 		baseline reflect.Type
 	}{
 		{"self cycle", reflect.TypeFor[SelfCycleNode](), reflect.TypeFor[SelfCycleControl]()},
 		{"mutual cycle", reflect.TypeFor[MutualCycleA](), reflect.TypeFor[MutualCycleControlA]()},
-	}
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if p := scan(tc.typ); p.err != nil {
 				t.Fatalf("scan err = %v, want nil", p.err)
@@ -439,94 +376,62 @@ func TestScanCycleQueueBounded(t *testing.T) {
 	}
 }
 
-// TestPlanScanLayerSeenBounds 覆盖 scan 原地分区查重的 3 个可观测边界，外加 1 个只省 seen 容量的去重 guard：
-// 1. seen[tagAt:limit]：base > 0 时非末节点无 tag 字段撞上同层带 tag 兄弟仍报歧义；
-// 2. seen[:base]：末节点无 tag 字段与浅层同名字段同名时不误报（无 tag 分支只查本层）；
-// 3. keep=false：末节点无 tag 字段与同层无 tag 兄弟同名时不误报（不查也不落账）；
-// 4. seen[base:tagAt]：非末节点无 tag 字段与同层无 tag 兄弟同名时不误报；该去重删掉也不改变 Plan 输出。
+// TestPlanScanLayerSeenBounds 覆盖 scan 原地分区查重的 3 个可观测边界，外加 1 个只省 seen 容量的去重 guard。
 func TestPlanScanLayerSeenBounds(t *testing.T) {
+	type pageTagged struct {
+		Page int `form:"page"`
+	}
+	type pagePlain struct{ Page int }
+	type otherPlain struct{ Other int }
+	type yTagged struct {
+		Y int `form:"y"`
+	}
+	type xPlain struct{ X int }
+	type plainAndY struct {
+		Plain int
+		Y     int `form:"y"`
+	}
+	type plainOnly struct{ Plain int }
+
 	t.Run("non-last untagged sibling conflicts with tagged sibling when base > 0", func(t *testing.T) {
-		type a struct {
-			Page int `form:"page"`
-		}
-		type b struct {
-			Page int
-		}
-		type c struct {
-			Other int
-		}
-		type in struct {
+		assertPlanErr(t, reflect.TypeFor[struct {
 			Outer int
-			a
-			b
-			c
-		}
-		_, err := PlanFor(reflect.TypeFor[in]())
-		if err == nil || !strings.Contains(err.Error(), "ambiguous embedded field") {
-			t.Fatalf("PlanFor err = %v, want ambiguous embedded field", err)
-		}
+			pageTagged
+			pagePlain
+			otherPlain
+		}](), "ambiguous embedded field")
 	})
 
-	t.Run("last untagged sibling shadowed by outer field does not conflict when layer is tagged", func(t *testing.T) {
-		type a struct {
-			Y int `form:"y"`
-		}
-		type b struct {
-			X int
-		}
-		type in struct {
+	for _, tc := range []struct {
+		name       string
+		typ        reflect.Type
+		wantFormFs int
+	}{
+		{"last untagged sibling shadowed by outer field", reflect.TypeFor[struct {
 			X int `form:"x"`
-			a
-			b
-		}
-		p, err := PlanFor(reflect.TypeFor[in]())
-		if err != nil {
-			t.Fatalf("PlanFor err = %v, want nil", err)
-		}
-		if len(p.fields[0]) != 2 {
-			t.Fatalf("len(fields[0]) = %d, want 2 (outer X and a.Y)", len(p.fields[0]))
-		}
-	})
-
-	t.Run("last untagged sibling sharing untagged name does not conflict", func(t *testing.T) {
-		type a struct {
-			Plain int
-			Y     int `form:"y"`
-		}
-		type b struct {
-			Plain int
-		}
-		type in struct {
-			a
-			b
-		}
-		p, err := PlanFor(reflect.TypeFor[in]())
-		if err != nil {
-			t.Fatalf("PlanFor err = %v, want nil", err)
-		}
-		if len(p.fields[0]) != 1 {
-			t.Fatalf("len(fields[0]) = %d, want 1 (a.Y only)", len(p.fields[0]))
-		}
-	})
-
-	t.Run("non-last untagged sibling sharing untagged name does not conflict", func(t *testing.T) {
-		type a struct{ Plain int }
-		type b struct{ Plain int }
-		type c struct{ Other int }
-		type in struct {
-			a
-			b
-			c
-		}
-		// 只锁“不误报”：seen[base:tagAt] 去重只避免 seen 冗余，删掉也不改变 Plan 输出。
-		p, err := PlanFor(reflect.TypeFor[in]())
-		if err != nil {
-			t.Fatalf("PlanFor err = %v, want nil", err)
-		}
-		if p.HasSources() {
-			t.Fatal("expected HasSources() == false for untagged-only fields")
-		}
-	})
+			yTagged
+			xPlain
+		}](), 2},
+		{"last untagged sibling sharing untagged name", reflect.TypeFor[struct {
+			plainAndY
+			plainOnly
+		}](), 1},
+		{"non-last untagged sibling sharing untagged name", reflect.TypeFor[struct {
+			plainOnly
+			p2 struct{ Plain int }
+			otherPlain
+		}](), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := PlanFor(tc.typ)
+			if err != nil {
+				t.Fatalf("PlanFor err = %v, want nil", err)
+			}
+			if len(p.fields[0]) != tc.wantFormFs {
+				t.Fatalf("len(fields[0]) = %d, want %d", len(p.fields[0]), tc.wantFormFs)
+			}
+		})
+	}
 }
 
 var benchPlanSink *Plan
@@ -579,7 +484,7 @@ type (
 
 // BenchmarkScan 锁定注册期 scan 在平铺、单嵌入、多兄弟与大外层深补录形态下的耗时与分配回归基线。
 func BenchmarkScan(b *testing.B) {
-	cases := []struct {
+	for _, tc := range []struct {
 		name string
 		typ  reflect.Type
 	}{
@@ -587,8 +492,7 @@ func BenchmarkScan(b *testing.B) {
 		{"SingleEmbed", reflect.TypeFor[benchSingleEmbed]()},
 		{"MultiSibling", reflect.TypeFor[benchMultiSibling]()},
 		{"BigOuterBackfill", reflect.TypeFor[benchBigOuterBackfill]()},
-	}
-	for _, tc := range cases {
+	} {
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {

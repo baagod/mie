@@ -2,7 +2,6 @@ package mie
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
@@ -29,10 +28,7 @@ func TestSendUsesConfiguredEncoder(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/user", nil)
-			req.Header.Set("Accept", tc.accept)
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, req)
+			rec := doGet(r, "/user", HeaderAccept, tc.accept)
 
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -56,10 +52,7 @@ func TestSendConfiguredMedia(t *testing.T) {
 		return map[string]string{"name": "bob"}
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/user", nil)
-	req.Header.Set(HeaderAccept, MIMEMsgpack)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doGet(r, "/user", HeaderAccept, MIMEMsgpack)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -81,8 +74,7 @@ func TestSendFormattedUsesConfiguredEncoder(t *testing.T) {
 		return res.With(map[string]string{"name": "bob"})
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/user", nil))
+	rec := doGet(r, "/user")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -105,10 +97,7 @@ func TestCodecsOrderControlsPriority(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")
 	r.Get("/png", func(c *Ctx, _ struct{}) []byte { return png })
 
-	req := httptest.NewRequest(http.MethodGet, "/png", nil)
-	req.Header.Set(HeaderAccept, MIMEAppAny)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doGet(r, "/png", HeaderAccept, MIMEAppAny)
 
 	if got := rec.Header().Get(HeaderContentType); got != MIMEMsgpack {
 		t.Fatalf("Content-Type = %q, want %q", got, MIMEMsgpack)
@@ -168,12 +157,7 @@ func TestCodecsOrderRejectsBadInput(t *testing.T) {
 		{"duplicate media", Config{Codecs: Codecs{Order: []string{MIMEJSON, MIMEJSON}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Fatalf("New(%+v) did not panic", tc.cfg)
-				}
-			}()
-			New(tc.cfg)
+			mustPanicWith(t, "", func() { New(tc.cfg) })
 		})
 	}
 }
@@ -186,8 +170,7 @@ func TestSendEncoderOverridesBuiltinJSON(t *testing.T) {
 		return map[string]string{"name": "bob"}
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/user", nil))
+	rec := doGet(r, "/user")
 
 	if got := rec.Header().Get(HeaderContentType); got != MIMEJSON {
 		t.Fatalf("Content-Type = %q, want %q", got, MIMEJSON)
@@ -204,8 +187,7 @@ func TestNewKeepsDefaultJSONWhenOnlyXMLConfigured(t *testing.T) {
 	}}}})
 	r.Get("/u", func(c *Ctx, _ struct{}) xmlUser { return xmlUser{Name: "bob"} })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/u", nil))
+	rec := doGet(r, "/u")
 
 	if got := rec.Header().Get(HeaderContentType); got != MIMEJSON {
 		t.Fatalf("Content-Type = %q, want %q", got, MIMEJSON)

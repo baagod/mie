@@ -3,6 +3,8 @@ package mie
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -51,313 +53,121 @@ func TestCompileProxyRulesPanic(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Fatalf("expected panic for %s", tc.name)
-				}
-			}()
-			_ = compileProxyRules(tc.rules)
+			mustPanicWith(t, "", func() { _ = compileProxyRules(tc.rules) })
 		})
 	}
 }
 
 func TestResolveIP(t *testing.T) {
-	makeReq := func(remoteAddr string, headers [][2]string) *http.Request {
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
-		r.RemoteAddr = remoteAddr
-		for _, kv := range headers {
-			r.Header.Add(kv[0], kv[1])
-		}
-		return r
+	xff10 := []ProxyRule{{Header: "X-Forwarded-For", Proxies: []string{"10.0.0.0/8"}}}
+	realLocal := []ProxyRule{{Header: "X-Real-IP", Proxies: []string{"127.0.0.1"}}}
+	dualStack := []ProxyRule{{Header: "X-Forwarded-For", Proxies: []string{"127.0.0.1", "::ffff:10.0.0.0/104"}}}
+	multiRules := []ProxyRule{
+		{Header: "CF-Connecting-IP", Proxies: []string{"127.0.0.1"}},
+		{Header: "X-Real-IP", Proxies: []string{"127.0.0.1"}},
 	}
 
-	t.Run("零配置忽略一切代理头", func(t *testing.T) {
-		r := makeReq("198.51.100.10:54321", [][2]string{
-			{"X-Forwarded-For", "1.2.3.4"},
-			{"X-Real-IP", "5.6.7.8"},
+	for _, tc := range []struct {
+		name    string
+		rules   []ProxyRule
+		remote  string
+		headers [][2]string
+		want    string
+	}{
+		{"零配置忽略一切代理头", nil, "198.51.100.10:54321", [][2]string{{"X-Forwarded-For", "1.2.3.4"}, {"X-Real-IP", "5.6.7.8"}}, "198.51.100.10"},
+		{"小写头名照样命中", []ProxyRule{{Header: "x-real-ip", Proxies: []string{"127.0.0.1"}}}, "127.0.0.1:1234", [][2]string{{"x-real-ip", "198.51.100.7"}}, "198.51.100.7"},
+		{"非可信直连对端伪造单值头被拒绝_防Echo_CVE-2026-118265", []ProxyRule{{Header: "X-Real-IP", Proxies: []string{"127.0.0.1", "10.0.0.0/8"}}}, "203.0.113.99:40000", [][2]string{{"X-Real-IP", "127.0.0.1"}}, "203.0.113.99"},
+		{"XFF左侧伪造IP被忽略_防Chi_CVE-2026-72815", xff10, "10.0.0.1:1234", [][2]string{{"X-Forwarded-For", "8.8.8.8, 203.0.113.9, 10.0.0.2"}}, "203.0.113.9"},
+		{"XFF多行同名头从最后一行倒扫_防HeaderGet绕过", []ProxyRule{{Header: "x-forwarded-for", Proxies: []string{"10.0.0.0/8"}}}, "10.0.0.1:1234", [][2]string{{"X-Forwarded-For", "8.8.8.8"}, {"X-Forwarded-For", "203.0.113.9, 10.0.0.2"}}, "203.0.113.9"},
+		{"XFF全链均为可信代理时返回最左合法IP", xff10, "10.0.0.1:1234", [][2]string{{"X-Forwarded-For", "10.0.0.5"}, {"X-Forwarded-For", "10.0.0.2"}}, "10.0.0.5"},
+		{"XFF中途遇到非法项立即停止并回退peer", xff10, "10.0.0.1:1234", [][2]string{{"X-Forwarded-For", "8.8.8.8, garbage, 10.0.0.2"}}, "10.0.0.1"},
+		{"单值头多行严格拒绝并回退peer", realLocal, "127.0.0.1:1234", [][2]string{{"X-Real-IP", "8.8.8.8"}, {"X-Real-IP", "203.0.113.9"}}, "127.0.0.1"},
+		{"单值头逗号严格拒绝并回退peer", realLocal, "127.0.0.1:1234", [][2]string{{"X-Real-IP", "8.8.8.8, 203.0.113.9"}}, "127.0.0.1"},
+		{"双栈IPv4_mapped_IPv6带端口", dualStack, "[::ffff:127.0.0.1]:50000", [][2]string{{"X-Forwarded-For", "203.0.113.9:54321, 10.0.0.2"}}, "203.0.113.9"},
+		{"双栈IPv4_mapped_IPv6带zone回退peer", dualStack, "[::ffff:127.0.0.1]:50000", [][2]string{{"X-Forwarded-For", "fe80::1%eth0"}}, "127.0.0.1"},
+		{"多规则缺失继续下一条", multiRules, "127.0.0.1:9999", [][2]string{{"X-Real-IP", "198.51.100.7"}}, "198.51.100.7"},
+		{"多规则非法直接回退peer", multiRules, "127.0.0.1:9999", [][2]string{{"CF-Connecting-IP", "not-an-ip"}, {"X-Real-IP", "198.51.100.7"}}, "127.0.0.1"},
+		{"显式全网段0.0.0.0/0与::/0适配无固定网关云平台", []ProxyRule{{Header: "Fly-Client-IP", Proxies: []string{"0.0.0.0/0", "::/0"}}}, "[2a09:8280:1::1]:443", [][2]string{{"Fly-Client-IP", "203.0.113.42"}}, "203.0.113.42"},
+		{"Unix_Socket等非IP_RemoteAddr原样回退", realLocal, "@", [][2]string{{"X-Real-IP", "1.2.3.4"}}, "@"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.RemoteAddr = tc.remote
+			for _, kv := range tc.headers {
+				r.Header.Add(kv[0], kv[1])
+			}
+			if got := resolveIP(r, compileProxyRules(tc.rules)); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
 		})
-		if got := resolveIP(r, nil); got != "198.51.100.10" {
-			t.Fatalf("got %q, want 198.51.100.10", got)
-		}
-	})
-
-	t.Run("小写头名照样命中", func(t *testing.T) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "x-real-ip", Proxies: []string{"127.0.0.1"}},
-		})
-		r := makeReq("127.0.0.1:1234", [][2]string{
-			{"x-real-ip", "198.51.100.7"},
-		})
-		if got := resolveIP(r, rules); got != "198.51.100.7" {
-			t.Fatalf("got %q, want 198.51.100.7", got)
-		}
-	})
-
-	t.Run("非可信直连对端伪造单值头被拒绝_防Echo_CVE-2026-118265", func(t *testing.T) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "X-Real-IP", Proxies: []string{"127.0.0.1", "10.0.0.0/8"}},
-		})
-		// 攻击者直连公网 IP，并在 X-Real-IP 里塞入可信内网地址 127.0.0.1
-		r := makeReq("203.0.113.99:40000", [][2]string{
-			{"X-Real-IP", "127.0.0.1"},
-		})
-		if got := resolveIP(r, rules); got != "203.0.113.99" {
-			t.Fatalf("got %q, want 203.0.113.99", got)
-		}
-	})
-
-	t.Run("XFF左侧伪造IP被忽略_防Chi_CVE-2026-72815", func(t *testing.T) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "X-Forwarded-For", Proxies: []string{"10.0.0.0/8"}},
-		})
-		// 攻击者自带 8.8.8.8，经过边缘代理与内网代理追加
-		r := makeReq("10.0.0.1:1234", [][2]string{
-			{"X-Forwarded-For", "8.8.8.8, 203.0.113.9, 10.0.0.2"},
-		})
-		if got := resolveIP(r, rules); got != "203.0.113.9" {
-			t.Fatalf("got %q, want 203.0.113.9", got)
-		}
-	})
-
-	t.Run("XFF多行同名头从最后一行倒扫_防HeaderGet绕过", func(t *testing.T) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "x-forwarded-for", Proxies: []string{"10.0.0.0/8"}},
-		})
-		r := makeReq("10.0.0.1:1234", [][2]string{
-			{"X-Forwarded-For", "8.8.8.8"},
-			{"X-Forwarded-For", "203.0.113.9, 10.0.0.2"},
-		})
-		if got := resolveIP(r, rules); got != "203.0.113.9" {
-			t.Fatalf("got %q, want 203.0.113.9", got)
-		}
-	})
-
-	t.Run("XFF全链均为可信代理时返回最左合法IP", func(t *testing.T) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "X-Forwarded-For", Proxies: []string{"10.0.0.0/8"}},
-		})
-		r := makeReq("10.0.0.1:1234", [][2]string{
-			{"X-Forwarded-For", "10.0.0.5"},
-			{"X-Forwarded-For", "10.0.0.2"},
-		})
-		if got := resolveIP(r, rules); got != "10.0.0.5" {
-			t.Fatalf("got %q, want 10.0.0.5", got)
-		}
-	})
-
-	t.Run("XFF中途遇到非法项立即停止并回退peer", func(t *testing.T) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "X-Forwarded-For", Proxies: []string{"10.0.0.0/8"}},
-		})
-		r := makeReq("10.0.0.1:1234", [][2]string{
-			{"X-Forwarded-For", "8.8.8.8, garbage, 10.0.0.2"},
-		})
-		if got := resolveIP(r, rules); got != "10.0.0.1" {
-			t.Fatalf("got %q, want 10.0.0.1", got)
-		}
-	})
-
-	t.Run("单值头出现多行或逗号时严格拒绝并回退peer", func(t *testing.T) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "X-Real-IP", Proxies: []string{"127.0.0.1"}},
-		})
-
-		rMultiLine := makeReq("127.0.0.1:1234", [][2]string{
-			{"X-Real-IP", "8.8.8.8"},
-			{"X-Real-IP", "203.0.113.9"},
-		})
-		if got := resolveIP(rMultiLine, rules); got != "127.0.0.1" {
-			t.Fatalf("multi-line: got %q, want 127.0.0.1", got)
-		}
-
-		rComma := makeReq("127.0.0.1:1234", [][2]string{
-			{"X-Real-IP", "8.8.8.8, 203.0.113.9"},
-		})
-		if got := resolveIP(rComma, rules); got != "127.0.0.1" {
-			t.Fatalf("comma: got %q, want 127.0.0.1", got)
-		}
-	})
-
-	t.Run("双栈IPv4_mapped_IPv6与带端口值及zone校验", func(t *testing.T) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "X-Forwarded-For", Proxies: []string{"127.0.0.1", "::ffff:10.0.0.0/104"}},
-		})
-
-		// 直连对端是 ::ffff:127.0.0.1，XFF 里带客户端端口
-		rPort := makeReq("[::ffff:127.0.0.1]:50000", [][2]string{
-			{"X-Forwarded-For", "203.0.113.9:54321, 10.0.0.2"},
-		})
-		if got := resolveIP(rPort, rules); got != "203.0.113.9" {
-			t.Fatalf("mapped+port: got %q, want 203.0.113.9", got)
-		}
-
-		// 头中带网卡 zone 必须判非法并回退 peer
-		rZone := makeReq("[::ffff:127.0.0.1]:50000", [][2]string{
-			{"X-Forwarded-For", "fe80::1%eth0"},
-		})
-		if got := resolveIP(rZone, rules); got != "127.0.0.1" {
-			t.Fatalf("zone: got %q, want 127.0.0.1", got)
-		}
-	})
-
-	t.Run("多规则顺序匹配_缺失继续下一条_非法直接回退peer", func(t *testing.T) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "CF-Connecting-IP", Proxies: []string{"127.0.0.1"}},
-			{Header: "X-Real-IP", Proxies: []string{"127.0.0.1"}},
-		})
-
-		// 第一条头缺失 -> 继续匹配第二条 X-Real-IP
-		rFallback := makeReq("127.0.0.1:9999", [][2]string{
-			{"X-Real-IP", "198.51.100.7"},
-		})
-		if got := resolveIP(rFallback, rules); got != "198.51.100.7" {
-			t.Fatalf("fallback: got %q, want 198.51.100.7", got)
-		}
-
-		// 第一条头存在但非法 -> 直接回退 peer，不再往下猜 X-Real-IP
-		rInvalid := makeReq("127.0.0.1:9999", [][2]string{
-			{"CF-Connecting-IP", "not-an-ip"},
-			{"X-Real-IP", "198.51.100.7"},
-		})
-		if got := resolveIP(rInvalid, rules); got != "127.0.0.1" {
-			t.Fatalf("invalid: got %q, want 127.0.0.1", got)
-		}
-	})
-
-	t.Run("显式全网段0.0.0.0/0与::/0适配无固定网关云平台", func(t *testing.T) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "Fly-Client-IP", Proxies: []string{"0.0.0.0/0", "::/0"}},
-		})
-		r := makeReq("[2a09:8280:1::1]:443", [][2]string{
-			{"Fly-Client-IP", "203.0.113.42"},
-		})
-		if got := resolveIP(r, rules); got != "203.0.113.42" {
-			t.Fatalf("got %q, want 203.0.113.42", got)
-		}
-	})
-
-	t.Run("Unix_Socket等非IP_RemoteAddr原样回退", func(t *testing.T) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "X-Real-IP", Proxies: []string{"127.0.0.1"}},
-		})
-		r := makeReq("@", [][2]string{
-			{"X-Real-IP", "1.2.3.4"},
-		})
-		if got := resolveIP(r, rules); got != "@" {
-			t.Fatalf("got %q, want @", got)
-		}
-	})
+	}
 }
 
 func TestAppIPIntegration(t *testing.T) {
-	app := New(Config{
-		TrustedProxies: []ProxyRule{
-			{Header: "CF-Connecting-IP", Proxies: []string{"173.245.48.0/20"}},
-			{Header: "X-Forwarded-For", Proxies: []string{"127.0.0.1", "10.0.0.0/8"}},
-		},
-	})
-	app.Get("/ip", func(c *Ctx, _ struct{}) string {
-		return c.IP()
-	})
-
-	// 1. 经内网代理 + 伪造左值
-	req := httptest.NewRequest(http.MethodGet, "/ip", nil)
-	req.RemoteAddr = "127.0.0.1:54321"
-	req.Header.Add("X-Forwarded-For", "8.8.8.8, 203.0.113.55, 10.0.0.2")
-	rec := httptest.NewRecorder()
-	app.ServeHTTP(rec, req)
-	if rec.Body.String() != "203.0.113.55" {
-		t.Fatalf("xff integration: got %q, want 203.0.113.55", rec.Body.String())
+	newIPApp := func(rules ...ProxyRule) *App {
+		a := New(Config{TrustedProxies: rules})
+		a.Get("/ip", func(c *Ctx, _ struct{}) string { return c.IP() })
+		return a
 	}
+	app := newIPApp(
+		ProxyRule{Header: "CF-Connecting-IP", Proxies: []string{"173.245.48.0/20"}},
+		ProxyRule{Header: "X-Forwarded-For", Proxies: []string{"127.0.0.1", "10.0.0.0/8"}},
+	)
+	appFwd := newIPApp(ProxyRule{Header: "forwarded", Proxies: []string{"127.0.0.1", "10.0.0.0/8"}})
 
-	// 2. 经 Cloudflare 网段
-	req2 := httptest.NewRequest(http.MethodGet, "/ip", nil)
-	req2.RemoteAddr = "173.245.48.10:443"
-	req2.Header.Set("CF-Connecting-IP", "198.51.100.22")
-	rec2 := httptest.NewRecorder()
-	app.ServeHTTP(rec2, req2)
-	if rec2.Body.String() != "198.51.100.22" {
-		t.Fatalf("cf integration: got %q, want 198.51.100.22", rec2.Body.String())
-	}
-
-	// 3. 公网直连伪造两个头，全部忽略
-	req3 := httptest.NewRequest(http.MethodGet, "/ip", nil)
-	req3.RemoteAddr = "203.0.113.99:12345"
-	req3.Header.Set("CF-Connecting-IP", "1.1.1.1")
-	req3.Header.Set("X-Forwarded-For", "127.0.0.1")
-	rec3 := httptest.NewRecorder()
-	app.ServeHTTP(rec3, req3)
-	if rec3.Body.String() != "203.0.113.99" {
-		t.Fatalf("direct spoof integration: got %q, want 203.0.113.99", rec3.Body.String())
-	}
-
-	// 4. 小写 "forwarded" 规则经 compileProxyRules 规范化后端到端命中 RFC 7239 解析
-	appFwd := New(Config{
-		TrustedProxies: []ProxyRule{
-			{Header: "forwarded", Proxies: []string{"127.0.0.1", "10.0.0.0/8"}},
-		},
-	})
-	appFwd.Get("/ip", func(c *Ctx, _ struct{}) string {
-		return c.IP()
-	})
-	req4 := httptest.NewRequest(http.MethodGet, "/ip", nil)
-	req4.RemoteAddr = "127.0.0.1:54321"
-	req4.Header.Set("Forwarded", `for="1.1.1.1, for="[2001:db8:cafe::17]:_p1";proto=https, for=10.0.0.2`)
-	rec4 := httptest.NewRecorder()
-	appFwd.ServeHTTP(rec4, req4)
-	if rec4.Body.String() != "2001:db8:cafe::17" {
-		t.Fatalf("forwarded integration: got %q, want 2001:db8:cafe::17", rec4.Body.String())
+	for _, tc := range []struct {
+		name    string
+		app     *App
+		remote  string
+		headers [][2]string
+		want    string
+	}{
+		{"xff", app, "127.0.0.1:54321", [][2]string{{"X-Forwarded-For", "8.8.8.8, 203.0.113.55, 10.0.0.2"}}, "203.0.113.55"},
+		{"cf", app, "173.245.48.10:443", [][2]string{{"CF-Connecting-IP", "198.51.100.22"}}, "198.51.100.22"},
+		{"direct spoof", app, "203.0.113.99:12345", [][2]string{{"CF-Connecting-IP", "1.1.1.1"}, {"X-Forwarded-For", "127.0.0.1"}}, "203.0.113.99"},
+		{"forwarded", appFwd, "127.0.0.1:54321", [][2]string{{"Forwarded", `for="1.1.1.1, for="[2001:db8:cafe::17]:_p1";proto=https, for=10.0.0.2`}}, "2001:db8:cafe::17"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/ip", nil)
+		req.RemoteAddr = tc.remote
+		for _, kv := range tc.headers {
+			req.Header.Add(kv[0], kv[1])
+		}
+		rec := httptest.NewRecorder()
+		tc.app.ServeHTTP(rec, req)
+		if rec.Body.String() != tc.want {
+			t.Fatalf("%s integration: got %q, want %q", tc.name, rec.Body.String(), tc.want)
+		}
 	}
 }
 
 func BenchmarkIP(b *testing.B) {
-	b.Run("NoProxy", func(b *testing.B) {
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
-		r.RemoteAddr = "203.0.113.9:54321"
-		b.ReportAllocs()
-		for b.Loop() {
-			_ = resolveIP(r, nil)
-		}
-	})
-
-	b.Run("SingleHeader_XRealIP", func(b *testing.B) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "X-Real-IP", Proxies: []string{"127.0.0.1", "10.0.0.0/8"}},
+	proxies := []string{"127.0.0.1", "10.0.0.0/8"}
+	for _, bc := range []struct {
+		name   string
+		header string
+		remote string
+		val    string
+	}{
+		{"NoProxy", "", "203.0.113.9:54321", ""},
+		{"SingleHeader_XRealIP", "X-Real-IP", "127.0.0.1:54321", "203.0.113.9"},
+		{"XFF_3Hops", "X-Forwarded-For", "10.0.0.1:54321", "8.8.8.8, 203.0.113.9, 10.0.0.2"},
+		{"Forwarded_3Hops", HeaderForwarded, "10.0.0.1:54321", `for=8.8.8.8, for="203.0.113.9:4711";proto=https, for=10.0.0.2`},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			var raw []ProxyRule
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.RemoteAddr = bc.remote
+			if bc.header != "" {
+				raw = []ProxyRule{{Header: bc.header, Proxies: proxies}}
+				r.Header.Set(bc.header, bc.val)
+			}
+			rules := compileProxyRules(raw)
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = resolveIP(r, rules)
+			}
 		})
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
-		r.RemoteAddr = "127.0.0.1:54321"
-		r.Header.Set("X-Real-IP", "203.0.113.9")
-		b.ReportAllocs()
-		for b.Loop() {
-			_ = resolveIP(r, rules)
-		}
-	})
-
-	b.Run("XFF_3Hops", func(b *testing.B) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: "X-Forwarded-For", Proxies: []string{"127.0.0.1", "10.0.0.0/8"}},
-		})
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
-		r.RemoteAddr = "10.0.0.1:54321"
-		r.Header.Set("X-Forwarded-For", "8.8.8.8, 203.0.113.9, 10.0.0.2")
-		b.ReportAllocs()
-		for b.Loop() {
-			_ = resolveIP(r, rules)
-		}
-	})
-
-	b.Run("Forwarded_3Hops", func(b *testing.B) {
-		rules := compileProxyRules([]ProxyRule{
-			{Header: HeaderForwarded, Proxies: []string{"127.0.0.1", "10.0.0.0/8"}},
-		})
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
-		r.RemoteAddr = "10.0.0.1:54321"
-		r.Header.Set(HeaderForwarded, `for=8.8.8.8, for="203.0.113.9:4711";proto=https, for=10.0.0.2`)
-		b.ReportAllocs()
-		for b.Loop() {
-			_ = resolveIP(r, rules)
-		}
-	})
+	}
 }
 
 func TestCompileProxyRulesDoesNotMutateInput(t *testing.T) {
@@ -719,4 +529,124 @@ func TestExtractForwardedZeroAlloc(t *testing.T) {
 	if parseAllocs != 0 {
 		t.Fatalf("extractForwarded allocs = %.1f, want 0", parseAllocs)
 	}
+}
+
+func fuzzProxyRule() *ProxyRule {
+	return &ProxyRule{
+		prefixes: []netip.Prefix{
+			netip.MustParsePrefix("10.0.0.0/8"),
+			netip.MustParsePrefix("127.0.0.0/8"),
+			netip.MustParsePrefix("::1/128"),
+		},
+	}
+}
+
+func assertValidClientIP(t *testing.T, input string, ip netip.Addr) {
+	t.Helper()
+	if !ip.IsValid() {
+		t.Fatalf("input %q returned invalid Addr", input)
+	}
+	if ip.Zone() != "" {
+		t.Fatalf("input %q returned Addr with zone: %v", input, ip)
+	}
+	if ip.Is4In6() {
+		t.Fatalf("input %q returned unmapped IPv4-mapped IPv6: %v", input, ip)
+	}
+}
+
+func FuzzExtractXFF(f *testing.F) {
+	f.Add("203.0.113.1")
+	f.Add("10.0.0.1, 10.0.0.2")
+	f.Add("203.0.113.1, 10.0.0.1")
+	f.Add("spoof, 203.0.113.1, 10.0.0.1")
+	f.Add("[2001:db8::1]:443, ::1")
+	f.Add("::ffff:203.0.113.9, 10.0.0.2")
+	f.Add("fe80::1%eth0, 10.0.0.1")
+	f.Add(", 10.0.0.1")
+	f.Add("")
+
+	rule := fuzzProxyRule()
+	trustedProxy := netip.MustParseAddr("127.0.0.1")
+	f.Fuzz(func(t *testing.T, raw string) {
+		if ip, ok := extractXFF([]string{raw}, rule); ok {
+			assertValidClientIP(t, raw, ip)
+			if rule.trusts(ip) {
+				// 全可信链必须取最左：左侧再拼一个可信代理，结果就是该代理。
+				if got, ok := extractXFF([]string{"127.0.0.1", raw}, rule); !ok || got != trustedProxy {
+					t.Fatalf("prepending trusted proxy to all-trusted XFF(%q) = (%v, %v), want (%v, true)", raw, got, ok, trustedProxy)
+				}
+			} else {
+				// 非全可信结果必须是最右不可信：左侧再拼伪造外网头不得改变结果。
+				if got, ok := extractXFF([]string{"198.51.100.1", raw}, rule); !ok || got != ip {
+					t.Fatalf("prepending spoofed XFF(%q) = (%v, %v), want (%v, true)", raw, got, ok, ip)
+				}
+				ip2, ok2 := extractXFF([]string{raw, "10.0.0.1"}, rule)
+				if !ok2 || ip2 != ip {
+					t.Fatalf("appending trusted proxy changed XFF(%q): got (%v, %v), want (%v, true)", raw, ip2, ok2, ip)
+				}
+			}
+			if got, ok := extractXFF([]string{raw, "garbage, 10.0.0.1"}, rule); ok {
+				t.Fatalf("XFF(%q) skipped invalid middle segment: got %v", raw, got)
+			}
+			if got, ok := extractXFF([]string{raw + ", garbage"}, rule); ok {
+				t.Fatalf("XFF(%q) skipped trailing invalid segment: got %v", raw, got)
+			}
+		} else if ip2, ok2 := extractXFF([]string{"198.51.100.1", raw}, rule); ok2 {
+			t.Fatalf("invalid XFF(%q) skipped to spoofed left header: %v", raw, ip2)
+		}
+	})
+}
+
+func FuzzExtractForwarded(f *testing.F) {
+	f.Add("for=203.0.113.1")
+	f.Add("for=10.0.0.1, for=10.0.0.2")
+	f.Add(`for="203.0.113.1:8080", for=10.0.0.1`)
+	f.Add(`for="[2001:db8::1]:443";proto=https, for=::1`)
+	f.Add(`for="[2001:db8::1]:443";proto=https, for="[::1]"`)
+	f.Add(`for="[::ffff:203.0.113.9]"`)
+	f.Add(`for=unknown`)
+	f.Add(`for=_hidden`)
+	f.Add(`for="203.0.113.1;proto=https`)
+	f.Add(`for=203.0.113.1;for=198.51.100.1`)
+	f.Add(`by=10.0.0.1;msg="for=198.51.100.1";for=203.0.113.1`)
+	f.Add(`for="[fe80::1%eth0]"`)
+	f.Add(`for="203.0.113.1:_secret"`)
+	f.Add(`for=203.0.113.1, bad, for=10.0.0.1`)
+	f.Add("")
+
+	rule := fuzzProxyRule()
+	trustedProxy := netip.MustParseAddr("127.0.0.1")
+	f.Fuzz(func(t *testing.T, raw string) {
+		if ip, ok := extractForwarded([]string{raw}, rule); ok {
+			assertValidClientIP(t, raw, ip)
+			// 无逗号且无转义反斜杠时，未闭合引号必须拒绝成功。
+			singleElement := !strings.Contains(raw, ",")
+			if singleElement && !strings.Contains(raw, `\`) && strings.Count(raw, `"`)%2 != 0 {
+				t.Fatalf("unclosed quote passed extractForwarded(%q) -> %v", raw, ip)
+			}
+			if rule.trusts(ip) {
+				// 全可信链必须取最左：左侧再拼一个可信代理，结果就是该代理。
+				if got, ok := extractForwarded([]string{"for=127.0.0.1", raw}, rule); !ok || got != trustedProxy {
+					t.Fatalf("prepending trusted proxy to all-trusted Forwarded(%q) = (%v, %v), want (%v, true)", raw, got, ok, trustedProxy)
+				}
+			} else {
+				// 非全可信结果必须是最右不可信：左侧再拼伪造外网头不得改变结果。
+				if got, ok := extractForwarded([]string{"for=198.51.100.1", raw}, rule); !ok || got != ip {
+					t.Fatalf("prepending spoofed Forwarded(%q) = (%v, %v), want (%v, true)", raw, got, ok, ip)
+				}
+				ip2, ok2 := extractForwarded([]string{raw, "for=10.0.0.1"}, rule)
+				if !ok2 || ip2 != ip {
+					t.Fatalf("appending trusted proxy changed Forwarded(%q): got (%v, %v), want (%v, true)", raw, ip2, ok2, ip)
+				}
+			}
+			if got, ok := extractForwarded([]string{raw, "for=unknown, for=10.0.0.1"}, rule); ok {
+				t.Fatalf("Forwarded(%q) skipped invalid middle segment: got %v", raw, got)
+			}
+			if got, ok := extractForwarded([]string{raw + ", for=unknown"}, rule); ok {
+				t.Fatalf("Forwarded(%q) skipped trailing invalid segment: got %v", raw, got)
+			}
+		} else if ip2, ok2 := extractForwarded([]string{"for=198.51.100.1", raw}, rule); ok2 {
+			t.Fatalf("invalid Forwarded(%q) skipped to spoofed left header: %v", raw, ip2)
+		}
+	})
 }

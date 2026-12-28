@@ -16,34 +16,17 @@ import (
 func TestPanicWritesDefault500(t *testing.T) {
 	r := New()
 	r.Get("/panic", func(*Ctx, struct{}) error { panic("boom") })
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panic", nil))
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
-	}
-	if got := rec.Body.String(); got != http.StatusText(http.StatusInternalServerError) {
-		t.Fatalf("body = %q, want %q", got, http.StatusText(http.StatusInternalServerError))
-	}
-	if got := rec.Header().Get(HeaderXContentTypeOptions); got != MIMEContentTypeNosniff {
-		t.Fatalf("X-Content-Type-Options = %q, want %q", got, MIMEContentTypeNosniff)
-	}
-}
-
-// 1xx 是中间响应，不能当最终错误：错误状态码 <200 在写头前被拒，由 recoverer 转 500。
-func TestWriteErrorRejectsInformationalStatus(t *testing.T) {
-	r := New()
+	// 1xx 是中间响应，不能当最终错误：错误状态码 <200 在写头前被拒，由 recoverer 转 500。
 	r.Get("/hint", func(*Ctx, struct{}) error { return NewError(http.StatusEarlyHints, "hint") })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/hint", nil))
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
-	}
-	if got := rec.Body.String(); got != http.StatusText(http.StatusInternalServerError) {
-		t.Fatalf("body = %q, want %q", got, http.StatusText(http.StatusInternalServerError))
+	for _, path := range []string{"/panic", "/hint"} {
+		rec := doGet(r, path)
+		if rec.Code != http.StatusInternalServerError || rec.Body.String() != http.StatusText(http.StatusInternalServerError) {
+			t.Fatalf("GET %s = (%d, %q), want 500 Internal Server Error", path, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get(HeaderXContentTypeOptions); got != MIMEContentTypeNosniff {
+			t.Fatalf("GET %s X-Content-Type-Options = %q, want %q", path, got, MIMEContentTypeNosniff)
+		}
 	}
 }
 
@@ -57,10 +40,7 @@ func TestPanicRecordsRequestContentType(t *testing.T) {
 	})
 	r.Post("/panic", func(*Ctx, struct{}) error { panic("boom") })
 
-	req := httptest.NewRequest(http.MethodPost, "/panic", strings.NewReader(`{}`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-
-	r.ServeHTTP(httptest.NewRecorder(), req)
+	doJSON(r, http.MethodPost, "/panic", `{}`)
 
 	if got == nil {
 		t.Fatal("RecoverHandler 没有被调用")
@@ -80,7 +60,7 @@ func TestPanicStacksStartAtCrash(t *testing.T) {
 		}
 		r.Get("/panic", func(*Ctx, struct{}) error { panic("boom") })
 
-		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/panic", nil))
+		doGet(r, "/panic")
 
 		if got == nil || len(got.Stacks) == 0 {
 			t.Fatal("没有抓到崩点")
@@ -106,7 +86,7 @@ func TestPanicStacksStartAtCrash(t *testing.T) {
 
 		func() {
 			defer func() { _ = recover() }() // 500 头已写出，c.panic 按 ErrAbortHandler 中止
-			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/boom", nil))
+			doGet(r, "/boom")
 		}()
 
 		if got == nil || len(got.Stacks) == 0 {
@@ -164,7 +144,7 @@ func TestPanicAbortBeforeWriteLogsStatusZeroAndCause(t *testing.T) {
 				t.Fatalf("recover = %v，want http.ErrAbortHandler", p)
 			}
 		}()
-		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/abort", nil))
+		doGet(r, "/abort")
 	}()
 
 	out := buf.String()
@@ -343,17 +323,7 @@ func TestPanicCleansUncommittedHeadersAndKeepsMiddlewareHeaders(t *testing.T) {
 		panic("dirty boom")
 	})
 
-	s := httptest.NewTestServer(t, r)
-	resp, err := s.Client().Get(s.URL + "/dirty")
-	if err != nil {
-		t.Fatalf("GET /dirty: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read body: %v", err)
-	}
+	resp, body := doServerReq(t, r, http.MethodGet, "/dirty")
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", resp.StatusCode)
 	}
@@ -381,6 +351,20 @@ func TestPanicCleansUncommittedHeadersAndKeepsMiddlewareHeaders(t *testing.T) {
 			t.Fatalf("middleware header %s = %q, want %q", k, got, want)
 		}
 	}
+
+	// 清理按头名生效：中间件在 Next 前预设的 Set-Cookie/Cache-Control 在 panic 时也会清掉。
+	rMw := New()
+	rMw.Use(func(c *Ctx, _ struct{}) error {
+		c.W.Header().Set(HeaderSetCookie, "sid=secret")
+		c.W.Header().Set(HeaderCacheControl, "public, max-age=3600")
+		return c.Next()
+	})
+	rMw.Get("/boom", func(*Ctx, struct{}) error { panic("boom") })
+	if rec := doGet(rMw, "/boom"); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("mw cleaned status = %d, want 500", rec.Code)
+	} else {
+		assertHeadersCleared(t, "mw cleaned", rec.Header(), HeaderSetCookie, HeaderCacheControl)
+	}
 }
 
 // 清理发生在 RecoverHandler 之前：自定义 RecoverHandler 写入的头、状态与响应体不被误清。
@@ -399,18 +383,12 @@ func TestPanicCleanRunsBeforeCustomRecoverHandler(t *testing.T) {
 		panic("boom")
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/custom", nil))
+	rec := doGet(r, "/custom")
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
 	}
-	if got := rec.Header().Get(HeaderContentLength); got != "" {
-		t.Fatalf("Content-Length = %q, want cleared", got)
-	}
-	if got := rec.Header().Get(HeaderSetCookie); got != "" {
-		t.Fatalf("Set-Cookie = %q, want cleared", got)
-	}
+	assertHeadersCleared(t, "custom recover", rec.Header(), HeaderContentLength, HeaderSetCookie)
 	if got := rec.Header().Get(HeaderCacheControl); got != "no-store" {
 		t.Fatalf("Cache-Control = %q, want no-store", got)
 	}
@@ -431,7 +409,6 @@ func TestWriteErrorDeletesStaleContentLength(t *testing.T) {
 		return Status205ResetContent("ignored")
 	})
 
-	s := httptest.NewTestServer(t, r)
 	for _, tc := range []struct {
 		path   string
 		status int
@@ -440,15 +417,7 @@ func TestWriteErrorDeletesStaleContentLength(t *testing.T) {
 		{"/bad", http.StatusBadRequest, "bad input"},
 		{"/reset", http.StatusResetContent, ""},
 	} {
-		resp, err := s.Client().Get(s.URL + tc.path)
-		if err != nil {
-			t.Fatalf("GET %s: %v", tc.path, err)
-		}
-		body, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err != nil {
-			t.Fatalf("read %s body: %v", tc.path, err)
-		}
+		resp, body := doServerReq(t, r, http.MethodGet, tc.path)
 		if resp.StatusCode != tc.status {
 			t.Fatalf("%s status = %d, want %d", tc.path, resp.StatusCode, tc.status)
 		}
@@ -474,8 +443,7 @@ func TestWriteErrorClearsStaleRepresentationHeaders(t *testing.T) {
 	})
 
 	t.Run("headers", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/bad", nil))
+		rec := doGet(r, "/bad")
 
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
@@ -483,53 +451,16 @@ func TestWriteErrorClearsStaleRepresentationHeaders(t *testing.T) {
 		if got := rec.Body.String(); got != "bad input" {
 			t.Fatalf("body = %q, want %q", got, "bad input")
 		}
-		for k := range stale {
-			if got := rec.Header().Get(k); got != "" {
-				t.Fatalf("header %s = %q, want cleared", k, got)
-			}
-		}
+		assertHeadersCleared(t, "writeError", rec.Header(), HeaderContentEncoding, HeaderContentDisposition, HeaderContentRange)
 	})
 
 	t.Run("gzip-client", func(t *testing.T) {
 		// 默认 client 自带 Accept-Encoding: gzip；旧 Content-Encoding 未清时会把纯文本错误体当 gzip 解压。
-		s := httptest.NewTestServer(t, r)
-		resp, err := s.Client().Get(s.URL + "/bad")
-		if err != nil {
-			t.Fatalf("GET /bad: %v", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatalf("read body: %v", err)
-		}
+		_, body := doServerReq(t, r, http.MethodGet, "/bad")
 		if string(body) != "bad input" {
 			t.Fatalf("body = %q, want %q", body, "bad input")
 		}
 	})
-}
-
-// 清理按头名生效：中间件在 Next 前预设的 Set-Cookie/Cache-Control 在 panic 时也会清掉。
-func TestPanicClearsMiddlewareSetCleanedHeaders(t *testing.T) {
-	r := New()
-	r.Use(func(c *Ctx, _ struct{}) error {
-		c.W.Header().Set(HeaderSetCookie, "sid=secret")
-		c.W.Header().Set(HeaderCacheControl, "public, max-age=3600")
-		return c.Next()
-	})
-	r.Get("/boom", func(*Ctx, struct{}) error { panic("boom") })
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/boom", nil))
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
-	}
-	for _, k := range []string{HeaderSetCookie, HeaderCacheControl} {
-		if got := rec.Header().Get(k); got != "" {
-			t.Fatalf("header %s = %q, want cleared", k, got)
-		}
-	}
 }
 
 // 416 Requested Range Not Satisfiable 合法携带 Content-Range: bytes */<总长>，writeError 不得误删。
@@ -540,8 +471,7 @@ func TestWriteErrorPreserves416ContentRange(t *testing.T) {
 		return Status416RequestedRangeNotSatisfiable("bad range")
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/range", nil))
+	rec := doGet(r, "/range")
 
 	if rec.Code != http.StatusRequestedRangeNotSatisfiable {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusRequestedRangeNotSatisfiable)

@@ -173,21 +173,18 @@ func TestErrorWrapEdgeCasesAndConcurrency(t *testing.T) {
 	}
 
 	// 32 goroutines 并发 Wrap 同一包级哨兵，通过 -race。
-	const workers = 32
 	var wg sync.WaitGroup
-	wg.Add(workers)
-	for i := range workers {
-		go func(id int) {
-			defer wg.Done()
-			cause := fmt.Errorf("worker-%d", id)
+	for i := range 32 {
+		wg.Go(func() {
+			cause := fmt.Errorf("worker-%d", i)
 			e := base.Wrap(cause)
 			if e.Status != http.StatusServiceUnavailable || e.Text != "服务繁忙" {
 				t.Errorf("unexpected error fields: %+v", e)
 			}
 			if !errors.Is(e, cause) || !errors.Is(e, base) {
-				t.Errorf("errors.Is mismatch for worker %d", id)
+				t.Errorf("errors.Is mismatch for worker %d", i)
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 	if base.Unwrap() != nil {
@@ -205,8 +202,7 @@ func TestErrorDoesNotLeakCauseInResponseOrCodecs(t *testing.T) {
 	app.Get("/err", func(*Ctx, struct{}) error {
 		return wrapped
 	})
-	rec := httptest.NewRecorder()
-	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/err", nil))
+	rec := doGet(app, "/err")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
 	}
@@ -354,8 +350,7 @@ func TestAccessLogCauseUnwrapping(t *testing.T) {
 				return tc.err
 			})
 
-			rec := httptest.NewRecorder()
-			app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/test", nil))
+			doGet(app, "/test")
 
 			got := buf.String()
 			if lines := strings.Count(got, "msg=access"); lines != 1 {
@@ -383,11 +378,7 @@ func TestWrapContextCanceled499Behavior(t *testing.T) {
 			return Status503ServiceUnavailable("服务繁忙").Wrap(context.Canceled)
 		})
 
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		req := httptest.NewRequest(http.MethodGet, "/cancel", nil).WithContext(ctx)
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, req)
+		doCanceledGet(app, "/cancel")
 
 		got := buf.String()
 		if !strings.Contains(got, "status=499") {
@@ -405,8 +396,7 @@ func TestWrapContextCanceled499Behavior(t *testing.T) {
 			return Status503ServiceUnavailable("服务繁忙").Wrap(context.Canceled)
 		})
 
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/internal-cancel", nil))
+		rec := doGet(app, "/internal-cancel")
 
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503", rec.Code)
@@ -443,8 +433,7 @@ func TestErrorHandlerPenetration(t *testing.T) {
 		return sentinel.Wrap(rootErr)
 	})
 
-	rec := httptest.NewRecorder()
-	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/penetration", nil))
+	rec := doGet(app, "/penetration")
 
 	if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != "服务繁忙" {
 		t.Fatalf("response = (%d, %q), want (503, 服务繁忙)", rec.Code, rec.Body.String())

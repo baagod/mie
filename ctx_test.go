@@ -23,8 +23,7 @@ func TestHeaderAndTypeChain(t *testing.T) {
 		return nil
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chain", nil))
+	rec := doGet(r, "/chain")
 
 	if got := rec.Header().Get(HeaderContentType); got != "application/json" {
 		t.Fatalf("Content-Type = %q, want %q", got, "application/json")
@@ -48,9 +47,7 @@ func TestContentTypeRawAndParsed(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/ct", nil)
-	req.Header.Set(HeaderContentType, "application/json; charset=utf-8")
-	r.ServeHTTP(httptest.NewRecorder(), req)
+	doGet(r, "/ct", HeaderContentType, "application/json; charset=utf-8")
 }
 
 // 锁定：已知裸媒体跳过 mime.ParseMediaType（后者无条件建参数 map），畸形参数头返回空串以触发 415。
@@ -133,10 +130,7 @@ func TestTraceIDIgnoresRequestHeader(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/trace", nil)
-	req.Header.Set(HeaderXRequestID, "trace-1")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doGet(r, "/trace", HeaderXRequestID, "trace-1")
 
 	if got := rec.Header().Get(HeaderXRequestID); got != "" {
 		t.Fatalf("响应头 X-Request-Id = %q, want empty", got)
@@ -156,7 +150,7 @@ func TestSetTraceID(t *testing.T) {
 		return nil
 	})
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/trace", nil))
+	doGet(r, "/trace")
 
 	if id != "my-format:42" {
 		t.Fatalf("TraceID = %q, want %q", id, "my-format:42")
@@ -178,7 +172,7 @@ func TestTraceIDStableWithinRequest(t *testing.T) {
 		return nil
 	})
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/trace", nil))
+	doGet(r, "/trace")
 
 	if first != second || len(first) != 32 {
 		t.Fatalf("TraceID = %q / %q, want 32 位且两次相同", first, second)
@@ -248,9 +242,7 @@ func TestInternalCachesKeepStoreNil(t *testing.T) {
 		return a.User
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/x", nil)
-	req.Header.Set("X-Id", "9")
-	r.ServeHTTP(httptest.NewRecorder(), req)
+	doGet(r, "/x", "X-Id", "9")
 
 	if !ran {
 		t.Fatal("处理器没执行，测试空转")
@@ -337,7 +329,7 @@ func TestCtxPathAndPattern(t *testing.T) {
 	})
 
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
-		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, "/user/42", nil))
+		doReq(r, method, "/user/42", nil)
 
 		if path != "/user/42" {
 			t.Fatalf("%s: Path = %q, want %q", method, path, "/user/42")
@@ -348,82 +340,116 @@ func TestCtxPathAndPattern(t *testing.T) {
 	}
 }
 
-func TestCtxFormMultipartValue(t *testing.T) {
-	c := newTestCtx(httptest.NewRecorder(), multipartValueRequest(t, "name", "mux"))
-	if got := c.Form[string]("name"); got != "mux" {
-		t.Fatalf("Form[string] = %q, want mux", got)
-	}
-}
+// 锁定：Ctx.Form 对 multipart 普通字段、单/多文件、先 Bind 后 Form 复用解析及畸形 multipart 的行为。
+func TestCtxFormMultipart(t *testing.T) {
+	t.Run("value", func(t *testing.T) {
+		c := newTestCtx(httptest.NewRecorder(), multipartValueRequest(t, "name", "mux"))
+		if got := c.Form[string]("name"); got != "mux" {
+			t.Fatalf("Form[string] = %q, want mux", got)
+		}
+	})
 
-// 锁定：Bind 与 Form 共用同一次解析，先 Bind 再 Form 仍能读到值。
-func TestCtxFormAfterBindMultipart(t *testing.T) {
-	c := newTestCtx(httptest.NewRecorder(), multipartValueRequest(t, "name", "mux"))
-
-	var in struct {
-		Name string `form:"name"`
-	}
-	if err := c.Bind(&in); err != nil {
-		t.Fatal(err)
-	}
-	if in.Name != "mux" {
-		t.Fatalf("Bind Name = %q, want mux", in.Name)
-	}
-	if got := c.Form[string]("name"); got != "mux" {
-		t.Fatalf("Form after Bind = %q, want mux", got)
-	}
-}
-
-func TestCtxFormMultipartFile(t *testing.T) {
-	c := newTestCtx(httptest.NewRecorder(), multipartFileRequest(t, "avatar", "a.txt", "hello"))
-
-	fh := c.Form[*multipart.FileHeader]("avatar")
-	if fh == nil || fh.Filename != "a.txt" {
-		t.Fatalf("Form[*multipart.FileHeader] = %v, want a.txt", fh)
-	}
-	if got := c.Form[string]("avatar"); got != "" {
-		t.Fatalf("value type on file part = %q, want empty", got)
-	}
-}
-
-func TestCtxFormMultipartMultipleFiles(t *testing.T) {
-	var b bytes.Buffer
-	w := multipart.NewWriter(&b)
-	for _, name := range []string{"a.txt", "b.txt"} {
-		f, err := w.CreateFormFile("docs", name)
-		if err != nil {
+	t.Run("after bind shares parse", func(t *testing.T) {
+		c := newTestCtx(httptest.NewRecorder(), multipartValueRequest(t, "name", "mux"))
+		var in struct {
+			Name string `form:"name"`
+		}
+		if err := c.Bind(&in); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.Write([]byte("hello")); err != nil {
+		if in.Name != "mux" || c.Form[string]("name") != "mux" {
+			t.Fatalf("Bind/Form = %q/%q, want mux/mux", in.Name, c.Form[string]("name"))
+		}
+	})
+
+	t.Run("single file", func(t *testing.T) {
+		c := newTestCtx(httptest.NewRecorder(), multipartFileRequest(t, "avatar", "a.txt", "hello"))
+		if fh := c.Form[*multipart.FileHeader]("avatar"); fh == nil || fh.Filename != "a.txt" {
+			t.Fatalf("Form[*multipart.FileHeader] = %v, want a.txt", fh)
+		}
+		if got := c.Form[string]("avatar"); got != "" {
+			t.Fatalf("value type on file part = %q, want empty", got)
+		}
+	})
+
+	t.Run("multiple files", func(t *testing.T) {
+		var b bytes.Buffer
+		w := multipart.NewWriter(&b)
+		for _, name := range []string{"a.txt", "b.txt"} {
+			f, err := w.CreateFormFile("docs", name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Write([]byte("hello")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+		req := httptest.NewRequest(http.MethodPost, "/", &b)
+		req.Header.Set(HeaderContentType, w.FormDataContentType())
+		c := newTestCtx(httptest.NewRecorder(), req)
 
-	req := httptest.NewRequest(http.MethodPost, "/", &b)
-	req.Header.Set(HeaderContentType, w.FormDataContentType())
-	c := newTestCtx(httptest.NewRecorder(), req)
+		if files := c.Form[[]*multipart.FileHeader]("docs"); len(files) != 2 {
+			t.Fatalf("Form[[]*multipart.FileHeader] = %d files, want 2", len(files))
+		}
+		if fh := c.Form[*multipart.FileHeader]("docs"); fh != nil {
+			t.Fatalf("single file type on two files = %v, want nil", fh)
+		}
+	})
 
-	if files := c.Form[[]*multipart.FileHeader]("docs"); len(files) != 2 {
-		t.Fatalf("Form[[]*multipart.FileHeader] = %d files, want 2", len(files))
-	}
-	if fh := c.Form[*multipart.FileHeader]("docs"); fh != nil {
-		t.Fatalf("single file type on two files = %v, want nil", fh)
-	}
+	t.Run("malformed", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not multipart"))
+		req.Header.Set(HeaderContentType, "multipart/form-data; boundary=missing")
+		c := newTestCtx(httptest.NewRecorder(), req)
+		if got := c.Form[string]("name"); got != "" {
+			t.Fatalf("malformed multipart = %q, want zero", got)
+		}
+		if fh := c.Form[*multipart.FileHeader]("name"); fh != nil {
+			t.Fatalf("malformed multipart file = %v, want nil", fh)
+		}
+	})
 }
 
-func TestCtxFormMalformedMultipart(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not multipart"))
-	req.Header.Set(HeaderContentType, "multipart/form-data; boundary=missing")
-	c := newTestCtx(httptest.NewRecorder(), req)
+// 锁定：无论请求在进框架前解析还是在 handler 内解析 multipart，临时文件都必须由框架清理。
+func TestServeHTTPCleansMultipartTempFiles(t *testing.T) {
+	t.Run("pre-parsed", func(t *testing.T) {
+		req := multipartFileRequest(t, "file", "a.txt", "hello")
+		if err := req.ParseMultipartForm(1); err != nil {
+			t.Fatal(err)
+		}
+		fh := req.MultipartForm.File["file"][0]
 
-	if got := c.Form[string]("name"); got != "" {
-		t.Fatalf("malformed multipart = %q, want zero", got)
-	}
-	if fh := c.Form[*multipart.FileHeader]("name"); fh != nil {
-		t.Fatalf("malformed multipart file = %v, want nil", fh)
-	}
+		r := New()
+		r.Post[struct{}, error]("/upload", func(c *Ctx, _ struct{}) error { return nil })
+		r.ServeHTTP(httptest.NewRecorder(), req)
+
+		if _, err := fh.Open(); err == nil {
+			t.Fatal("want error opening temp file after request, got nil")
+		}
+	})
+
+	t.Run("handler-parsed", func(t *testing.T) {
+		var fh *multipart.FileHeader
+		r := New()
+		r.Handle(http.MethodPost, "/", func(c *Ctx, _ struct{}) error {
+			if err := c.R.ParseMultipartForm(0); err != nil {
+				return err
+			}
+			fh = c.R.MultipartForm.File["f"][0]
+			return nil
+		})
+
+		r.ServeHTTP(httptest.NewRecorder(), multipartFileRequest(t, "f", "a.txt", "hello"))
+
+		if fh == nil {
+			t.Fatal("handler did not run")
+		}
+		if _, err := fh.Open(); err == nil {
+			t.Fatal("temp file still readable after ServeHTTP")
+		}
+	})
 }
 
 type panicReader struct{}
@@ -498,22 +524,10 @@ func TestBindPathOnlySkipsMultipartBody(t *testing.T) {
 		ID string `path:"id"`
 	}
 
-	var b bytes.Buffer
-	w := multipart.NewWriter(&b)
-	part, err := w.CreateFormFile("f", "a.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := part.Write([]byte("hello")); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	body := &countingBody{r: bytes.NewReader(b.Bytes())}
+	src := multipartFileRequest(t, "f", "a.txt", "hello")
+	body := &countingBody{r: src.Body}
 	req := httptest.NewRequest(http.MethodPost, "/u/7", body)
-	req.Header.Set(HeaderContentType, w.FormDataContentType())
+	req.Header.Set(HeaderContentType, src.Header.Get(HeaderContentType))
 
 	r := New()
 	r.Post("/u/{id}", func(c *Ctx, v in) string { return v.ID })
@@ -571,12 +585,10 @@ func TestTypeIsolatesHeaderSlice(t *testing.T) {
 		return nil
 	})
 
-	rec1 := httptest.NewRecorder()
-	r.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/iso", nil))
+	rec1 := doGet(r, "/iso")
 	rec1.Header()[HeaderContentType][0] = "mutated/type"
 
-	rec2 := httptest.NewRecorder()
-	r.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/iso", nil))
+	rec2 := doGet(r, "/iso")
 	if got := rec2.Header().Get(HeaderContentType); got != MIMEJSON {
 		t.Fatalf("second request Content-Type = %q, want %q", got, MIMEJSON)
 	}
@@ -589,12 +601,10 @@ func TestSendIsolatesVarySlice(t *testing.T) {
 		return "ok"
 	})
 
-	rec1 := httptest.NewRecorder()
-	r.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/vary", nil))
+	rec1 := doGet(r, "/vary")
 	rec1.Header()[HeaderVary][0] = "Origin"
 
-	rec2 := httptest.NewRecorder()
-	r.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/vary", nil))
+	rec2 := doGet(r, "/vary")
 	vary := rec2.Header()[HeaderVary]
 	if len(vary) != 1 || vary[0] != HeaderAccept {
 		t.Fatalf("second request Vary = %q, want [Accept]", vary)

@@ -2,6 +2,8 @@ package mie
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/xml"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -17,8 +19,7 @@ func TestSendJSON(t *testing.T) {
 		return c.Send(map[string]string{"name": "alice"})
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/user", nil))
+	rec := doGet(r, "/user")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -38,8 +39,7 @@ func TestSendCommitsPresetStatus(t *testing.T) {
 		return c.Send(map[string]int{"id": 1})
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/created", nil))
+	rec := doGet(r, "/created")
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusCreated)
@@ -47,7 +47,7 @@ func TestSendCommitsPresetStatus(t *testing.T) {
 }
 
 func TestSendAfterInformationalWritesBodyWithFinalStatus(t *testing.T) {
-	spy := &headerCodeSpy{h: make(http.Header)}
+	spy := &spyWriter{h: make(http.Header)}
 	c := newTestCtx(spy, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	c.Status(http.StatusEarlyHints)
@@ -69,8 +69,7 @@ func TestSendJSONMarshalError(t *testing.T) {
 		return c.Send(make(chan int))
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/bad", nil))
+	rec := doGet(r, "/bad")
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
@@ -132,8 +131,7 @@ func TestSendStringWritesText(t *testing.T) {
 	r := New()
 	r.Get("/text", func(c *Ctx, _ struct{}) string { return "ok" })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/text", nil))
+	rec := doGet(r, "/text")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -151,8 +149,7 @@ func TestSendBytesWritesRaw(t *testing.T) {
 	r := New()
 	r.Get("/img", func(c *Ctx, _ struct{}) []byte { return png })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/img", nil))
+	rec := doGet(r, "/img")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -191,8 +188,7 @@ func TestSendWritesDefinedTextTypesRaw(t *testing.T) {
 				return tc.out
 			})
 
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v", nil))
+			rec := doGet(r, "/v")
 
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -220,9 +216,7 @@ func TestOutChain(t *testing.T) {
 			return c.Status(201).Header("Location", "/users/7").Type(MIMEJSON).Out(User{ID: 7, Name: "ada"})
 		})
 
-		req := httptest.NewRequest(http.MethodPost, "/users", nil)
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, req)
+		rec := doReq(app, http.MethodPost, "/users", nil)
 
 		if rec.Code != 201 {
 			t.Fatalf("status = %d, want 201", rec.Code)
@@ -247,9 +241,7 @@ func TestOutChain(t *testing.T) {
 			return c.Status(201).Type(MIMEJSON).Out(out.With(User{}, Status409Conflict("exists")))
 		})
 
-		req := httptest.NewRequest(http.MethodPost, "/fail", nil)
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, req)
+		rec := doReq(app, http.MethodPost, "/fail", nil)
 
 		if rec.Code != 409 {
 			t.Fatalf("status = %d, want 409", rec.Code)
@@ -274,10 +266,7 @@ func TestOutChain(t *testing.T) {
 			return c.Status(201).Out(User{ID: 1, Name: "bob"})
 		})
 
-		req := httptest.NewRequest(http.MethodGet, "/u", nil)
-		req.Header.Set("Accept", "application/yaml")
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, req)
+		rec := doReq(app, http.MethodGet, "/u", nil, "Accept", "application/yaml")
 
 		if rec.Code != 406 {
 			t.Fatalf("status = %d, want 406", rec.Code)
@@ -298,9 +287,7 @@ func TestOutChain(t *testing.T) {
 			return errors.New("boom")
 		})
 
-		req := httptest.NewRequest(http.MethodGet, "/err", nil)
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, req)
+		rec := doReq(app, http.MethodGet, "/err", nil)
 
 		if rec.Code != 500 {
 			t.Fatalf("status = %d, want 500", rec.Code)
@@ -319,8 +306,7 @@ func TestOutChain(t *testing.T) {
 			return c.Type(MIMEJSON).Send(make(chan int))
 		})
 
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/bad", nil))
+		rec := doGet(app, "/bad")
 
 		if caught == nil {
 			t.Fatalf("Send 错误没有到达 ErrorHandler")
@@ -351,12 +337,7 @@ func TestSendPipelineEdges(t *testing.T) {
 
 		for _, path := range []string{"/s", "/b"} {
 			for _, accept := range []string{"text/html", MIMEAny, ""} {
-				req := httptest.NewRequest(http.MethodGet, path, nil)
-				if accept != "" {
-					req.Header.Set(HeaderAccept, accept)
-				}
-				rec := httptest.NewRecorder()
-				app.ServeHTTP(rec, req)
+				rec := doGet(app, path, HeaderAccept, accept)
 
 				if rec.Code != http.StatusOK {
 					t.Fatalf("%s Accept=%q: status = %d, want 200", path, accept, rec.Code)
@@ -381,8 +362,7 @@ func TestSendPipelineEdges(t *testing.T) {
 			return "hello"
 		})
 
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/js", nil))
+		rec := doGet(app, "/js")
 		if rec.Code != http.StatusOK || rec.Body.String() != `"hello"` {
 			t.Fatalf("code=%d body=%q, want 200 \"hello\"", rec.Code, rec.Body.String())
 		}
@@ -396,8 +376,7 @@ func TestSendPipelineEdges(t *testing.T) {
 			app.Get("/u", func(c *Ctx, _ struct{}) item { c.Status(code); return item{Name: "ignored"} })
 
 			for _, path := range []string{"/s", "/b", "/u"} {
-				rec := httptest.NewRecorder()
-				app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				rec := doGet(app, path)
 				if rec.Code != code || rec.Body.Len() != 0 {
 					t.Fatalf("code=%d %s: got code=%d body=%q", code, path, rec.Code, rec.Body.String())
 				}
@@ -437,21 +416,13 @@ func TestSendPipelineEdges(t *testing.T) {
 			{"nil", 200, "", ""},
 		}
 		for _, tc := range cases {
-			rec := httptest.NewRecorder()
-			app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/any?k="+tc.q, nil))
+			rec := doGet(app, "/any?k="+tc.q)
 			if rec.Code != tc.status || rec.Header().Get(HeaderContentType) != tc.ct || rec.Body.String() != tc.body {
 				t.Fatalf("k=%s: got (%d, %q, %q), want (%d, %q, %q)", tc.q, rec.Code, rec.Header().Get(HeaderContentType), rec.Body.String(), tc.status, tc.ct, tc.body)
 			}
 		}
 	})
 }
-
-type discardRW struct{ h http.Header }
-
-func (d *discardRW) Header() http.Header               { return d.h }
-func (d *discardRW) Write(p []byte) (int, error)       { return len(p), nil }
-func (d *discardRW) WriteString(s string) (int, error) { return len(s), nil }
-func (d *discardRW) WriteHeader(int)                   {}
 
 // 锁定：send[T] 对裸 string 与 []byte 的默认协商写出零装箱分配（仅 Vary + Content-Type 两条独立响应头切片共 2 次分配）。
 func TestSendRawTwoAllocs(t *testing.T) {
@@ -461,50 +432,371 @@ func TestSendRawTwoAllocs(t *testing.T) {
 	c := &Ctx{W: new(ResponseWriter)}
 	payload := []byte("hello")
 
-	if allocs := testing.AllocsPerRun(100, func() {
-		clear(rw.h)
-		c.reset(rw, req, app)
-		if err := c.send("hello"); err != nil {
-			t.Fatal(err)
+	checkAllocs := func(name string, want float64, fn func() error) {
+		t.Helper()
+		if allocs := testing.AllocsPerRun(100, func() {
+			clear(rw.h)
+			c.reset(rw, req, app)
+			if err := fn(); err != nil {
+				t.Fatal(err)
+			}
+			c.release()
+		}); allocs != want {
+			t.Fatalf("%s allocs = %v, want %v", name, allocs, want)
 		}
-		c.release()
-	}); allocs != 2 {
-		t.Fatalf("send[string] allocs = %v, want 2", allocs)
 	}
 
-	if allocs := testing.AllocsPerRun(100, func() {
-		clear(rw.h)
-		c.reset(rw, req, app)
-		if err := c.send(payload); err != nil {
-			t.Fatal(err)
-		}
-		c.release()
-	}); allocs != 2 {
-		t.Fatalf("send[[]byte] allocs = %v, want 2", allocs)
-	}
-
+	checkAllocs("send[string]", 2, func() error { return c.send("hello") })
+	checkAllocs("send[[]byte]", 2, func() error { return c.send(payload) })
 	// 锁定：sendFormat 对精确 string / []byte 载体保持零装箱（固定媒体不走协商，仅 Content-Type 1 次分配）。
 	htmlRes := &HTML[string]{Data: strings.Repeat("a", 8)}
-	if allocs := testing.AllocsPerRun(100, func() {
-		clear(rw.h)
-		c.reset(rw, req, app)
-		if err := c.send(htmlRes); err != nil {
-			t.Fatal(err)
-		}
-		c.release()
-	}); allocs != 1 {
-		t.Fatalf("send[*HTML[string]] allocs = %v, want 1", allocs)
+	checkAllocs("send[*HTML[string]]", 1, func() error { return c.send(htmlRes) })
+	textRes := &Text[[]byte]{Data: payload}
+	checkAllocs("send[*Text[[]byte]]", 1, func() error { return c.send(textRes) })
+}
+
+func TestSendNegotiatesStructByAccept(t *testing.T) {
+	type user struct{ Name string }
+	r := New()
+	r.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
+
+	cases := []struct {
+		name   string
+		accept string
+		want   int
+		wantCT string
+	}{
+		{"missing", "", http.StatusOK, MIMEJSON},
+		{"any", "*/*", http.StatusOK, MIMEJSON},
+		{"json", "application/json", http.StatusOK, MIMEJSON},
+		{"json uppercase", "Application/JSON", http.StatusOK, MIMEJSON},
+		{"json with q", "application/json;q=0.8", http.StatusOK, MIMEJSON},
+		{"json after miss with q", "text/html, application/json;q=0.9", http.StatusOK, MIMEJSON},
+		{"xml unconfigured", MIMEXML, http.StatusNotAcceptable, MIMEText},
+		{"browser default", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", http.StatusOK, MIMEJSON},
+		{"mixed", "text/html, */*", http.StatusOK, MIMEJSON},
+		{"application wildcard", "application/*", http.StatusOK, MIMEJSON},
+		{"text wildcard", "text/*", http.StatusNotAcceptable, MIMEText},
+		{"html only", "text/html", http.StatusNotAcceptable, MIMEText},
+		{"other type", "text/csv", http.StatusNotAcceptable, MIMEText},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doGet(r, "/user", HeaderAccept, tc.accept)
+
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+			if got := rec.Header().Get(HeaderContentType); got != tc.wantCT {
+				t.Fatalf("Content-Type = %q, want %q", got, tc.wantCT)
+			}
+			if got := rec.Header().Get("Vary"); got != "Accept" {
+				t.Fatalf("Vary = %q, want Accept", got)
+			}
+		})
+	}
+}
+
+// Accept 允许多行，逐行解析且各行引号状态互不干扰；既不能只看第一条，也不能让首行未闭合引号污染后续行。
+func TestSendMergesRepeatedAccept(t *testing.T) {
+	type user struct{ Name string }
+	r := New()
+	r.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
+
+	for _, tc := range []struct {
+		name    string
+		accepts []string
+	}{
+		{"plain", []string{"text/html", MIMEJSON}},
+		{"unclosed quote first line", []string{`text/plain;p="a,b\`, MIMEJSON}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/user", nil)
+			for _, a := range tc.accepts {
+				req.Header.Add(HeaderAccept, a)
+			}
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+			}
+			if got := rec.Header().Get(HeaderContentType); got != MIMEJSON {
+				t.Fatalf("Content-Type = %q, want %q", got, MIMEJSON)
+			}
+		})
+	}
+}
+
+// 结构体没有天然类型：通配符按 Order 的优先级选，未配 Order 时仍是 JSON。
+func TestSendBareValueFollowsOrder(t *testing.T) {
+	type user struct{ Name string }
+
+	ordered := New(Config{Codecs: Codecs{XML: Codec{Encode: xml.Marshal}, Order: []string{MIMEXML, MIMEJSON}}})
+	ordered.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
+
+	plain := New()
+	plain.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
+
+	cases := []struct {
+		name   string
+		app    *App
+		accept string
+		wantCT string
+	}{
+		{"ordered missing", ordered, "", MIMEXML},
+		{"ordered any", ordered, MIMEAny, MIMEXML},
+		{"ordered application wildcard", ordered, "application/*", MIMEXML},
+		{"ordered exact json", ordered, MIMEJSON, MIMEJSON},
+		{"plain missing", plain, "", MIMEJSON},
+		{"plain any", plain, MIMEAny, MIMEJSON},
+		{"plain application wildcard", plain, "application/*", MIMEJSON},
 	}
 
-	textRes := &Text[[]byte]{Data: payload}
-	if allocs := testing.AllocsPerRun(100, func() {
-		clear(rw.h)
-		c.reset(rw, req, app)
-		if err := c.send(textRes); err != nil {
-			t.Fatal(err)
-		}
-		c.release()
-	}); allocs != 1 {
-		t.Fatalf("send[*Text[[]byte]] allocs = %v, want 1", allocs)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doGet(tc.app, "/user", HeaderAccept, tc.accept)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+			}
+			if got := rec.Header().Get(HeaderContentType); got != tc.wantCT {
+				t.Fatalf("Content-Type = %q, want %q", got, tc.wantCT)
+			}
+		})
+	}
+}
+
+// +json/+xml 后缀按同 top-level 的基类型满足，响应仍写基类型；不同 top-level 不匹配。
+func TestSendStructuredSuffixAccept(t *testing.T) {
+	type user struct{ Name string }
+
+	r := New(Config{Codecs: Codecs{XML: Codec{Encode: xml.Marshal}}})
+	r.Get("/user", func(c *Ctx, _ struct{}) user { return user{Name: "alice"} })
+
+	cases := []struct {
+		accept string
+		want   int
+		wantCT string
+	}{
+		{"application/vnd.api+json", http.StatusOK, MIMEJSON},
+		{"application/problem+json", http.StatusOK, MIMEJSON},
+		{"application/atom+xml", http.StatusOK, MIMEXML},
+		{"image/svg+xml", http.StatusNotAcceptable, MIMEText},
+		{"application/x-ndjson", http.StatusNotAcceptable, MIMEText},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.accept, func(t *testing.T) {
+			rec := doReq(r, http.MethodGet, "/user", nil, "Accept", tc.accept)
+
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+			if got := rec.Header().Get(HeaderContentType); got != tc.wantCT {
+				t.Fatalf("Content-Type = %q, want %q", got, tc.wantCT)
+			}
+		})
+	}
+}
+
+// 显式声明的结构化媒体用基类型编码器，响应头保留原媒体。
+func TestSendExplicitSuffixMediaUsesBaseEncoder(t *testing.T) {
+	r := New()
+	r.Get("/problem", func(c *Ctx, _ struct{}) error {
+		c.Type("application/problem+json")
+		return c.Send(map[string]string{"title": "boom"})
+	})
+
+	rec := doGet(r, "/problem")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get(HeaderContentType); got != "application/problem+json" {
+		t.Fatalf("Content-Type = %q, want application/problem+json", got)
+	}
+	if body := rec.Body.String(); body != `{"title":"boom"}` {
+		t.Fatalf("body = %q, want JSON", body)
+	}
+}
+
+// 值只能产出自己的类型：accept 只能接受或拒绝，不能把它改标成别的类型。
+func TestSendBytesFeedAccept(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")
+	pdf := []byte("%PDF-1.7\nraw-bytes")
+	r := New()
+	r.Get("/png", func(c *Ctx, _ struct{}) []byte { return png })
+	r.Get("/pdf", func(c *Ctx, _ struct{}) []byte { return pdf })
+	r.Get("/b", func(c *Ctx, _ struct{}) []byte { return []byte("hello") })
+	r.Get("/s", func(c *Ctx, _ struct{}) string { return "ok" })
+
+	cases := []struct {
+		name     string
+		path     string
+		accept   string
+		want     int
+		wantCT   string
+		wantBody string
+	}{
+		{"json bytes", "/b", MIMEJSON, http.StatusOK, MIMEJSON, `"aGVsbG8="`},
+		{"json string", "/s", MIMEJSON, http.StatusOK, MIMEJSON, `"ok"`},
+		{"png exact", "/png", "image/png", http.StatusOK, "image/png", string(png)},
+		{"png wildcard", "/png", "image/*", http.StatusOK, "image/png", string(png)},
+		{"png mismatched", "/png", "image/webp", http.StatusNotAcceptable, MIMEText, ""},
+		{"pdf exact", "/pdf", "application/pdf", http.StatusOK, "application/pdf", string(pdf)},
+		{"pdf wildcard app", "/pdf", "application/*", http.StatusOK, "application/pdf", string(pdf)},
+		{"pdf mismatched", "/pdf", "image/*", http.StatusNotAcceptable, MIMEText, ""},
+		{"text exact", "/b", "text/plain", http.StatusOK, MIMEText, "hello"},
+		{"text uppercase", "/b", "TEXT/PLAIN", http.StatusOK, MIMEText, "hello"},
+		{"text wildcard", "/b", "text/*", http.StatusOK, MIMEText, "hello"},
+		{"string named csv", "/s", "text/csv", http.StatusNotAcceptable, MIMEText, ""},
+		{"png outside application family falls back to json", "/png", MIMEAppAny, http.StatusOK, MIMEJSON, `"` + base64.StdEncoding.EncodeToString(png) + `"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doReq(r, http.MethodGet, tc.path, nil, "Accept", tc.accept)
+
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+			if got := rec.Header().Get(HeaderContentType); got != tc.wantCT {
+				t.Fatalf("Content-Type = %q, want %q", got, tc.wantCT)
+			}
+			if tc.wantBody != "" && rec.Body.String() != tc.wantBody {
+				t.Fatalf("body = %q, want %q", rec.Body.String(), tc.wantBody)
+			}
+		})
+	}
+}
+
+func TestSendKeepsExistingVary(t *testing.T) {
+	r := New()
+	r.Get("/text", func(c *Ctx, _ struct{}) string {
+		c.Header(HeaderVary, "Accept-Encoding")
+		return "ok"
+	})
+
+	rec := doGet(r, "/text")
+
+	if got := rec.Header().Values(HeaderVary); len(got) != 2 || got[0] != "Accept-Encoding" || got[1] != "Accept" {
+		t.Fatalf("Vary = %q, want [Accept-Encoding Accept]", got)
+	}
+}
+
+// 处理器事先设了 Content-Type 时，它就是声明的格式：不再按 Accept 协商，也不加 Vary。
+func TestSendRespectsPresetContentType(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\nraw-bytes")
+
+	tests := []struct {
+		name   string
+		accept string
+		send   func(c *Ctx) error
+		wantCT string
+		body   string
+	}{
+		{
+			name:   "plain string",
+			send:   func(c *Ctx) error { c.Type(MIMEText); return c.Send("ok") },
+			wantCT: MIMEText,
+			body:   "ok",
+		},
+		{
+			name:   "json keeps encoder",
+			send:   func(c *Ctx) error { c.Type(MIMEJSON); return c.Send("ok") },
+			wantCT: MIMEJSON,
+			body:   `"ok"`,
+		},
+		{
+			name:   "raw bytes",
+			send:   func(c *Ctx) error { c.Type("image/png"); return c.Send(png) },
+			wantCT: "image/png",
+			body:   string(png),
+		},
+		{
+			name:   "json with parameters",
+			send:   func(c *Ctx) error { c.Type(MIMEJSON + "; charset=utf-8"); return c.Send(struct{ Name string }{"bob"}) },
+			wantCT: MIMEJSON + "; charset=utf-8",
+			body:   `{"Name":"bob"}`,
+		},
+		{
+			name:   "json uppercase",
+			send:   func(c *Ctx) error { c.Type("Application/JSON"); return c.Send(struct{ Name string }{"bob"}) },
+			wantCT: "Application/JSON",
+			body:   `{"Name":"bob"}`,
+		},
+		{
+			name:   "preset wins over accept",
+			accept: MIMEJSON,
+			send:   func(c *Ctx) error { c.Type(MIMEHTML); return c.Send("<b>x</b>") },
+			wantCT: MIMEHTML,
+			body:   "<b>x</b>",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := New()
+			r.Get("/x", func(c *Ctx, _ struct{}) error {
+				return tc.send(c)
+			})
+
+			rec := doGet(r, "/x", HeaderAccept, tc.accept)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+			}
+			if got := rec.Header().Get(HeaderContentType); got != tc.wantCT {
+				t.Fatalf("Content-Type = %q, want %q", got, tc.wantCT)
+			}
+			if got := rec.Header().Get(HeaderVary); got != "" {
+				t.Fatalf("Vary = %q, want empty", got)
+			}
+			if got := rec.Body.String(); got != tc.body {
+				t.Fatalf("body = %q, want %q", got, tc.body)
+			}
+		})
+	}
+}
+
+// 预设的格式没有编码器、值也不能原样写：报错，不换成别的格式。
+func TestSendPresetContentTypeWithoutEncoderFails(t *testing.T) {
+	tests := []struct {
+		name  string
+		media string
+		send  func(c *Ctx) error
+	}{
+		{
+			name:  "unregistered media, struct",
+			media: MIMEHTML,
+			send: func(c *Ctx) error {
+				c.Type(MIMEHTML)
+				return c.Send(struct{ A int }{1})
+			},
+		},
+		{
+			name:  "registered media without encoder, string",
+			media: MIMETOML,
+			send: func(c *Ctx) error {
+				c.Type(MIMETOML)
+				return c.Send("x")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := New()
+			r.Get("/x", func(c *Ctx, _ struct{}) error { return tt.send(c) })
+
+			rec := doGet(r, "/x")
+
+			if rec.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+			}
+			if got := rec.Body.String(); !strings.Contains(got, "no encoder for "+tt.media) {
+				t.Fatalf("body = %q, want contains %q", got, "no encoder for "+tt.media)
+			}
+		})
 	}
 }

@@ -47,8 +47,7 @@ func TestSendNothingWritesNoBody(t *testing.T) {
 			r := New()
 			tt.set(r)
 
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			rec := doGet(r, tt.path)
 
 			if rec.Code != http.StatusOK {
 				t.Fatalf("Code = %d，want 200", rec.Code)
@@ -71,14 +70,12 @@ func TestResultNilDataWritesNoBody(t *testing.T) {
 		return res.Meta(http.StatusCreated).Header("X-Id", "42")
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nil-data", nil))
+	rec := doGet(r, "/nil-data")
 	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
 		t.Fatalf("/nil-data: Code/body = %d/%q，want 200 空", rec.Code, rec.Body.String())
 	}
 
-	rec2 := httptest.NewRecorder()
-	r.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/nil-data-meta", nil))
+	rec2 := doGet(r, "/nil-data-meta")
 	if rec2.Code != http.StatusCreated {
 		t.Fatalf("/nil-data-meta: Code = %d，want 201", rec2.Code)
 	}
@@ -144,8 +141,7 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 				With(xmlUser{Name: "mie"})
 		})
 
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/users", nil))
+		rec := doReq(r, http.MethodPost, "/users", nil)
 
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("status = %d, want 201", rec.Code)
@@ -173,8 +169,7 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 			return res.With(xmlUser{Name: "mie"}).Meta(http.StatusCreated).Header("X-Order", "after")
 		})
 
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/after", nil))
+		rec := doReq(r, http.MethodPost, "/after", nil)
 
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("status = %d, want 201", rec.Code)
@@ -195,8 +190,7 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 				With(xmlUser{Name: "mie"}, Status404NotFound("missing"))
 		})
 
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/fail", nil))
+		rec := doGet(r, "/fail")
 
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404", rec.Code)
@@ -212,8 +206,7 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 			return res.Meta(http.StatusNoContent).Header("X-Deleted", "1")
 		})
 
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/users", nil))
+		rec := doReq(r, http.MethodDelete, "/users", nil)
 
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("status = %d, want 204", rec.Code)
@@ -248,8 +241,7 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 
 		r := New()
 		r.Get("/h", func(c *Ctx, _ struct{}) *JSON[string] { return res })
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/h", nil))
+		rec := doGet(r, "/h")
 
 		if got := rec.Header().Get("Old"); got != "" {
 			t.Fatalf("Old header should be replaced, got %q", got)
@@ -269,8 +261,7 @@ func TestSendFormattedWithoutEncoderFails(t *testing.T) {
 		return res.With(struct{ A int }{1})
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/raw", nil))
+	rec := doGet(r, "/raw")
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
@@ -320,8 +311,7 @@ func TestRegisteredMediaWithoutEncoderFails(t *testing.T) {
 		}}}})
 		r.Get("/toml", func(c *Ctx, _ struct{}) (res *TOML[string]) { return res.With("x") })
 
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/toml", nil))
+		rec := doGet(r, "/toml")
 		if rec.Code != http.StatusOK || rec.Body.String() != "k = 1\n" {
 			t.Fatalf("status/body = %d/%q", rec.Code, rec.Body.String())
 		}
@@ -334,8 +324,7 @@ func TestRegisteredMediaWithoutEncoderFails(t *testing.T) {
 			return c.Send(res.With("x"))
 		})
 
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/toml", nil))
+		rec := doGet(r, "/toml")
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500", rec.Code)
 		}
@@ -357,8 +346,7 @@ func TestSendFormattedBytesWithoutEncoderWriteRaw(t *testing.T) {
 				return res.With(value)
 			})
 
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/raw", nil))
+			rec := doGet(r, "/raw")
 
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -398,8 +386,7 @@ func TestTextFormatsWriteRaw(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
+		rec := doGet(r, tt.path)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d, want 200", tt.path, rec.Code)
 		}
@@ -429,10 +416,7 @@ func TestFormatForcesMediaType(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-			req.Header.Set("Accept", tc.accept)
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, req)
+			rec := doReq(r, http.MethodGet, tc.path, nil, "Accept", tc.accept)
 
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -458,8 +442,7 @@ func TestResultMediaOverridesHandlerContentType(t *testing.T) {
 		return res.With(map[string]string{"name": "bob"})
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/user", nil))
+	rec := doGet(r, "/user")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -495,19 +478,6 @@ func TestResultErr(t *testing.T) {
 	}
 }
 
-type headerSpyWriter struct {
-	hdr       http.Header
-	seenAt103 string
-}
-
-func (s *headerSpyWriter) Header() http.Header         { return s.hdr }
-func (s *headerSpyWriter) Write(b []byte) (int, error) { return len(b), nil }
-func (s *headerSpyWriter) WriteHeader(code int) {
-	if code == http.StatusEarlyHints {
-		s.seenAt103 = s.hdr.Get("Link")
-	}
-}
-
 // 1xx（如 103 Early Hints）会立即 WriteHeader：sendFormat 必须先写头再调 SetStatus。
 func TestFormatMetaWritesHeadersBefore1xxStatus(t *testing.T) {
 	r := New()
@@ -517,11 +487,19 @@ func TestFormatMetaWritesHeadersBefore1xxStatus(t *testing.T) {
 			With("<h1>hi</h1>")
 	})
 
-	sw := &headerSpyWriter{hdr: http.Header{}}
+	var seenAt103 string
+	sw := &spyWriter{
+		h: http.Header{},
+		onWrite: func(code int, h http.Header) {
+			if code == http.StatusEarlyHints {
+				seenAt103 = h.Get("Link")
+			}
+		},
+	}
 	r.ServeHTTP(sw, httptest.NewRequest(http.MethodGet, "/hints", nil))
 
-	if sw.seenAt103 != "</app.css>; rel=preload" {
-		t.Fatalf("Link header at 103 WriteHeader = %q, want %q", sw.seenAt103, "</app.css>; rel=preload")
+	if seenAt103 != "</app.css>; rel=preload" {
+		t.Fatalf("Link header at 103 WriteHeader = %q, want %q", seenAt103, "</app.css>; rel=preload")
 	}
 }
 
@@ -550,8 +528,7 @@ func TestFormatLiteralTypedNilErr(t *testing.T) {
 		}
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ok", nil))
+	rec := doGet(r, "/ok")
 	if rec.Code != http.StatusCreated || rec.Body.String() != `{"Name":"mie"}` {
 		t.Fatalf("code=%d body=%q", rec.Code, rec.Body.String())
 	}
@@ -580,8 +557,7 @@ func TestFormatUnwrapsOnlyOuterLayer(t *testing.T) {
 		return res.With(JSON[xmlUser]{Data: xmlUser{Name: "mie"}})
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nested-err", nil))
+	rec := doGet(r, "/nested-err")
 	if rec.Code != http.StatusCreated || rec.Header().Get("X-Outer") != "1" {
 		t.Fatalf("nested-err: code=%d X-Outer=%q body=%q", rec.Code, rec.Header().Get("X-Outer"), rec.Body.String())
 	}
@@ -589,8 +565,7 @@ func TestFormatUnwrapsOnlyOuterLayer(t *testing.T) {
 		t.Fatalf("nested-err: Content-Type=%q, want %q", rec.Header().Get(HeaderContentType), MIMEJSON)
 	}
 
-	rec2 := httptest.NewRecorder()
-	r.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/nested-media", nil))
+	rec2 := doGet(r, "/nested-media")
 	if rec2.Code != http.StatusOK || rec2.Header().Get(HeaderContentType) != MIMEXML {
 		t.Fatalf("nested-media: code=%d Content-Type=%q body=%q", rec2.Code, rec2.Header().Get(HeaderContentType), rec2.Body.String())
 	}
@@ -612,13 +587,8 @@ func TestFormatEncodesStructByValue(t *testing.T) {
 		return res.With(ptrXMLUser{Name: "bob"})
 	})
 
-	reqDirect := httptest.NewRequest(http.MethodGet, "/direct", nil)
-	reqDirect.Header.Set(HeaderAccept, MIMEXML)
-	recDirect := httptest.NewRecorder()
-	r.ServeHTTP(recDirect, reqDirect)
-
-	recWrapped := httptest.NewRecorder()
-	r.ServeHTTP(recWrapped, httptest.NewRequest(http.MethodGet, "/wrapped", nil))
+	recDirect := doGet(r, "/direct", HeaderAccept, MIMEXML)
+	recWrapped := doGet(r, "/wrapped")
 
 	if recWrapped.Body.String() != recDirect.Body.String() {
 		t.Fatalf("wrapped = %q, direct = %q", recWrapped.Body.String(), recDirect.Body.String())

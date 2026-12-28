@@ -8,34 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
-
-// syncBuffer 允许请求 goroutine 写日志的同时，测试 goroutine 读取快照。
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-// testLogger 返回写入内存的 Logger 及其缓冲区，便于断言日志内容。
-func testLogger() (*slog.Logger, *syncBuffer) {
-	var buf syncBuffer
-	return slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: LevelTrace})), &buf
-}
 
 func TestAccessLogWritesRecord(t *testing.T) {
 	cases := []struct {
@@ -179,8 +154,8 @@ func TestAccessLogSilentOnRouteMiss(t *testing.T) {
 		}
 		r.Get("/only-get", func(*Ctx, struct{}) error { return nil })
 
-		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/missing", nil))
-		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/only-get", nil))
+		doGet(r, "/missing")
+		doReq(r, http.MethodPost, "/only-get", nil)
 	}
 
 	if out := buf.String(); out != "" {
@@ -197,7 +172,7 @@ func TestAccessLogMeasuresLatency(t *testing.T) {
 		return nil
 	})
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/slow", nil))
+	doGet(r, "/slow")
 
 	out := buf.String()
 	const marker = "latency="
@@ -241,7 +216,7 @@ func TestHandlerCanReadCtx(t *testing.T) {
 	r := New(Config{Logger: slog.New(enrichHandler{slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: LevelTrace})})})
 	r.Get("/users/{id}", func(*Ctx, struct{}) error { return nil })
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/users/42", nil))
+	doGet(r, "/users/42")
 
 	if out := buf.String(); !strings.Contains(out, "route=42") {
 		t.Fatalf("日志 = %q，缺少自定义 Handler 添加的 route=42", out)
@@ -270,8 +245,7 @@ func TestAccessLogCoversCanonicalRedirect(t *testing.T) {
 	r := New(Config{Logger: l})
 	r.Get("/x/", func(*Ctx, struct{}) error { return nil })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	rec := doGet(r, "/x")
 
 	if rec.Code != http.StatusTemporaryRedirect {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusTemporaryRedirect)
@@ -296,15 +270,13 @@ func TestDiscardHandlerSkipsTiming(t *testing.T) {
 	r.Get("/panic", func(*Ctx, struct{}) error { panic("boom") })
 
 	for range 2 {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ok", nil))
+		rec := doGet(r, "/ok")
 		if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
 			t.Fatalf("status = %d, body = %q, want 200 \"ok\"", rec.Code, rec.Body.String())
 		}
 	}
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	rec := doGet(r, "/panic")
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("panic status = %d, want 500", rec.Code)
 	}
@@ -337,8 +309,7 @@ func TestCtxLogSourceAndDebug(t *testing.T) {
 		return nil
 	})
 
-	rec := httptest.NewRecorder()
-	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/log", nil))
+	doGet(app, "/log")
 
 	out := buf.String()
 	for _, want := range []string{
@@ -374,8 +345,7 @@ func TestCtxLogfSkipsSprintfWhenDisabled(t *testing.T) {
 		return nil
 	})
 
-	rec := httptest.NewRecorder()
-	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skip", nil))
+	doGet(app, "/skip")
 
 	if s.calls != 0 {
 		t.Fatalf("disabled Log*f evaluated fmt.Sprintf %d times, want 0", s.calls)

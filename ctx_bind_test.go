@@ -2,6 +2,8 @@ package mie
 
 import (
 	"errors"
+	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -29,10 +31,7 @@ func TestBindPathQueryHeader(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/items/42?page=3&active=true&ratio=0.5&count=7&limit=9", nil)
-	req.Header.Set("X-Trace-Id", "t-1")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodGet, "/items/42?page=3&active=true&ratio=0.5&count=7&limit=9", nil, "X-Trace-Id", "t-1")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -53,7 +52,7 @@ func TestBindMissingSourceKeepsZero(t *testing.T) {
 		return nil
 	})
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/items/7", nil))
+	doGet(r, "/items/7")
 
 	if got.ID != 7 || got.Page != 0 || got.Trace != "" || got.Active || got.Limit != nil {
 		t.Fatalf("bound = %+v", got)
@@ -73,9 +72,7 @@ func TestBindJSONContentTypeWithParams(t *testing.T) {
 				return nil
 			})
 
-			req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`{"name":"alice"}`))
-			req.Header.Set(HeaderContentType, ct)
-			r.ServeHTTP(httptest.NewRecorder(), req)
+			doReq(r, http.MethodPost, "/users", strings.NewReader(`{"name":"alice"}`), HeaderContentType, ct)
 
 			if got.Name != "alice" {
 				t.Fatalf("CT %q: Name = %q, want alice", ct, got.Name)
@@ -88,40 +85,20 @@ func TestBindLocationOverridesBody(t *testing.T) {
 	type in struct {
 		ID int `path:"id" json:"id"`
 	}
-
-	t.Run("location last", func(t *testing.T) {
-		var got in
-		r := New()
-		r.Post("/items/{id}", func(c *Ctx, v in) error {
-			got = v
-			return nil
+	for _, tc := range []struct{ name, body string }{
+		{"location last", `{"id":999}`},
+		{"path fills key omitted by body", `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got in
+			r := New()
+			r.Post("/items/{id}", func(c *Ctx, v in) error { got = v; return nil })
+			doJSON(r, http.MethodPost, "/items/7", tc.body)
+			if got.ID != 7 {
+				t.Fatalf("ID = %d, want 7", got.ID)
+			}
 		})
-
-		req := httptest.NewRequest(http.MethodPost, "/items/7", strings.NewReader(`{"id":999}`))
-		req.Header.Set(HeaderContentType, MIMEJSON)
-		r.ServeHTTP(httptest.NewRecorder(), req)
-
-		if got.ID != 7 {
-			t.Fatalf("ID = %d, want 7（位置来源最后绑定，覆盖 body）", got.ID)
-		}
-	})
-
-	t.Run("path fills key omitted by body", func(t *testing.T) {
-		var got in
-		r := New()
-		r.Post("/items/{id}", func(c *Ctx, v in) error {
-			got = v
-			return nil
-		})
-
-		req := httptest.NewRequest(http.MethodPost, "/items/7", strings.NewReader(`{}`))
-		req.Header.Set(HeaderContentType, MIMEJSON)
-		r.ServeHTTP(httptest.NewRecorder(), req)
-
-		if got.ID != 7 {
-			t.Fatalf("ID = %d, want 7（body 缺键，path 值保留）", got.ID)
-		}
-	})
+	}
 }
 
 func TestBindPointerIN(t *testing.T) {
@@ -136,9 +113,7 @@ func TestBindPointerIN(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/ptr", strings.NewReader(`{"name":"bob"}`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	r.ServeHTTP(httptest.NewRecorder(), req)
+	doJSON(r, http.MethodPost, "/ptr", `{"name":"bob"}`)
 
 	if got == nil || got.Name != "bob" {
 		t.Fatalf("bound = %+v, want 非 nil 且 Name=bob", got)
@@ -161,9 +136,7 @@ func TestBindBodyDecoderReceivesPointer(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/ptr", strings.NewReader(`null`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	r.ServeHTTP(httptest.NewRecorder(), req)
+	doJSON(r, http.MethodPost, "/ptr", `null`)
 
 	if want := reflect.TypeFor[*in](); target != want {
 		t.Fatalf("decoder in = %v, want %v", target, want)
@@ -185,10 +158,7 @@ func TestBindPointerINWithNullBodyIsAllocated(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/ptr", strings.NewReader(`null`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doJSON(r, http.MethodPost, "/ptr", `null`)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -216,10 +186,7 @@ func TestBindNonStructIN(t *testing.T) {
 	})
 
 	for _, path := range []string{"/sum", "/ptr"} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`[1,2,3]`))
-		req.Header.Set(HeaderContentType, MIMEJSON)
-		r.ServeHTTP(rec, req)
+		rec := doJSON(r, http.MethodPost, path, `[1,2,3]`)
 
 		if rec.Code != http.StatusOK || rec.Body.String() != "6" {
 			t.Fatalf("%s status=%d body=%q, want 200 6", path, rec.Code, rec.Body.String())
@@ -236,10 +203,7 @@ func TestBindNonStructINRequiresJSONContentType(t *testing.T) {
 		return in
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/echo", strings.NewReader(`"hi"`))
-	req.Header.Set(HeaderContentType, "text/plain")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/echo", strings.NewReader(`"hi"`), HeaderContentType, "text/plain")
 
 	if rec.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("status=%d, want 415（CT 不是 JSON 不解析）", rec.Code)
@@ -254,10 +218,7 @@ func TestBindEmptyBodyKeepsZero(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/empty", nil)
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/empty", nil, HeaderContentType, MIMEJSON)
 
 	if rec.Code != http.StatusOK || got.Name != "" {
 		t.Fatalf("status=%d bound=%+v, want 200 与零值", rec.Code, got)
@@ -278,14 +239,7 @@ func TestBindNestedStructBody(t *testing.T) {
 		return v.Profile.Name + "|" + strings.Join(v.Tags, ",")
 	})
 
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/nested",
-		strings.NewReader(`{"profile":{"name":"alice"},"tags":["a","b"]}`),
-	)
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doJSON(r, http.MethodPost, "/nested", `{"profile":{"name":"alice"},"tags":["a","b"]}`)
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "alice|a,b" {
 		t.Fatalf("status/body = %d/%q, want 200 with alice|a,b", rec.Code, rec.Body.String())
@@ -305,10 +259,7 @@ func TestBindPathInputStillDecodesBody(t *testing.T) {
 		return v.Name
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/items/7", strings.NewReader(`{"name":"alice"}`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doJSON(r, http.MethodPost, "/items/7", `{"name":"alice"}`)
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "alice" {
 		t.Fatalf("status/body = %d/%q, want 200/alice", rec.Code, rec.Body.String())
@@ -328,8 +279,7 @@ func TestBindConversionErrorGoesThroughErrorHandler(t *testing.T) {
 		return nil
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/list?page=abc", nil))
+	rec := doGet(r, "/list?page=abc")
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
@@ -359,9 +309,7 @@ func TestBindSkipsUnexportedAndEmptyTags(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/items/7?Empty=9", strings.NewReader(`{"name":"alice"}`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	r.ServeHTTP(httptest.NewRecorder(), req)
+	doJSON(r, http.MethodPost, "/items/7?Empty=9", `{"name":"alice"}`)
 
 	if got.ID != 7 || got.id != 0 || got.Empty != 0 || got.Name != "alice" {
 		t.Fatalf("got = %+v, want ID=7 id=0 Empty=0 Name=alice", got)
@@ -399,10 +347,7 @@ func TestBindCacheIsPerInputType(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/multi", nil)
-	req.Header.Set("X-Id", "9")
-	req.Header.Set("X-Name", "original")
-	r.ServeHTTP(httptest.NewRecorder(), req)
+	doGet(r, "/multi", "X-Id", "9", "X-Name", "original")
 
 	if gotID != 9 {
 		t.Fatalf("idIn = %d, want 9（处理器读到中间件缓存的那份）", gotID)
@@ -432,9 +377,7 @@ func TestBindCacheKeyIsInputType(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/any", nil)
-	req.Header.Set("X-Id", "9")
-	r.ServeHTTP(httptest.NewRecorder(), req)
+	doGet(r, "/any", "X-Id", "9")
 
 	if got != nil {
 		t.Fatalf("in = %#v, want nil（any 不应读到 idIn 的缓存）", got)
@@ -467,10 +410,7 @@ func TestBindCachesOnlyBeforeLastHandler(t *testing.T) {
 		})
 		r.Get("/cached", func(c *Ctx, v in) int { return v.ID })
 
-		req := httptest.NewRequest(http.MethodGet, "/cached", nil)
-		req.Header.Set("X-Id", "9")
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
+		rec := doReq(r, http.MethodGet, "/cached", nil, "X-Id", "9")
 
 		if second != 9 {
 			t.Fatalf("中间件第二次 Bind = %d, want 9", second)
@@ -492,10 +432,7 @@ func TestBindCachesOnlyBeforeLastHandler(t *testing.T) {
 			return *res.With(v.ID*10 + again.ID)
 		})
 
-		req := httptest.NewRequest(http.MethodGet, "/rebind", nil)
-		req.Header.Set("X-Id", "9")
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
+		rec := doReq(r, http.MethodGet, "/rebind", nil, "X-Id", "9")
 		if rec.Code != http.StatusOK || rec.Body.String() != "97" {
 			t.Fatalf("status/body = %d/%q, want 200 with 97", rec.Code, rec.Body.String())
 		}
@@ -513,8 +450,7 @@ func TestConcurrentFirstRequest(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 16 {
 		wg.Go(func() {
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c?id=7", nil))
+			rec := doGet(r, "/c?id=7")
 			if rec.Code != http.StatusOK || rec.Body.String() != "7" {
 				t.Errorf("status/body = %d/%q, want 200/\"7\"", rec.Code, rec.Body.String())
 			}
@@ -533,8 +469,7 @@ func TestDuplicateBindingSharesValue(t *testing.T) {
 	r := New()
 	r.Get("/dup", func(c *Ctx, v in) int { return v.A*10 + v.B })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dup?page=1", nil))
+	rec := doGet(r, "/dup?page=1")
 	if rec.Code != http.StatusOK || rec.Body.String() != "11" {
 		t.Fatalf("status/body = %d/%q, want 200 with 11", rec.Code, rec.Body.String())
 	}
@@ -559,10 +494,7 @@ func TestBindKeepsFrameworkError(t *testing.T) {
 	}})
 	r.Post("/form", func(_ *Ctx, _ in) error { return nil })
 
-	req := httptest.NewRequest(http.MethodPost, "/form", strings.NewReader("value=x"))
-	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/form", strings.NewReader("value=x"), HeaderContentType, MIMEFormURLEncoded)
 
 	e, ok := errors.AsType[*Error](seen)
 	if !ok || e.Status != http.StatusUnprocessableEntity || rec.Code != http.StatusUnprocessableEntity {
@@ -590,14 +522,10 @@ func TestBindPointerBodyOnlyIsNonNilOnEmptyRequest(t *testing.T) {
 		return "ok"
 	})
 
-	for _, req := range []*http.Request{
-		httptest.NewRequest(http.MethodGet, "/get", nil),
-		httptest.NewRequest(http.MethodPost, "/post", nil),
-	} {
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, req)
+	for _, mp := range [][2]string{{http.MethodGet, "/get"}, {http.MethodPost, "/post"}} {
+		rec := doReq(app, mp[0], mp[1], nil)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("%s %s status = %d, want 200", req.Method, req.URL.Path, rec.Code)
+			t.Fatalf("%s %s status = %d, want 200", mp[0], mp[1], rec.Code)
 		}
 	}
 }
@@ -620,11 +548,7 @@ func TestBindManualDifferentTypeFallsBackFromRoutePlan(t *testing.T) {
 		return in.Name + ":" + ex.Tag
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/mixed", strings.NewReader(`{"name":"alice"}`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	req.Header.Set("X-Tag", "vip")
-	rec := httptest.NewRecorder()
-	app.ServeHTTP(rec, req)
+	rec := doJSON(app, http.MethodPost, "/mixed", `{"name":"alice"}`, "X-Tag", "vip")
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "alice:vip" {
 		t.Fatalf("got (%d, %q), want (200, %q)", rec.Code, rec.Body.String(), "alice:vip")
@@ -636,59 +560,38 @@ func TestBindNilDestinationReturns400OnBodyOnlyRoute(t *testing.T) {
 	type bodyOnly struct {
 		Name string `json:"name"`
 	}
-
 	check := func(t *testing.T, err error) {
 		t.Helper()
-		e, ok := errors.AsType[*Error](err)
-		if !ok || e.Status != http.StatusBadRequest {
+		if e, ok := errors.AsType[*Error](err); !ok || e.Status != http.StatusBadRequest {
 			t.Fatalf("Bind(nil) err = %v, want *Error 400", err)
 		}
 	}
-
-	t.Run("middleware", func(t *testing.T) {
-		app := New()
-		app.Use(func(c *Ctx, _ struct{}) error {
-			check(t, c.Bind[bodyOnly](nil))
-			return c.Next()
+	for _, tc := range []struct {
+		name  string
+		path  string
+		setup func(*testing.T, *App)
+	}{
+		{"middleware", "/mw", func(t *testing.T, app *App) {
+			app.Use(func(c *Ctx, _ struct{}) error { check(t, c.Bind[bodyOnly](nil)); return c.Next() })
+			app.Post("/mw", func(*Ctx, bodyOnly) string { return "ok" })
+		}},
+		{"handler", "/h", func(t *testing.T, app *App) {
+			app.Post("/h", func(c *Ctx, _ bodyOnly) string { check(t, c.Bind[bodyOnly](nil)); return "ok" })
+		}},
+		{"cached", "/api/cached", func(t *testing.T, app *App) {
+			g := app.Group("/api")
+			g.Use(func(c *Ctx, _ bodyOnly) error { return c.Next() })
+			g.Post("/cached", func(c *Ctx, _ bodyOnly) string { check(t, c.Bind[bodyOnly](nil)); return "ok" })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := New()
+			tc.setup(t, app)
+			if rec := doReq(app, http.MethodPost, tc.path, nil); rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
 		})
-		app.Post("/mw", func(_ *Ctx, _ bodyOnly) string { return "ok" })
-
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mw", nil))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rec.Code)
-		}
-	})
-
-	t.Run("handler", func(t *testing.T) {
-		app := New()
-		app.Post("/h", func(c *Ctx, _ bodyOnly) string {
-			check(t, c.Bind[bodyOnly](nil))
-			return "ok"
-		})
-
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/h", nil))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rec.Code)
-		}
-	})
-
-	t.Run("cached", func(t *testing.T) {
-		app := New()
-		g := app.Group("/api")
-		g.Use(func(c *Ctx, _ bodyOnly) error { return c.Next() })
-		g.Post("/cached", func(c *Ctx, _ bodyOnly) string {
-			check(t, c.Bind[bodyOnly](nil))
-			return "ok"
-		})
-
-		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/cached", nil))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rec.Code)
-		}
-	})
+	}
 }
 
 func TestBindDuration(t *testing.T) {
@@ -722,8 +625,7 @@ func TestBindDuration(t *testing.T) {
 				return nil
 			})
 
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/d?timeout=5s", nil))
+			rec := doGet(r, "/d?timeout=5s")
 			if rec.Code != http.StatusOK || got.Timeout != 5*time.Second {
 				t.Fatalf("status/Timeout = %d/%s, want 200/5s", rec.Code, got.Timeout)
 			}
@@ -737,8 +639,7 @@ func TestBindDuration(t *testing.T) {
 				return nil
 			})
 
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/d?timeout=5000", nil))
+			rec := doGet(r, "/d?timeout=5000")
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400 (body %q)", rec.Code, rec.Body.String())
 			}
@@ -750,4 +651,91 @@ func TestBindDuration(t *testing.T) {
 			}
 		})
 	})
+}
+
+type RoutePageQuery struct {
+	Page int `form:"page" json:"page"`
+	Size int `form:"size" json:"size"`
+}
+
+type routeUnexpPtr struct {
+	Token string `header:"X-Token"`
+}
+
+type RouteUpload struct {
+	Doc *multipart.FileHeader `form:"doc"`
+}
+
+func TestEmbeddedStructBindBodyOverrideAndPoolReuse(t *testing.T) {
+	type in struct {
+		*RoutePageQuery
+		Name string `json:"name"`
+	}
+
+	r := New()
+	r.Post("/search", func(c *Ctx, req in) string {
+		if req.RoutePageQuery == nil {
+			return fmt.Sprintf("nil:%s", req.Name)
+		}
+		return fmt.Sprintf("%d/%d:%s", req.Page, req.Size, req.Name)
+	})
+
+	// 1. JSON 预分配嵌入指针，URL 仅覆盖 page，size 保持 JSON 原值。
+	rec1 := doJSON(r, http.MethodPost, "/search?page=9", `{"page":1,"size":50,"name":"alice"}`)
+	if rec1.Code != http.StatusOK || rec1.Body.String() != "9/50:alice" {
+		t.Fatalf("req1 = %d %q, want 200 9/50:alice", rec1.Code, rec1.Body.String())
+	}
+
+	// 2. 紧接着复用池化对象：无嵌入参数且 JSON 不含嵌入字段，嵌入指针必须为 nil（无跨请求残留）。
+	rec2 := doJSON(r, http.MethodPost, "/search", `{"name":"bob"}`)
+	if rec2.Code != http.StatusOK || rec2.Body.String() != "nil:bob" {
+		t.Fatalf("req2 = %d %q, want 200 nil:bob", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestRouterPanicsOnInvalidEmbeddedStruct(t *testing.T) {
+	t.Run("diamond conflict panics at registration", func(t *testing.T) {
+		type common struct {
+			Page int `form:"page"`
+		}
+		type a struct{ common }
+		type b struct{ common }
+		type in struct {
+			a
+			b
+		}
+		mustPanicWith(t, "ambiguous embedded field", func() {
+			New().Get("/bad", func(c *Ctx, _ in) string { return "" })
+		})
+	})
+
+	t.Run("unexported pointer with positional tag panics at registration", func(t *testing.T) {
+		type in struct {
+			*routeUnexpPtr
+		}
+		mustPanicWith(t, "unexported embedded pointer struct cannot bind", func() {
+			New().Get("/bad-unexp", func(c *Ctx, _ in) string { return "" })
+		})
+	})
+}
+
+func TestJSONCannotForgeMultipartFileHeader(t *testing.T) {
+	type in struct {
+		*RouteUpload
+		Avatar *multipart.FileHeader `form:"avatar"`
+		Name   string                `json:"name"`
+	}
+
+	r := New()
+	r.Post("/upload", func(c *Ctx, req in) string {
+		hasAvatar := req.Avatar != nil
+		hasDoc := req.RouteUpload != nil && req.Doc != nil
+		return fmt.Sprintf("name=%s,avatar=%v,doc=%v", req.Name, hasAvatar, hasDoc)
+	})
+
+	body := `{"name":"alice","Avatar":{"Filename":"fake.png","Size":10},"RouteUpload":{"Doc":{"Filename":"evil.pdf","Size":20}}}`
+	rec := doJSON(r, http.MethodPost, "/upload", body)
+	if rec.Code != http.StatusOK || rec.Body.String() != "name=alice,avatar=false,doc=false" {
+		t.Fatalf("resp = %d %q, want 200 name=alice,avatar=false,doc=false", rec.Code, rec.Body.String())
+	}
 }

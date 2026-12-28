@@ -2,6 +2,7 @@ package mie
 
 import (
 	"bytes"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,7 @@ func TestBindFormGETUsesQuery(t *testing.T) {
 		return nil
 	})
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/form?name=alice&page=2&q=url", nil))
+	doGet(r, "/form?name=alice&page=2&q=url")
 
 	if got.Name != "alice" || got.Page != 2 || got.Q != "url" {
 		t.Fatalf("bound = %+v", got)
@@ -38,9 +39,7 @@ func TestBindFormPOSTUsesBody(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/form?q=url", strings.NewReader("name=alice&page=3"))
-	req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-	r.ServeHTTP(httptest.NewRecorder(), req)
+	doReq(r, http.MethodPost, "/form?q=url", strings.NewReader("name=alice&page=3"), HeaderContentType, MIMEFormURLEncoded)
 
 	if got.Name != "alice" || got.Page != 3 || got.Q != "url" {
 		t.Fatalf("bound = %+v", got)
@@ -57,10 +56,7 @@ func TestBindFormContentTypeMismatchIsIgnored(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/form", strings.NewReader(`{"name":"json"}`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doJSON(r, http.MethodPost, "/form", `{"name":"json"}`)
 
 	if rec.Code != http.StatusOK || !served {
 		t.Fatalf("status=%d served=%v, want 200 且 handler 执行", rec.Code, served)
@@ -78,8 +74,7 @@ func TestBindSourceOrder(t *testing.T) {
 		r := New()
 		r.Get("/p/{id}", func(c *Ctx, v in) int { return v.ID })
 
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/p/7?id=9", nil))
+		rec := doGet(r, "/p/7?id=9")
 
 		if rec.Code != http.StatusOK || rec.Body.String() != "7" {
 			t.Fatalf("status/body = %d/%q, want 200/\"7\"", rec.Code, rec.Body.String())
@@ -93,8 +88,7 @@ func TestBindSourceOrder(t *testing.T) {
 		r := New()
 		r.Get("/p/{id}", func(c *Ctx, v in) int { return v.ID })
 
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/p/7", nil))
+		rec := doGet(r, "/p/7")
 
 		if rec.Code != http.StatusOK || rec.Body.String() != "7" {
 			t.Fatalf("status/body = %d/%q, want 200/\"7\"", rec.Code, rec.Body.String())
@@ -108,49 +102,30 @@ func TestBindSourceOrder(t *testing.T) {
 		r := New()
 		r.Get("/h", func(c *Ctx, v in) int { return v.ID })
 
-		req := httptest.NewRequest(http.MethodGet, "/h?id=9", nil)
-		req.Header.Set("X-Id", "7")
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
+		rec := doReq(r, http.MethodGet, "/h?id=9", nil, "X-Id", "7")
 
 		if rec.Code != http.StatusOK || rec.Body.String() != "7" {
 			t.Fatalf("status/body = %d/%q, want 200/\"7\"", rec.Code, rec.Body.String())
 		}
 	})
 
-	t.Run("query overrides form", func(t *testing.T) {
-		type in struct {
-			Name string `form:"name"`
-		}
-		r := New()
-		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
-
-		req := httptest.NewRequest(http.MethodPost, "/q?name=query", strings.NewReader("name=form"))
-		req.Header.Set("Content-Type", MIMEFormURLEncoded)
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK || rec.Body.String() != "query" {
-			t.Fatalf("status/body = %d/%q, want 200/query", rec.Code, rec.Body.String())
-		}
-	})
-
-	t.Run("form fills from body when query missing", func(t *testing.T) {
-		type in struct {
-			Name string `form:"name"`
-		}
-		r := New()
-		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
-
-		req := httptest.NewRequest(http.MethodPost, "/q", strings.NewReader("name=form"))
-		req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK || rec.Body.String() != "form" {
-			t.Fatalf("status/body = %d/%q, want 200/form", rec.Code, rec.Body.String())
-		}
-	})
+	for _, tc := range []struct{ name, target, body, want string }{
+		{"query overrides form", "/q?name=query", "name=form", "query"},
+		{"form fills from body when query missing", "/q", "name=form", "form"},
+		{"empty query clears form value", "/q?name=", "name=form", ""},
+		{"form falls back to query", "/q?name=query", "x=1", "query"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			type in struct {
+				Name string `form:"name"`
+			}
+			r := New()
+			r.Post("/q", func(c *Ctx, v in) string { return v.Name })
+			if rec := doReq(r, http.MethodPost, tc.target, strings.NewReader(tc.body), HeaderContentType, MIMEFormURLEncoded); rec.Code != http.StatusOK || rec.Body.String() != tc.want {
+				t.Fatalf("status/body = %d/%q, want 200/%q", rec.Code, rec.Body.String(), tc.want)
+			}
+		})
+	}
 
 	t.Run("form multivalue overridden by query", func(t *testing.T) {
 		type in struct {
@@ -158,48 +133,8 @@ func TestBindSourceOrder(t *testing.T) {
 		}
 		r := New()
 		r.Post("/q", func(c *Ctx, v in) []string { return v.Name })
-
-		req := httptest.NewRequest(http.MethodPost, "/q?name=q", strings.NewReader("name=a&name=b"))
-		req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK || rec.Body.String() != `["q"]` {
+		if rec := doReq(r, http.MethodPost, "/q?name=q", strings.NewReader("name=a&name=b"), HeaderContentType, MIMEFormURLEncoded); rec.Code != http.StatusOK || rec.Body.String() != `["q"]` {
 			t.Fatalf("status/body = %d/%q, want 200/%q", rec.Code, rec.Body.String(), `["q"]`)
-		}
-	})
-
-	t.Run("empty query clears form value", func(t *testing.T) {
-		type in struct {
-			Name string `form:"name"`
-		}
-		r := New()
-		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
-
-		req := httptest.NewRequest(http.MethodPost, "/q?name=", strings.NewReader("name=form"))
-		req.Header.Set(HeaderContentType, MIMEFormURLEncoded)
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK || rec.Body.String() != "" {
-			t.Fatalf("status/body = %d/%q, want 200/\"\"", rec.Code, rec.Body.String())
-		}
-	})
-
-	t.Run("form falls back to query", func(t *testing.T) {
-		type in struct {
-			Name string `form:"name"`
-		}
-		r := New()
-		r.Post("/q", func(c *Ctx, v in) string { return v.Name })
-
-		req := httptest.NewRequest(http.MethodPost, "/q?name=query", strings.NewReader("x=1"))
-		req.Header.Set("Content-Type", MIMEFormURLEncoded)
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK || rec.Body.String() != "query" {
-			t.Fatalf("status/body = %d/%q, want 200/query", rec.Code, rec.Body.String())
 		}
 	})
 
@@ -210,10 +145,7 @@ func TestBindSourceOrder(t *testing.T) {
 		r := New()
 		r.Post("/f", func(c *Ctx, v in) string { return v.Name })
 
-		req := httptest.NewRequest(http.MethodPost, "/f?name=query", strings.NewReader(`{"name":"json"}`))
-		req.Header.Set(HeaderContentType, MIMEJSON)
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
+		rec := doJSON(r, http.MethodPost, "/f?name=query", `{"name":"json"}`)
 
 		if rec.Code != http.StatusOK || rec.Body.String() != "query" {
 			t.Fatalf("status/body = %d/%q, want 200/query", rec.Code, rec.Body.String())
@@ -239,8 +171,7 @@ func TestBindExplicitEmptyClearsValue(t *testing.T) {
 	}
 
 	// 缺失：保留前面来源写入的值。
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x?name=abc", nil))
+	rec = doGet(r, "/x?name=abc")
 	if rec.Code != http.StatusOK || rec.Body.String() != "abc" {
 		t.Fatalf("missing status/body = %d/%q, want 200/abc", rec.Code, rec.Body.String())
 	}
@@ -269,17 +200,11 @@ func TestBindFormAndQueryParseError(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var req *http.Request
+			var body io.Reader
 			if tc.body != "" {
-				req = httptest.NewRequest(tc.method, tc.target, strings.NewReader(tc.body))
-			} else {
-				req = httptest.NewRequest(tc.method, tc.target, nil)
+				body = strings.NewReader(tc.body)
 			}
-			if tc.contentType != "" {
-				req.Header.Set(HeaderContentType, tc.contentType)
-			}
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, req)
+			rec := doReq(r, tc.method, tc.target, body, HeaderContentType, tc.contentType)
 			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid URL escape") {
 				t.Fatalf("status/body = %d/%q, want 400 with the parse error", rec.Code, rec.Body.String())
 			}
@@ -296,10 +221,7 @@ func TestBindHeaderOnlySkipsQueryParse(t *testing.T) {
 	r := New()
 	r.Get("/h", func(c *Ctx, v in) string { return v.User })
 
-	req := httptest.NewRequest(http.MethodGet, "/h?bad=%zz", nil)
-	req.Header.Set("X-User", "u")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodGet, "/h?bad=%zz", nil, "X-User", "u")
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "u" {
 		t.Fatalf("status/body = %d/%q, want 200/u", rec.Code, rec.Body.String())
@@ -338,10 +260,7 @@ func TestBindCookieExceedsLimitReturns400(t *testing.T) {
 	r := New()
 	r.Get("/c", func(c *Ctx, v in) string { return v.SID })
 
-	req := httptest.NewRequest(http.MethodGet, "/c", nil)
-	req.Header.Set("Cookie", strings.Repeat("k=v;", 3000)+"sid=ok")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodGet, "/c", nil, "Cookie", strings.Repeat("k=v;", 3000)+"sid=ok")
 
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "number of cookies exceeded limit") {
 		t.Fatalf("status/body = %d/%q, want 400 with cookie limit error", rec.Code, rec.Body.String())
@@ -356,11 +275,7 @@ func TestBindCookieExceedsLimitDoesNotAffectOtherSources(t *testing.T) {
 	r := New()
 	r.Get("/h", func(c *Ctx, v in) string { return v.Who })
 
-	req := httptest.NewRequest(http.MethodGet, "/h", nil)
-	req.Header.Set("X-Who", "me")
-	req.Header.Set("Cookie", strings.Repeat("k=v;", 3000)+"sid=ok")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doGet(r, "/h", "X-Who", "me", "Cookie", strings.Repeat("k=v;", 3000)+"sid=ok")
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "me" {
 		t.Fatalf("status/body = %d/%q, want 200/%q", rec.Code, rec.Body.String(), "me")
@@ -383,8 +298,7 @@ func TestBindSliceValues(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.url, nil))
+			rec := doGet(r, tc.url)
 			if rec.Code != http.StatusOK || rec.Body.String() != tc.want {
 				t.Fatalf("status/body = %d/%q, want 200/%q", rec.Code, rec.Body.String(), tc.want)
 			}
@@ -400,11 +314,7 @@ func TestBindSliceHeaderValues(t *testing.T) {
 	r := New()
 	r.Get("/h", func(c *Ctx, v in) []string { return v.Tags })
 
-	req := httptest.NewRequest(http.MethodGet, "/h", nil)
-	req.Header.Add("X-Tag", "a")
-	req.Header.Add("X-Tag", "b")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doGet(r, "/h", "X-Tag", "a", "X-Tag", "b")
 	if rec.Code != http.StatusOK || rec.Body.String() != `["a","b"]` {
 		t.Fatalf("status/body = %d/%q, want 200/[\"a\",\"b\"]", rec.Code, rec.Body.String())
 	}
@@ -420,10 +330,7 @@ func TestBindArrayMultiSourceClearsTail(t *testing.T) {
 	r := New()
 	r.Get("/a", func(c *Ctx, v in) [2]int { return v.Pair })
 
-	req := httptest.NewRequest(http.MethodGet, "/a?p=1&p=2", nil)
-	req.Header.Set("X-P", "9")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodGet, "/a?p=1&p=2", nil, "X-P", "9")
 	if rec.Code != http.StatusOK || rec.Body.String() != "[9,0]" {
 		t.Fatalf("status/body = %d/%q, want 200/[9,0]", rec.Code, rec.Body.String())
 	}
@@ -437,10 +344,7 @@ func TestBindSliceBody(t *testing.T) {
 	r := New()
 	r.Post("/b", func(c *Ctx, v in) []string { return v.Tags })
 
-	req := httptest.NewRequest(http.MethodPost, "/b", strings.NewReader(`{"tags":["a","b"]}`))
-	req.Header.Set(HeaderContentType, MIMEJSON)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doJSON(r, http.MethodPost, "/b", `{"tags":["a","b"]}`)
 	if rec.Code != http.StatusOK || rec.Body.String() != `["a","b"]` {
 		t.Fatalf("status/body = %d/%q, want 200/[\"a\",\"b\"]", rec.Code, rec.Body.String())
 	}
@@ -454,8 +358,7 @@ func TestBindSliceConversionError(t *testing.T) {
 	r := New()
 	r.Get("/e", func(c *Ctx, v in) in { return v })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/e?id=1&id=x", nil))
+	rec := doGet(r, "/e?id=1&id=x")
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bind: form.id") {
 		t.Fatalf("status/body = %d/%q, want 400 with bind: form.id", rec.Code, rec.Body.String())
 	}
@@ -491,10 +394,7 @@ func TestBindMultipartFileAndValue(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/upload", &b)
-	req.Header.Set("Content-Type", w.FormDataContentType())
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/upload", &b, HeaderContentType, w.FormDataContentType())
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -517,10 +417,7 @@ func TestBindMultipartMalformed400(t *testing.T) {
 		return nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader("not multipart"))
-	req.Header.Set("Content-Type", "multipart/form-data; boundary=missing")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := doReq(r, http.MethodPost, "/upload", strings.NewReader("not multipart"), "Content-Type", "multipart/form-data; boundary=missing")
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())

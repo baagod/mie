@@ -24,14 +24,12 @@ func TestErrorOnlyHandler(t *testing.T) {
 		return nil
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/he/0", nil))
+	rec := doReq(r, http.MethodDelete, "/he/0", nil)
 	if rec.Code != http.StatusBadRequest || rec.Body.String() != "bad id" {
 		t.Fatalf("status=%d body=%q, want 400 bad id", rec.Code, rec.Body.String())
 	}
 
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/he/5", nil))
+	rec = doReq(r, http.MethodDelete, "/he/5", nil)
 	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
 		t.Fatalf("status=%d body=%q, want 200 空 body", rec.Code, rec.Body.String())
 	}
@@ -47,8 +45,7 @@ func TestDataOnlyHandler(t *testing.T) {
 		return v.ID * 2
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ho/7", nil))
+	rec := doGet(r, "/ho/7")
 	if rec.Code != http.StatusOK || rec.Body.String() != "14" {
 		t.Fatalf("status=%d body=%q, want 200 14", rec.Code, rec.Body.String())
 	}
@@ -74,8 +71,7 @@ func TestOUTRules(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		rec := doGet(r, tc.path)
 		if rec.Code != tc.status {
 			t.Fatalf("%s status = %d, want %d", tc.path, rec.Code, tc.status)
 		}
@@ -106,8 +102,7 @@ func TestMiddlewareRunsAroundHandler(t *testing.T) {
 		return nil
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/m", nil))
+	rec := doGet(r, "/m")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -127,8 +122,7 @@ func TestNoInputHandlerWritesNoBody(t *testing.T) {
 		return nil
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	rec := doGet(r, "/health")
 
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204", rec.Code)
@@ -138,34 +132,22 @@ func TestNoInputHandlerWritesNoBody(t *testing.T) {
 	}
 }
 
+// 普通 error 与 Result 里的 error 都必须先于 204/304 判定，否则 err 被静默丢弃。
 func TestErrorBeatsNoBodyStatus(t *testing.T) {
 	r := New()
-	r.Get("/x", func(c *Ctx, _ struct{}) error {
+	r.Get("/err", func(c *Ctx, _ struct{}) error {
 		c.Status(http.StatusNoContent)
 		return Status500InternalServerError()
 	})
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
-
-	if rec.Code != http.StatusInternalServerError || rec.Body.String() != "Internal Server Error" {
-		t.Fatalf("status=%d body=%q, want 500 Internal Server Error", rec.Code, rec.Body.String())
-	}
-}
-
-// Result 里的 error 也必须先于 204/304 判定，否则 data 与 err 一起被静默丢弃。
-func TestResultErrorBeatsNoBodyStatus(t *testing.T) {
-	r := New()
-	r.Get("/x", func(c *Ctx, _ struct{}) (res Result[string]) {
+	r.Get("/res", func(c *Ctx, _ struct{}) (res Result[string]) {
 		c.Status(http.StatusNoContent)
 		return *res.With("dropped", Status500InternalServerError())
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
-
-	if rec.Code != http.StatusInternalServerError || rec.Body.String() != "Internal Server Error" {
-		t.Fatalf("status=%d body=%q, want 500 Internal Server Error", rec.Code, rec.Body.String())
+	for _, path := range []string{"/err", "/res"} {
+		if rec := doGet(r, path); rec.Code != http.StatusInternalServerError || rec.Body.String() != "Internal Server Error" {
+			t.Fatalf("GET %s: status=%d body=%q, want 500 Internal Server Error", path, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -179,8 +161,7 @@ func TestDeclaredMediaSkipsBodyForNoBodyStatus(t *testing.T) {
 				return res.With(map[string]string{"name": "bob"})
 			})
 
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+			rec := doGet(r, "/x")
 
 			if rec.Code != status || rec.Body.Len() != 0 {
 				t.Fatalf("status/body = %d/%q, want %d with empty body", rec.Code, rec.Body.String(), status)
@@ -240,8 +221,7 @@ func TestResultCarriesDataAndError(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		rec := doGet(r, tc.path)
 		if rec.Code != tc.status || rec.Body.String() != tc.body {
 			t.Fatalf("%s: status=%d body=%q, want %d %q", tc.path, rec.Code, rec.Body.String(), tc.status, tc.body)
 		}
@@ -255,8 +235,7 @@ func TestTypedNilErrorIsNoError(t *testing.T) {
 	r := New(Config{Logger: logger, ErrorHandler: handler})
 	r.Get("/framework", func(c *Ctx, _ struct{}) error { return (*Error)(nil) })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/framework", nil))
+	rec := doGet(r, "/framework")
 	if err := got(); err != nil {
 		t.Fatalf("ErrorHandler got %#v, want nil", err)
 	}
@@ -275,8 +254,7 @@ func TestResultTypedNilErrorKeepsData(t *testing.T) {
 		return *res.With("data", (*Error)(nil))
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/data", nil))
+	rec := doGet(r, "/data")
 	if rec.Code != http.StatusOK || rec.Body.String() != "data" {
 		t.Fatalf("status=%d body=%q, want 200 \"data\"", rec.Code, rec.Body.String())
 	}
@@ -294,8 +272,7 @@ func TestCustomTypedNilErrorKeepsData(t *testing.T) {
 		return *res.With("kept", err)
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/custom", nil))
+	rec := doGet(r, "/custom")
 	if rec.Code != http.StatusOK || rec.Body.String() != "kept" {
 		t.Fatalf("status=%d body=%q, want 200 \"kept\"", rec.Code, rec.Body.String())
 	}
@@ -324,8 +301,7 @@ func TestNextRejectsAfterElementError(t *testing.T) {
 		return "handler-ran"
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	rec := doGet(r, "/x")
 	if ran != 0 {
 		t.Fatalf("handler ran %d times after error, want 0", ran)
 	}
@@ -351,8 +327,7 @@ func TestNextRejectedInsideRecoverHandler(t *testing.T) {
 		return "ran"
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	doGet(r, "/x")
 	if nextErr == nil {
 		t.Fatal("Next inside RecoverHandler returned nil, chain resumed")
 	}
@@ -369,8 +344,7 @@ func TestWrappedTypedNilErrorIsAnError(t *testing.T) {
 		return fmt.Errorf("ctx: %w", (*Error)(nil))
 	})
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/wrapped", nil))
+	rec := doGet(r, "/wrapped")
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status=%d, want 500", rec.Code)
 	}
@@ -396,8 +370,7 @@ func TestTypedNilMiddlewareErrorNeverReachesErrorHandler(t *testing.T) {
 	r.Use(func(c *Ctx, _ struct{}) error { return (*Error)(nil) })
 	r.Get("/mw", func(c *Ctx, _ struct{}) string { return "ran" })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mw", nil))
+	rec := doGet(r, "/mw")
 	if err := got(); err != nil {
 		t.Fatalf("ErrorHandler got %#v, want nil", err)
 	}
@@ -457,8 +430,7 @@ func TestConcreteErrorTypeIsData(t *testing.T) {
 		{"/val", 4001, "data-val"},
 		{"/ptr", 4002, "data-ptr"},
 	} {
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		w := doGet(r, tc.path)
 		if w.Code != http.StatusOK || w.Header().Get(HeaderContentType) != MIMEJSON {
 			t.Fatalf("%s: status=%d content-type=%q, want 200 %s", tc.path, w.Code, w.Header().Get(HeaderContentType), MIMEJSON)
 		}
@@ -511,8 +483,7 @@ func TestErrorChannelOUTTypes(t *testing.T) {
 		{"/single-typed-nil", http.StatusOK, "", false},
 	} {
 		caught = nil
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		w := doGet(r, tc.path)
 		if (caught != nil) != tc.wantCaught {
 			t.Fatalf("%s: caught=%#v, wantCaught=%v", tc.path, caught, tc.wantCaught)
 		}
@@ -530,8 +501,7 @@ func TestStarErrorMiddlewareNilContinues(t *testing.T) {
 	})
 	r.Get("/mw-star-nil", func(c *Ctx, _ struct{}) string { return "ran" })
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mw-star-nil", nil))
+	rec := doGet(r, "/mw-star-nil")
 	if rec.Code != http.StatusOK || rec.Body.String() != "ran" {
 		t.Fatalf("status=%d body=%q, want 200 ran", rec.Code, rec.Body.String())
 	}
@@ -545,8 +515,7 @@ func TestErrorValueIsDataWhenOUTIsAny(t *testing.T) {
 	}})
 	r.Get("/any-error", func(c *Ctx, _ struct{}) any { return Status400BadRequest("bad input") })
 
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/any-error", nil))
+	w := doGet(r, "/any-error")
 	if caught {
 		t.Fatal("ErrorHandler was called for an OUT=any error value")
 	}
@@ -576,8 +545,7 @@ func TestTypedRouterCustomErrorInterface(t *testing.T) {
 		return &customAppErrImpl{code: 9, msg: "typed fail"}
 	})
 
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/typed-iface", nil))
+	w := doGet(r, "/typed-iface")
 	if caught == nil || caught.Error() != "typed fail" {
 		t.Fatalf("ErrorHandler got %#v, want typed fail", caught)
 	}
@@ -629,28 +597,19 @@ func TestHandlerFnPoolIsolationAndResetOnError(t *testing.T) {
 	})
 
 	// 1. 首次请求带嵌套切片与指针
-	r1 := httptest.NewRequest(http.MethodPost, "/item?page=1", strings.NewReader(`{"name":"first","tags":["a","b"],"sub":{"v":"s1"}}`))
-	r1.Header.Set(HeaderContentType, MIMEJSON)
-	rec1 := httptest.NewRecorder()
-	app.ServeHTTP(rec1, r1)
+	rec1 := doJSON(app, http.MethodPost, "/item?page=1", `{"name":"first","tags":["a","b"],"sub":{"v":"s1"}}`)
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("r1 status = %d", rec1.Code)
 	}
 
 	// 2. 绑定失败（body 已写入 Name，但 form page 非法）
-	r2 := httptest.NewRequest(http.MethodPost, "/item?page=bad", strings.NewReader(`{"name":"dirty"}`))
-	r2.Header.Set(HeaderContentType, MIMEJSON)
-	rec2 := httptest.NewRecorder()
-	app.ServeHTTP(rec2, r2)
+	rec2 := doJSON(app, http.MethodPost, "/item?page=bad", `{"name":"dirty"}`)
 	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("r2 status = %d, want 400", rec2.Code)
 	}
 
 	// 3. 再次请求（不带 name 字段），不应读到上次失败残留的 "dirty"，且 saved 不被覆写
-	r3 := httptest.NewRequest(http.MethodPost, "/item?page=2", strings.NewReader(`{}`))
-	r3.Header.Set(HeaderContentType, MIMEJSON)
-	rec3 := httptest.NewRecorder()
-	app.ServeHTTP(rec3, r3)
+	rec3 := doJSON(app, http.MethodPost, "/item?page=2", `{}`)
 	if rec3.Code != http.StatusOK || rec3.Body.String() != "" {
 		t.Fatalf("r3 = (%d, %q), want (200, %q)", rec3.Code, rec3.Body.String(), "")
 	}
@@ -685,20 +644,14 @@ func TestHandlerFnPoolDropsDirtyOnBindPanic(t *testing.T) {
 	})
 
 	// 1. 触发 UnmarshalJSON 写入 Name="leaked" 后 panic（由 recoverer 转 500）
-	r1 := httptest.NewRequest(http.MethodPost, "/panic-bind", strings.NewReader(`{"name":"leaked","boom":true}`))
-	r1.Header.Set(HeaderContentType, MIMEJSON)
-	rec1 := httptest.NewRecorder()
-	app.ServeHTTP(rec1, r1)
+	rec1 := doJSON(app, http.MethodPost, "/panic-bind", `{"name":"leaked","boom":true}`)
 	if rec1.Code != http.StatusInternalServerError {
 		t.Fatalf("r1 status = %d, want 500", rec1.Code)
 	}
 
 	// 2. 随后空 JSON 请求不应读到上次 panic 残留的 "leaked"
 	for range 16 {
-		r2 := httptest.NewRequest(http.MethodPost, "/panic-bind", strings.NewReader(`{}`))
-		r2.Header.Set(HeaderContentType, MIMEJSON)
-		rec2 := httptest.NewRecorder()
-		app.ServeHTTP(rec2, r2)
+		rec2 := doJSON(app, http.MethodPost, "/panic-bind", `{}`)
 		if rec2.Code != http.StatusOK || rec2.Body.String() != "" {
 			t.Fatalf("r2 = (%d, %q), want (200, %q)", rec2.Code, rec2.Body.String(), "")
 		}

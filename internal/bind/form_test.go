@@ -1,6 +1,7 @@
 package bind
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"mime/multipart"
@@ -25,6 +26,19 @@ func (b *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func newFormReq(method, target string, body io.Reader) *http.Request {
+	req := httptest.NewRequest(method, target, body)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return req
+}
+
+func assertEmptyBag(t *testing.T, label string, bag *kvBag) {
+	t.Helper()
+	if len(bag.kv) != 0 || bag.m != nil {
+		t.Fatalf("%s: kvBag 未清空，残留 kv=%d m=%v", label, len(bag.kv), bag.m)
+	}
+}
+
 func TestFormCacheURLEncoded(t *testing.T) {
 	for _, tc := range []struct {
 		method string
@@ -36,9 +50,7 @@ func TestFormCacheURLEncoded(t *testing.T) {
 		{http.MethodDelete, ""},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, "/", strings.NewReader("name=%E5%BC%A0%E4%B8%89"))
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
+			req := newFormReq(tc.method, "/", strings.NewReader("name=%E5%BC%A0%E4%B8%89"))
 			var cache FormCache
 			if got, err := cache.Type("application/x-www-form-urlencoded").Get[string](req, "name"); err != nil || got != tc.want {
 				t.Fatalf("%s PostForm[name] = %q, want %q", tc.method, got, tc.want)
@@ -48,45 +60,28 @@ func TestFormCacheURLEncoded(t *testing.T) {
 }
 
 func TestFormCacheMultipart(t *testing.T) {
-	req := multipartRequest(t, map[string]string{"name": "张三"})
-
+	req := newMultipartReq(t, "/?page=2", map[string]string{"name": "张三"}, "")
 	var cache FormCache
 	if got, err := cache.Get[string](req, "name"); err != nil || got != "张三" {
 		t.Fatalf("PostForm[name] = %q, want 张三", got)
 	}
 }
 
-func TestFormCacheMalformedMultipart(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not multipart"))
-	req.Header.Set("Content-Type", "multipart/form-data; boundary=missing")
-
-	var cache FormCache
-	if got, err := cache.Type("multipart/form-data").Get[string](req, "name"); err == nil || got != "" {
-		t.Fatalf("malformed multipart PostForm[name] = %q/%v, want empty/error", got, err)
-	}
-	if req.MultipartForm != nil {
-		t.Fatalf("malformed multipart MultipartForm = %+v, want nil", req.MultipartForm)
-	}
-}
-
 func TestFormCacheCachesError(t *testing.T) {
 	const body = "a=%zz"
 	cb := &countingBody{r: strings.NewReader(body)}
-	req := httptest.NewRequest(http.MethodPost, "/", cb)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req := newFormReq(http.MethodPost, "/", cb)
 
 	var cache FormCache
 	var in struct {
 		A string `form:"a"`
 	}
-
 	if err := Decode(req, &in, &cache, nil); err == nil {
 		t.Fatal("want parse error")
 	}
 	if cb.n != len(body) {
 		t.Fatalf("body read = %d, want %d", cb.n, len(body))
 	}
-
 	if err := Decode(req, &in, &cache, nil); err == nil {
 		t.Fatal("want cached parse error on second call")
 	}
@@ -98,19 +93,14 @@ func TestFormCacheCachesError(t *testing.T) {
 func TestDecodeSharesCache(t *testing.T) {
 	const body = "name=mux"
 	cb := &countingBody{r: strings.NewReader(body)}
-	req := httptest.NewRequest(http.MethodPost, "/", cb)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req := newFormReq(http.MethodPost, "/", cb)
 
 	var cache FormCache
 	var in struct {
 		Name string `form:"name"`
 	}
-
-	if err := Decode(req, &in, &cache, nil); err != nil {
-		t.Fatal(err)
-	}
-	if in.Name != "mux" {
-		t.Fatalf("Name = %q, want mux", in.Name)
+	if err := Decode(req, &in, &cache, nil); err != nil || in.Name != "mux" {
+		t.Fatalf("first Decode = %q/%v, want mux/nil", in.Name, err)
 	}
 	if err := Decode(req, &in, &cache, nil); err != nil {
 		t.Fatal(err)
@@ -122,55 +112,45 @@ func TestDecodeSharesCache(t *testing.T) {
 
 func TestFormCacheGet(t *testing.T) {
 	t.Run("query 优先于 form", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/?id=7", strings.NewReader("id=9"))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		var c FormCache
-		if got, err := c.Get[int](req, "id"); err != nil || got != 7 {
+		if got, err := c.Get[int](newFormReq(http.MethodPost, "/?id=7", strings.NewReader("id=9")), "id"); err != nil || got != 7 {
 			t.Fatalf("Get = %d/%v, want 7/nil", got, err)
 		}
 	})
 
 	t.Run("form 回退", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("id=9"))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		var c FormCache
-		if got, err := c.Get[int](req, "id"); err != nil || got != 9 {
+		if got, err := c.Get[int](newFormReq(http.MethodPost, "/", strings.NewReader("id=9")), "id"); err != nil || got != 9 {
 			t.Fatalf("Get = %d/%v, want 9/nil", got, err)
 		}
 	})
 
 	t.Run("缺失为零值", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		var c FormCache
-		if got, err := c.Get[int](req, "id"); err != nil || got != 0 {
+		if got, err := c.Get[int](httptest.NewRequest(http.MethodGet, "/", nil), "id"); err != nil || got != 0 {
 			t.Fatalf("Get = %d/%v, want 0/nil", got, err)
 		}
 	})
 
 	t.Run("转换错误原样返回", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/?id=abc", nil)
 		var c FormCache
-		if got, err := c.Get[int](req, "id"); err == nil || got != 0 {
+		if got, err := c.Get[int](httptest.NewRequest(http.MethodGet, "/?id=abc", nil), "id"); err == nil || got != 0 {
 			t.Fatalf("Get = %d/%v, want 0/error", got, err)
 		}
 	})
 
 	t.Run("file 不查 query", func(t *testing.T) {
-		req := multipartWithFiles(t, "/?upload=query", "upload", "a.txt")
-
+		req := newMultipartReq(t, "/?upload=query", nil, "upload", "a.txt")
 		var c FormCache
-		fh, err := c.Get[*multipart.FileHeader](req, "upload")
-		if err != nil || fh == nil || fh.Filename != "a.txt" {
+		if fh, err := c.Get[*multipart.FileHeader](req, "upload"); err != nil || fh == nil || fh.Filename != "a.txt" {
 			t.Fatalf("Get = %v/%v, want a.txt/nil", fh, err)
 		}
 	})
 
 	t.Run("file 多文件、单文件冲突与缺失", func(t *testing.T) {
-		req := multipartWithFiles(t, "/", "avatar", "a.txt", "b.txt")
+		req := newMultipartReq(t, "/", nil, "avatar", "a.txt", "b.txt")
 		var c FormCache
-
-		files, err := c.Get[[]*multipart.FileHeader](req, "avatar")
-		if err != nil || len(files) != 2 {
+		if files, err := c.Get[[]*multipart.FileHeader](req, "avatar"); err != nil || len(files) != 2 {
 			t.Fatalf("Get files = %d/%v, want 2/nil", len(files), err)
 		}
 		if _, err := c.Get[*multipart.FileHeader](req, "avatar"); err == nil {
@@ -184,9 +164,7 @@ func TestFormCacheGet(t *testing.T) {
 	t.Run("body 只读一次", func(t *testing.T) {
 		const body = "id=9"
 		cb := &countingBody{r: strings.NewReader(body)}
-		req := httptest.NewRequest(http.MethodPost, "/", cb)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
+		req := newFormReq(http.MethodPost, "/", cb)
 		var c FormCache
 		for range 2 {
 			if got, err := c.Get[int](req, "id"); err != nil || got != 9 {
@@ -214,8 +192,7 @@ func TestFormCacheGet(t *testing.T) {
 // 锁定：query 解析失败后，Get 直接返回错误，不再读 body，也不覆盖已缓存的 query 错误。
 func TestFormCacheQueryErrorSkipsBody(t *testing.T) {
 	cb := &countingBody{r: strings.NewReader("name=alice")}
-	req := httptest.NewRequest(http.MethodPost, "/?bad=%zz", cb)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req := newFormReq(http.MethodPost, "/?bad=%zz", cb)
 
 	var cache FormCache
 	if got, err := cache.Get[string](req, "name"); err == nil || got != "" {
@@ -237,8 +214,7 @@ func TestFormCacheQueryErrorSkipsBody(t *testing.T) {
 func TestFormCacheFormErrorDoesNotPoisonQuery(t *testing.T) {
 	t.Run("bad urlencoded body after missing query key", func(t *testing.T) {
 		var calls int
-		req := httptest.NewRequest(http.MethodPost, "/?page=2", nil)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req := newFormReq(http.MethodPost, "/?page=2", nil)
 		c := FormCache{Body: func() ([]byte, error) {
 			calls++
 			return []byte("bad=%zz"), nil
@@ -263,8 +239,11 @@ func TestFormCacheFormErrorDoesNotPoisonQuery(t *testing.T) {
 		req.Header.Set("Content-Type", "multipart/form-data; boundary=xyz")
 		var c FormCache
 
-		if fh, err := c.Get[*multipart.FileHeader](req, "avatar"); err == nil || fh != nil {
+		if fh, err := c.Type("multipart/form-data").Get[*multipart.FileHeader](req, "avatar"); err == nil || fh != nil {
 			t.Fatalf("Get(avatar) = %v/%v, want nil/error", fh, err)
+		}
+		if req.MultipartForm != nil {
+			t.Fatalf("malformed multipart MultipartForm = %+v, want nil", req.MultipartForm)
 		}
 		if got, err := c.Get[int](req, "page"); err != nil || got != 2 {
 			t.Fatalf("Get(page) after bad multipart = %d/%v, want 2/nil", got, err)
@@ -275,37 +254,19 @@ func TestFormCacheFormErrorDoesNotPoisonQuery(t *testing.T) {
 // 锁定：kvBag.parse 遇分号或非法 % 转义立即清空并中止，不留半截参数。
 func TestFormCacheParseFailFast(t *testing.T) {
 	for _, raw := range []string{"page=2&bad=%zz", "page=2&bad=1;x=2", "bad=%zz&page=2", "%zz=1&page=2&b=%yy"} {
-		req := httptest.NewRequest(http.MethodGet, "/?"+raw, nil)
 		var c FormCache
-		got, err := c.Get[int](req, "page")
-		if err == nil || got != 0 {
+		if got, err := c.Get[int](httptest.NewRequest(http.MethodGet, "/?"+raw, nil), "page"); err == nil || got != 0 {
 			t.Fatalf("Get[int](page) on %q = %d/%v, want 0/error", raw, got, err)
 		}
-		if len(c.q.kv) != 0 || c.q.m != nil {
-			t.Fatalf("%q: kvBag 未清空，残留 kv=%d m=%v", raw, len(c.q.kv), c.q.m)
-		}
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=alice&bad=%zz"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	var c FormCache
-	if got, err := c.Get[string](req, "name"); err == nil || got != "" {
-		t.Fatalf("body fallback fail-fast Get = %q/%v, want empty/error", got, err)
-	}
-	if got, err := c.Get[string](req, "name"); err == nil || got != "" {
-		t.Fatalf("body fallback repeat Get = %q/%v, want empty/error", got, err)
+		assertEmptyBag(t, raw, &c.q)
 	}
 
 	// 生产热路径（经 Body 回调走 c.f.parse）遇错同样清空，不留半截参数。
-	reqCB := httptest.NewRequest(http.MethodPost, "/", nil)
-	reqCB.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	cBody := FormCache{Body: func() ([]byte, error) { return []byte("name=alice&bad=%zz"), nil }}
-	if got, err := cBody.Get[string](reqCB, "name"); err == nil || got != "" {
+	if got, err := cBody.Get[string](newFormReq(http.MethodPost, "/", nil), "name"); err == nil || got != "" {
 		t.Fatalf("Body callback fail-fast Get = %q/%v, want empty/error", got, err)
 	}
-	if len(cBody.f.kv) != 0 || cBody.f.m != nil {
-		t.Fatalf("Body callback kvBag 未清空，残留 kv=%d m=%v", len(cBody.f.kv), cBody.f.m)
-	}
+	assertEmptyBag(t, "Body callback", &cBody.f)
 
 	// 超过 64 对升级为 map 后再遇非法转义，map 也必须清空为 nil。
 	reqOver := httptest.NewRequest(http.MethodGet, "/?"+strings.Repeat("a=1&", maxPoolablePairs+1)+"bad=%zz", nil)
@@ -313,17 +274,7 @@ func TestFormCacheParseFailFast(t *testing.T) {
 	if got, err := cOver.Get[string](reqOver, "a"); err == nil || got != "" {
 		t.Fatalf("post-promote fail-fast Get = %q/%v, want empty/error", got, err)
 	}
-	if len(cOver.q.kv) != 0 || cOver.q.m != nil {
-		t.Fatalf("post-promote kvBag 未清空，残留 kv=%d m=%v", len(cOver.q.kv), cOver.q.m)
-	}
-
-	// multipart 解析失败同样由 Get 返回错误。
-	badMulti := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("broken"))
-	badMulti.Header.Set("Content-Type", "multipart/form-data; boundary=xyz")
-	var mc FormCache
-	if fh, err := mc.Get[*multipart.FileHeader](badMulti, "f"); err == nil || fh != nil {
-		t.Fatalf("multipart Get = %v/%v, want nil/error", fh, err)
-	}
+	assertEmptyBag(t, "post-promote", &cOver.q)
 }
 
 func TestKVBagOverflowAndReset(t *testing.T) {
@@ -345,9 +296,8 @@ func TestKVBagOverflowAndReset(t *testing.T) {
 
 	// 恰好 maxPoolablePairs（64 对）：保持扁平切片，不升级 map。
 	{
-		req := httptest.NewRequest(http.MethodGet, buildQuery(maxPoolablePairs), nil)
 		var c FormCache
-		if got, err := c.Get[string](req, "ka_00"); err != nil || got != "ok" {
+		if got, err := c.Get[string](httptest.NewRequest(http.MethodGet, buildQuery(maxPoolablePairs), nil), "ka_00"); err != nil || got != "ok" {
 			t.Fatalf("boundary Get = %q/%v, want ok/nil", got, err)
 		}
 		if c.q.m != nil || len(c.q.kv) != maxPoolablePairs {
@@ -355,15 +305,18 @@ func TestKVBagOverflowAndReset(t *testing.T) {
 		}
 	}
 
-	// maxPoolablePairs+1（65 对）：原地升级为 url.Values 并释放 kv。
+	// 超过 maxPoolablePairs（65+1 对）：原地升级为 url.Values、继续追加末尾新键并释放 kv，Reset 清空全部状态。
 	{
-		req := httptest.NewRequest(http.MethodGet, buildQuery(maxPoolablePairs+1), nil)
 		var c FormCache
+		req := httptest.NewRequest(http.MethodGet, buildQuery(maxPoolablePairs+1)+"&tail=hit", nil)
 		if got, err := c.Get[string](req, "ka_00"); err != nil || got != "ok" {
 			t.Fatalf("overflow Get = %q/%v, want ok/nil", got, err)
 		}
+		if got, err := c.Get[string](req, "tail"); err != nil || got != "hit" {
+			t.Fatalf("post-overflow tail Get = %q/%v, want hit/nil", got, err)
+		}
 		if c.q.m == nil || c.q.kv != nil {
-			t.Fatalf("expected overflow into map at maxPoolablePairs+1, got m=%v kv=%v", c.q.m != nil, c.q.kv)
+			t.Fatalf("expected overflow into map, got m=%v kv=%v", c.q.m != nil, c.q.kv)
 		}
 		reset := c.Reset()
 		if reset.q.m != nil || reset.q.done || reset.f.done || reset.q.err != nil || reset.f.err != nil || len(reset.q.kv) != 0 {
@@ -371,34 +324,17 @@ func TestKVBagOverflowAndReset(t *testing.T) {
 		}
 	}
 
-	// maxPoolablePairs+2（66 对）：升级 map 后继续追加，末尾新键也能取到。
-	{
-		req := httptest.NewRequest(http.MethodGet, buildQuery(maxPoolablePairs+1)+"&tail=hit", nil)
-		var c FormCache
-		if got, err := c.Get[string](req, "tail"); err != nil || got != "hit" {
-			t.Fatalf("post-overflow append Get = %q/%v, want hit/nil", got, err)
-		}
-		if got := c.q.m["tail"]; len(got) != 1 || got[0] != "hit" {
-			t.Fatalf("tail in map = %v, want [hit]", got)
-		}
-	}
-
 	// Reset 必须同时清零 f.done，确保复用缓存后能重新解析新请求的表单体。
 	{
-		newReq := func(body string) *http.Request {
-			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			return req
-		}
 		var c FormCache
-		if got, err := c.Get[string](newReq("k=first"), "k"); err != nil || got != "first" || !c.f.done {
+		if got, err := c.Get[string](newFormReq(http.MethodPost, "/", strings.NewReader("k=first")), "k"); err != nil || got != "first" || !c.f.done {
 			t.Fatalf("first form Get = %q/%v f.done=%v, want first/nil/true", got, err, c.f.done)
 		}
 		c = c.Reset()
 		if c.f.done {
 			t.Fatal("expected f.done=false after Reset")
 		}
-		if got, err := c.Get[string](newReq("k=second"), "k"); err != nil || got != "second" {
+		if got, err := c.Get[string](newFormReq(http.MethodPost, "/", strings.NewReader("k=second")), "k"); err != nil || got != "second" {
 			t.Fatalf("second form Get after Reset = %q/%v, want second/nil", got, err)
 		}
 	}
@@ -409,22 +345,16 @@ func TestKVBagQueryParamLimit(t *testing.T) {
 		return strings.Repeat("a=1&", n-1) + "a=1"
 	}
 
-	raw := buildQuery(maxQueryParams)
 	var bag kvBag
-	if err := bag.parse(raw); err != nil {
-		t.Fatalf("parse at limit = %v, want nil", err)
-	}
-	if len(bag.m["a"]) != maxQueryParams {
-		t.Fatalf("parsed %d values at limit, want %d", len(bag.m["a"]), maxQueryParams)
+	if err := bag.parse(buildQuery(maxQueryParams)); err != nil || len(bag.m["a"]) != maxQueryParams {
+		t.Fatalf("parse at limit = len %d / %v, want %d / nil", len(bag.m["a"]), err, maxQueryParams)
 	}
 
-	raw = buildQuery(maxQueryParams + 1)
-	if err := bag.parse(raw); err == nil || err.Error() != "number of URL query parameters exceeded limit" {
+	over := buildQuery(maxQueryParams + 1)
+	if err := bag.parse(over); err == nil || err.Error() != "number of URL query parameters exceeded limit" {
 		t.Fatalf("parse over limit = %v, want query parameter limit error", err)
 	}
-	if bag.m != nil || len(bag.kv) != 0 {
-		t.Fatalf("over-limit query kept values: map=%v kv=%v", bag.m, bag.kv)
-	}
+	assertEmptyBag(t, "over-limit", &bag)
 
 	// 精确 len(raw) == maxQueryParams（10000 个 "&" 产生 10001 段）必须触发上限，锁定 >= 而非 >。
 	if err := bag.parse(strings.Repeat("&", maxQueryParams)); err == nil || err.Error() != "number of URL query parameters exceeded limit" {
@@ -444,11 +374,10 @@ func TestKVBagQueryParamLimit(t *testing.T) {
 		}
 	}
 
-	type in struct {
+	var dst struct {
 		A string `form:"a"`
 	}
-	var dst in
-	if err := Decode(httptest.NewRequest(http.MethodGet, "/?"+raw, nil), &dst, nil, nil); err == nil ||
+	if err := Decode(httptest.NewRequest(http.MethodGet, "/?"+over, nil), &dst, nil, nil); err == nil ||
 		err.Error() != "number of URL query parameters exceeded limit" {
 		t.Fatalf("Decode over limit = %v, want query parameter limit error", err)
 	}
@@ -458,14 +387,10 @@ func TestKVBagUnescapeAndFastPath(t *testing.T) {
 	t.Run("plus decodes to space and key unescapes", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/?q=hello+world&a%2Bb=ok&k+1=v+1", nil)
 		var c FormCache
-		if got, err := c.Get[string](req, "q"); err != nil || got != "hello world" {
-			t.Fatalf("q = %q/%v, want %q/nil", got, err, "hello world")
-		}
-		if got, err := c.Get[string](req, "a+b"); err != nil || got != "ok" {
-			t.Fatalf("a+b = %q/%v, want ok/nil", got, err)
-		}
-		if got, err := c.Get[string](req, "k 1"); err != nil || got != "v 1" {
-			t.Fatalf("k 1 = %q/%v, want %q/nil", got, err, "v 1")
+		for k, want := range map[string]string{"q": "hello world", "a+b": "ok", "k 1": "v 1"} {
+			if got, err := c.Get[string](req, k); err != nil || got != want {
+				t.Fatalf("%s = %q/%v, want %q/nil", k, got, err, want)
+			}
 		}
 	})
 
@@ -477,17 +402,6 @@ func TestKVBagUnescapeAndFastPath(t *testing.T) {
 		}
 		if got, err := c.Get[bool](req, "active"); err != nil || !got {
 			t.Fatalf("active = %v/%v, want true/nil", got, err)
-		}
-	})
-
-	t.Run("semicolon separator returns error", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/?a=1;b=2", nil)
-		var c FormCache
-		var out struct {
-			A string `form:"a"`
-		}
-		if err := Decode(req, &out, &c, nil); err == nil {
-			t.Fatal("expected semicolon error, got nil")
 		}
 	})
 
@@ -561,41 +475,30 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 		}
 	})
 
-	t.Run("drops oversized vals buffer", func(t *testing.T) {
-		c := FormCache{vals: make([]string, 0, maxPoolableCap+1)}
-		reset := c.Reset()
-		if cap(reset.vals) != 0 {
-			t.Fatalf("cap(reset.vals) = %d, want 0", cap(reset.vals))
-		}
-	})
-
-	// kv 与 vals 是同一条池边界：超上限的缓冲不留在池里，与上面的 vals 用例对称。
-	t.Run("drops oversized kv buffer", func(t *testing.T) {
-		c := FormCache{q: kvBag{kv: make([]xtype.StrKV, 0, maxPoolableCap+1)}}
-		reset := c.Reset()
-		if cap(reset.q.kv) != 0 {
-			t.Fatalf("cap(reset.q.kv) = %d, want 0", cap(reset.q.kv))
-		}
-	})
-
-	t.Run("retains buffers at exact maxPoolableCap", func(t *testing.T) {
-		c := FormCache{
-			q:    kvBag{kv: make([]xtype.StrKV, 0, maxPoolableCap)},
-			vals: make([]string, 0, maxPoolableCap),
-		}
-		reset := c.Reset()
-		if cap(reset.q.kv) != maxPoolableCap || cap(reset.vals) != maxPoolableCap {
-			t.Fatalf("cap(q.kv/vals) = %d/%d, want %d/%d", cap(reset.q.kv), cap(reset.vals), maxPoolableCap, maxPoolableCap)
-		}
-	})
+	for _, tc := range []struct {
+		name    string
+		initCap int
+		wantCap int
+	}{
+		{"drops oversized vals and kv buffers", maxPoolableCap + 1, 0},
+		{"retains buffers at exact maxPoolableCap", maxPoolableCap, maxPoolableCap},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := FormCache{
+				q:    kvBag{kv: make([]xtype.StrKV, 0, tc.initCap)},
+				vals: make([]string, 0, tc.initCap),
+			}
+			reset := c.Reset()
+			if cap(reset.q.kv) != tc.wantCap || cap(reset.vals) != tc.wantCap {
+				t.Fatalf("cap(q.kv/vals) = %d/%d, want %d/%d", cap(reset.q.kv), cap(reset.vals), tc.wantCap, tc.wantCap)
+			}
+		})
+	}
 
 	t.Run("retains grown buffers at maxPoolablePairs", func(t *testing.T) {
-		// 经真实 append 扩容到 maxPoolablePairs（64）：Go size class 会向上取整到 cap=71，回池后不得被丢弃。
 		raw := strings.Repeat("k=v&", maxPoolablePairs-1) + "k=v"
-		req := httptest.NewRequest(http.MethodGet, "/?"+raw, nil)
 		var c FormCache
-		got, err := c.Get[[]string](req, "k")
-		if err != nil || len(got) != maxPoolablePairs {
+		if got, err := c.Get[[]string](httptest.NewRequest(http.MethodGet, "/?"+raw, nil), "k"); err != nil || len(got) != maxPoolablePairs {
 			t.Fatalf("Get = len %d/%v, want %d/nil", len(got), err, maxPoolablePairs)
 		}
 		reset := c.Reset()
@@ -620,8 +523,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 
 func TestFormCachePostFormReuseAndBodyCallback(t *testing.T) {
 	t.Run("reuses preparsed r.PostForm without calling Body", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=from-body"))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req := newFormReq(http.MethodPost, "/", strings.NewReader("name=from-body"))
 		req.PostForm = url.Values{"name": {"from-postform"}}
 
 		bodyCalled := false
@@ -638,26 +540,19 @@ func TestFormCachePostFormReuseAndBodyCallback(t *testing.T) {
 	})
 
 	t.Run("parses urlencoded body via Body callback", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/", nil)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
 		c := FormCache{Body: func() ([]byte, error) { return []byte("name=alice"), nil }}
-		if got, err := c.Get[string](req, "name"); err != nil || got != "alice" {
+		if got, err := c.Get[string](newFormReq(http.MethodPost, "/", nil), "name"); err != nil || got != "alice" {
 			t.Fatalf("Get = %q/%v, want alice/nil", got, err)
 		}
 	})
 
 	t.Run("caches Body callback error for Decode", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/", nil)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
 		wantErr := errors.New("body read failed")
 		c := FormCache{Body: func() ([]byte, error) { return []byte("name=alice"), wantErr }}
-		type in struct {
+		var dst struct {
 			Name string `form:"name"`
 		}
-		var dst in
-		if err := Decode(req, &dst, &c, nil); !errors.Is(err, wantErr) || dst.Name != "" {
+		if err := Decode(newFormReq(http.MethodPost, "/", nil), &dst, &c, nil); !errors.Is(err, wantErr) || dst.Name != "" {
 			t.Fatalf("Decode = %q/%v, want empty/%v", dst.Name, err, wantErr)
 		}
 	})
@@ -685,13 +580,11 @@ func TestDecodePointerStringSliceIsolatedAcrossReset(t *testing.T) {
 	}
 
 	var fc FormCache
-	var first in
+	var first, second in
 	if err := Decode(httptest.NewRequest(http.MethodGet, "/?tag=a&tag=b", nil), &first, &fc, nil); err != nil {
 		t.Fatalf("first Decode = %v", err)
 	}
 	fc = fc.Reset()
-
-	var second in
 	if err := Decode(httptest.NewRequest(http.MethodGet, "/?tag=x&tag=y", nil), &second, &fc, nil); err != nil {
 		t.Fatalf("second Decode = %v", err)
 	}
@@ -700,32 +593,16 @@ func TestDecodePointerStringSliceIsolatedAcrossReset(t *testing.T) {
 	}
 }
 
-func TestDecodeQueryPlusOnlyUnescape(t *testing.T) {
-	type in struct {
-		Q string `form:"q"`
-	}
-	var v in
-	if err := Decode(httptest.NewRequest(http.MethodGet, "/?q=hello+world", nil), &v, nil, nil); err != nil {
-		t.Fatalf("Decode = %v", err)
-	}
-	if v.Q != "hello world" {
-		t.Fatalf("Q = %q, want %q", v.Q, "hello world")
-	}
-}
-
 func TestDecodeGetIgnoresURLEncodedBody(t *testing.T) {
-	type in struct {
-		A string `form:"a"`
-	}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var readCalled bool
 	fc := FormCache{Body: func() ([]byte, error) {
 		readCalled = true
 		return []byte("a=frombody"), nil
 	}}
-	var v in
-	if err := Decode(req, &v, &fc, nil); err != nil {
+	var v struct {
+		A string `form:"a"`
+	}
+	if err := Decode(newFormReq(http.MethodGet, "/", nil), &v, &fc, nil); err != nil {
 		t.Fatalf("Decode = %v", err)
 	}
 	if readCalled || v.A != "" {
@@ -739,8 +616,7 @@ func TestDecodeQueryMethodFormBody(t *testing.T) {
 	}
 
 	t.Run("reuses non-empty r.PostForm for QUERY without calling Body", func(t *testing.T) {
-		req := httptest.NewRequest(xhttp.MethodQuery, "/", nil)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req := newFormReq(xhttp.MethodQuery, "/", nil)
 		req.PostForm = url.Values{"a": {"from-postform"}}
 		var bodyCalled bool
 		fc := FormCache{Body: func() ([]byte, error) {
@@ -748,35 +624,25 @@ func TestDecodeQueryMethodFormBody(t *testing.T) {
 			return []byte("a=from-body"), nil
 		}}
 		var v in
-		if err := Decode(req, &v, &fc, nil); err != nil {
-			t.Fatalf("Decode = %v", err)
-		}
-		if bodyCalled || v.A != "from-postform" {
-			t.Fatalf("bodyCalled=%v A=%q, want false and from-postform", bodyCalled, v.A)
+		if err := Decode(req, &v, &fc, nil); err != nil || bodyCalled || v.A != "from-postform" {
+			t.Fatalf("err=%v bodyCalled=%v A=%q, want nil/false/from-postform", err, bodyCalled, v.A)
 		}
 	})
 
 	t.Run("QUERY body survives prior r.ParseForm call", func(t *testing.T) {
-		req := httptest.NewRequest(xhttp.MethodQuery, "/?other=1", strings.NewReader("a=after-parseform"))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req := newFormReq(xhttp.MethodQuery, "/?other=1", strings.NewReader("a=after-parseform"))
 		if err := req.ParseForm(); err != nil {
 			t.Fatalf("ParseForm = %v", err)
 		}
-		fc := FormCache{Body: func() ([]byte, error) {
-			return io.ReadAll(req.Body)
-		}}
+		fc := FormCache{Body: func() ([]byte, error) { return io.ReadAll(req.Body) }}
 		var v in
-		if err := Decode(req, &v, &fc, nil); err != nil {
-			t.Fatalf("Decode = %v", err)
-		}
-		if v.A != "after-parseform" {
-			t.Fatalf("A = %q, want after-parseform", v.A)
+		if err := Decode(req, &v, &fc, nil); err != nil || v.A != "after-parseform" {
+			t.Fatalf("err=%v A=%q, want nil/after-parseform", err, v.A)
 		}
 	})
 
 	t.Run("QUERY with nil Body callback skips r.ParseForm", func(t *testing.T) {
-		req := httptest.NewRequest(xhttp.MethodQuery, "/", strings.NewReader("a=from-body"))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req := newFormReq(xhttp.MethodQuery, "/", strings.NewReader("a=from-body"))
 		var fc FormCache
 		var v in
 		if err := Decode(req, &v, &fc, nil); err != nil {
@@ -784,6 +650,192 @@ func TestDecodeQueryMethodFormBody(t *testing.T) {
 		}
 		if req.PostForm != nil {
 			t.Fatalf("req.PostForm = %v, want nil (must not call r.ParseForm)", req.PostForm)
+		}
+	})
+}
+
+// newMultipartReq 构造含文字字段和/或文件 part 的 multipart 请求，每个文件写入内容 hello。
+func newMultipartReq(t *testing.T, target string, fields map[string]string, fileField string, filenames ...string) *http.Request {
+	t.Helper()
+
+	var b bytes.Buffer
+	w := multipart.NewWriter(&b)
+	for k, v := range fields {
+		if err := w.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range filenames {
+		f, err := w.CreateFormFile(fileField, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte("hello")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, target, &b)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	return req
+}
+
+func TestDecodeMultipartQueryOverridesForm(t *testing.T) {
+	var got struct {
+		Page int    `form:"page"`
+		Name string `form:"name"`
+	}
+	if err := Decode(newMultipartReq(t, "/?page=2", map[string]string{"page": "1", "name": "张三"}, ""), &got, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got.Page != 2 || got.Name != "张三" {
+		t.Fatalf("got = %+v, want Page=2 Name=张三", got)
+	}
+}
+
+// 中间件先解析并改写 r.PostForm 后，multipart 文本字段应绑定改写后的值，与 urlencoded 一致。
+func TestDecodeMultipartAfterPostFormModified(t *testing.T) {
+	req := newMultipartReq(t, "/?page=2", map[string]string{"name": "raw"}, "")
+	if err := req.ParseMultipartForm(32 << 20); err != nil {
+		t.Fatal(err)
+	}
+	req.PostForm.Set("name", "patched")
+
+	var got struct {
+		Name string `form:"name"`
+	}
+	if err := Decode(req, &got, nil, nil); err != nil || got.Name != "patched" {
+		t.Fatalf("got = %q/%v, want patched/nil", got.Name, err)
+	}
+}
+
+func TestDecodeMultipartMalformed(t *testing.T) {
+	newBad := func() *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not multipart"))
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=missing")
+		return req
+	}
+
+	t.Run("text field", func(t *testing.T) {
+		var got struct {
+			Name string `form:"name"`
+		}
+		if err := Decode(newBad(), &got, nil, nil); err == nil {
+			t.Fatal("want error for malformed multipart, got nil")
+		}
+	})
+
+	t.Run("file-only field", func(t *testing.T) {
+		var got struct {
+			Avatar *multipart.FileHeader `form:"avatar"`
+		}
+		if err := Decode(newBad(), &got, nil, nil); err == nil {
+			t.Fatal("want error for malformed multipart on file-only struct, got nil")
+		}
+	})
+}
+
+func TestDecodeMultipartFiles(t *testing.T) {
+	t.Run("single file and readable content", func(t *testing.T) {
+		var got struct {
+			Avatar *multipart.FileHeader `form:"avatar"`
+		}
+		if err := Decode(newMultipartReq(t, "/", nil, "avatar", "a.txt"), &got, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got.Avatar == nil || got.Avatar.Filename != "a.txt" {
+			t.Fatalf("Avatar = %+v, want a.txt", got.Avatar)
+		}
+		f, err := got.Avatar.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		if body, err := io.ReadAll(f); err != nil || string(body) != "hello" {
+			t.Fatalf("content = %q/%v, want hello/nil", body, err)
+		}
+	})
+
+	t.Run("multiple files and copy isolation", func(t *testing.T) {
+		var got struct {
+			Files []*multipart.FileHeader `form:"files"`
+		}
+		req := newMultipartReq(t, "/", nil, "files", "a.txt", "b.txt")
+		if err := Decode(req, &got, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Files) != 2 || got.Files[0].Filename != "a.txt" || got.Files[1].Filename != "b.txt" {
+			t.Fatalf("Files = %+v, want [a.txt b.txt]", got.Files)
+		}
+		// 绑定拿到的切片必须与 MultipartForm 里的列表脱钩，避免污染框架清理表。
+		got.Files[0] = nil
+		if req.MultipartForm.File["files"][0] == nil {
+			t.Fatal("bound slice aliases MultipartForm.File")
+		}
+	})
+
+	t.Run("files followed by text value", func(t *testing.T) {
+		var got struct {
+			Files []*multipart.FileHeader `form:"files"`
+			Name  string                  `form:"name"`
+		}
+		req := newMultipartReq(t, "/", map[string]string{"name": "x"}, "files", "a.txt", "b.txt")
+		if err := Decode(req, &got, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Files) != 2 || got.Name != "x" {
+			t.Fatalf("got = len(%d)/%q, want 2/x", len(got.Files), got.Name)
+		}
+	})
+
+	t.Run("missing file stays nil", func(t *testing.T) {
+		var got struct {
+			Name   string                `form:"name"`
+			Avatar *multipart.FileHeader `form:"avatar"`
+		}
+		if err := Decode(newMultipartReq(t, "/?page=2", map[string]string{"name": "x"}, ""), &got, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got.Avatar != nil {
+			t.Fatalf("Avatar = %+v, want nil", got.Avatar)
+		}
+	})
+
+	t.Run("single file rejects multiple", func(t *testing.T) {
+		var got struct {
+			Avatar *multipart.FileHeader `form:"avatar"`
+		}
+		err := Decode(newMultipartReq(t, "/", nil, "avatar", "a.txt", "b.txt"), &got, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "multiple files") {
+			t.Fatalf("error = %v, want mentioning multiple files", err)
+		}
+	})
+
+	t.Run("file part declared as string fails", func(t *testing.T) {
+		var got struct {
+			Avatar string `form:"avatar"`
+		}
+		if err := Decode(newMultipartReq(t, "/", nil, "avatar", "a.txt"), &got, nil, nil); err == nil {
+			t.Fatal("want error for file part bound to string, got nil")
+		}
+	})
+
+	t.Run("URL hit skips file part and file field ignores query", func(t *testing.T) {
+		var textIn struct {
+			Name string `form:"name"`
+		}
+		if err := Decode(newMultipartReq(t, "/?name=query", nil, "name", "a.txt"), &textIn, nil, nil); err != nil || textIn.Name != "query" {
+			t.Fatalf("textIn = %q/%v, want query/nil", textIn.Name, err)
+		}
+
+		var fileIn struct {
+			Avatar *multipart.FileHeader `form:"avatar"`
+		}
+		if err := Decode(newMultipartReq(t, "/?avatar=x", nil, "avatar", "a.txt"), &fileIn, nil, nil); err != nil || fileIn.Avatar == nil || fileIn.Avatar.Filename != "a.txt" {
+			t.Fatalf("fileIn = %+v/%v, want a.txt/nil", fileIn.Avatar, err)
 		}
 	})
 }
