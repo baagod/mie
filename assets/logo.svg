@@ -3,9 +3,13 @@
     <clipPath id="inner">
       <circle cx="256" cy="256" r="228"/>
     </clipPath>
-    <path id="yin-path" d="M256 28 A228 228 0 0 1 256 484 C354 484 384 368 326 296 C276 234 170 230 153 149 C141 87 189 28 256 28 Z"/>
+    <path id="yin-path" d="M256 28 A228 228 0 0 1 256 484 C189 484 141 425 153 363 C170 282 276 278 326 216 C384 144 354 28 256 28 Z"/>
+    <path id="yang-path" d="M256 28 A228 228 0 0 0 256 484 C189 484 141 425 153 363 C170 282 276 278 326 216 C384 144 354 28 256 28 Z"/>
     <clipPath id="yin-clip">
       <use href="#yin-path"/>
+    </clipPath>
+    <clipPath id="yang-clip">
+      <use href="#yang-path"/>
     </clipPath>
     <path id="meadow-shape" d="M44 366 Q256 538 468 366 A228 228 0 0 1 44 366 Z"/>
     <clipPath id="meadow-clip">
@@ -19,8 +23,8 @@
       <stop offset="0%" stop-color="#256640"/>
       <stop offset="100%" stop-color="#18472c"/>
     </linearGradient>
-    <clipPath id="right-ridge-clip">
-      <polygon points="150.00,237.72 262.41,130.09 512,130.09 512,512 150.00,512"/>
+    <clipPath id="mountain-body-clip">
+      <path d="M26 296 Q82 280 138 220 L162 220 L262.41 124 L331 206 L356 196 Q418 262 486 296 L486 512 L26 512 Z"/>
     </clipPath>
   </defs>
 
@@ -31,11 +35,13 @@
     <rect x="0" y="0" width="512" height="512" fill="#ffffff"/>
     <use href="#yin-path" fill="#0b0d12"/>
 
-    <circle cx="358" cy="132" r="16.5" fill="#ffffff"/>
-    <circle cx="152" cy="382" r="16.5" fill="#0b0d12"/>
+    <!-- Clockwise Taiji eyes: exact 180-deg symmetry (-102,-126) and (+102,+126) -->
+    <circle cx="154" cy="130" r="16.5" fill="#0b0d12"/>
+    <circle cx="358" cy="382" r="16.5" fill="#ffffff"/>
 
-    <!-- Minimal 2-facet T3 rock strata strictly clipped inside Yin -->
-    <g clip-path="url(#yin-clip)">
+    <!-- Mountain shadow face + T3 rock strata on right slope -->
+    <g clip-path="url(#mountain-body-clip)">
+      <polygon points="262.41,130.09 331,206 318,216 268,188 256,176 260,174 256,154" fill="#0b0d12"/>
       <polygon points="256,176 268,188 318,216 296,232 264,207 253,191" fill="#73563d"/>
       <polygon points="248,220 264,207 296,232 340,262 310,266 266,240 238,242" fill="#3d2d20"/>
     </g>
@@ -43,15 +49,16 @@
     <!-- Sunlit snow peak facet -->
     <polygon points="262.41,130.09 187,196 190,204 218,224 238,242 248,220 264,207 253,191 260,174 256,154" fill="#ffffff"/>
 
-    <!-- Exact Yin-Yang S-curve divider stroke across snow facet -->
-    <path d="M180 202 C198 222 224 239 258 254" fill="none" stroke="#0b0d12" stroke-width="6.5" stroke-linecap="round"/>
-
-    <!-- Left & right mountain ridges -->
-    <path d="M26 296 Q82 280 138 220 L162 220 L263.22 123.08" fill="none" stroke="#0b0d12" stroke-width="9" stroke-linejoin="miter" stroke-linecap="butt"/>
-    <path clip-path="url(#right-ridge-clip)" d="M250 124 L331 206 L356 196 Q418 262 486 296" fill="none" stroke="#ffffff" stroke-width="9" stroke-linejoin="miter" stroke-linecap="butt"/>
-
     <!-- Go cyan glacier accent wedge -->
     <polygon points="262,143 328,210 354,200 370,220 350,213 331,222 369,264 318,216" fill="#2ab6b2"/>
+
+    <!-- Mountain ridge outline: black over Yang (white), white over Yin (black) -->
+    <g clip-path="url(#yang-clip)">
+      <path d="M26 296 Q82 280 138 220 L162 220 L262.41 124 L331 206 L356 196 Q418 262 486 296" fill="none" stroke="#0b0d12" stroke-width="9" stroke-linejoin="miter" stroke-linecap="butt"/>
+    </g>
+    <g clip-path="url(#yin-clip)">
+      <path d="M26 296 Q82 280 138 220 L162 220 L262.41 124 L331 206 L356 196 Q418 262 486 296" fill="none" stroke="#ffffff" stroke-width="9" stroke-linejoin="miter" stroke-linecap="butt"/>
+    </g>
 
     <!-- H1 height + L2A 2-layer smooth alpine meadow + texture -->
     <g clip-path="url(#meadow-clip)">
