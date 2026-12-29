@@ -95,11 +95,11 @@ func scan(t reflect.Type) (p *Plan) {
 		// tagAt 将本层区间原地切分为 seen[base:tagAt]（无 tag 兄弟）与 seen[tagAt:limit]（带 tag 兄弟）。
 		layer, tagAt := q[start:end], base
 
-		// 依次扫描本层所有结构体节点。
-		for n, node := range layer {
+		for n, node := range layer { // 依次扫描本层所有结构体节点。
 			// limit 锁定入节点前的已见边界以跳过同结构体自查；untagEnd 标记本节点无 tag 字段的临时分区边界；
-			// nf 缓存当前结构体字段总数；last 标记是否为本层末尾节点，用于计算 keep 与触发下一层补录。
-			limit, untagEnd, nf, last := len(seen), len(seen), node.typ.NumField(), n+1 == len(layer)
+			// nf 缓存当前结构体字段总数；last 标记是否为本层末尾节点，用于判断是否落账与触发下一层补录。
+			limit, untagEnd := len(seen), len(seen)
+			nf, last := node.typ.NumField(), n+1 == len(layer)
 
 			// 用下标循环替代 range node.typ.Fields() 迭代器，避免循环体编译成逃逸闭包拖累 seen/q/end 上堆。
 			for i := range nf {
@@ -111,98 +111,90 @@ func scan(t reflect.Type) (p *Plan) {
 					continue
 				}
 
-				// 预先声明 4 种位置 tag 槽位（0=form, 1=cookie, 2=header, 3=path）与文件字段标记。
-				keys, isfile := [4]string{}, false
-
-				// 无任何结构体 tag 时直接短路，跳过 4 次 Tag.Get 与 fileKind 调用（hasTag 必为 false，后续也不会读取 isfile）。
+				// 有任意结构体 tag 时才读取 4 种位置 tag（0=form, 1=cookie, 2=header, 3=path）并判定文件字段；
+				// 命中任一位置 tag 时就地完成校验、落账、写入施工图并早退，绝不穿透到下方匿名展开。
 				if sf.Tag != "" {
-					// 按信任顺序读取 4 种位置 tag（0=form, 1=cookie, 2=header, 3=path）；
-					// 先读 form 并判定是否为文件字段，文件字段仅支持 form，非文件字段才继续读其余 3 种 tag。
-					keys[0], isfile = sf.Tag.Get(tagForm), fileKind(sf.Type)
+					keys, isfile := [4]string{sf.Tag.Get(tagForm)}, fileKind(sf.Type)
 					if !isfile {
 						keys[1], keys[2], keys[3] = sf.Tag.Get(tagCookie), sf.Tag.Get(tagHeader), sf.Tag.Get(tagPath)
 					}
+
+					if keys != [4]string{} {
+						// 未导出字段带位置 tag（如未导出匿名嵌入带 tag）既不绑定也不展开，直接跳过。
+						if !sf.IsExported() {
+							continue
+						}
+
+						// 查全表 seen[:limit]（上限止于 limit 跳过同结构体自查）：
+						// j >= base 命中本层前序兄弟即同层歧义；0 <= j < base 被更浅层遮蔽，静默跳过。
+						if j := slices.Index(seen[:limit], sf.Name); j >= base {
+							return p.fail(t, sf.Name, "ambiguous embedded field")
+						} else if j >= 0 {
+							continue
+						}
+
+						// 要绑定位置参数，但来路经过了未导出指针匿名嵌入，运行时反射 Set 必 panic，注册期直接判死刑。
+						if node.unexpPtr {
+							return p.fail(t, sf.Name, "unexported embedded pointer struct cannot bind")
+						}
+
+						// 同层后面还有兄弟或已发现下一层时，追加到本节点右端（带 tag 区）供后续撞名/遮蔽检查。
+						if !last || len(q) > end {
+							seen = append(seen, sf.Name)
+						}
+
+						// 栈上构造公共模板：首层下标直存 index0，顶层字段免分配 []int 切片；
+						// 匿名嵌入字段改用根路径首下标填 index0，并仅存剩余路径（node.index 已 Clip，append 不会踩踏）。
+						f := field{index0: int32(i), key: keys[0]}
+						if len(node.index) > 0 {
+							f.index0, f.index = int32(node.index[0]), slices.Clip(append(node.index[1:], i))
+						}
+
+						// 文件字段只绑 form（keys[1..3] 必为空），直接写入 p.files 后早退，跳过文本校验与标量预分类。
+						if isfile {
+							p.files = append(p.files, f)
+							continue
+						}
+
+						// net/http 只读取合法 token 作为 Cookie 名；非法名会让请求看似成功却始终绑不到值。
+						if keys[1] != "" && (&http.Cookie{Name: keys[1]}).Valid() != nil {
+							return p.fail(t, sf.Name, "invalid cookie name "+strconv.Quote(keys[1]))
+						}
+
+						// 文本位置参数必须是可解析的标量、切片/数组或 TextUnmarshaler（拒绝 map 或普通 struct）；
+						// 一次性完成合法性校验与类型位宽预判，请求期热路径按 kind 直达写入。
+						if f.kind, f.bits = classifyType(sf.Type); f.kind == kInvalid {
+							return p.fail(t, sf.Name, "unsupported binding type "+sf.Type.String())
+						}
+
+						// 注册期一次性规范化 header 键，省掉请求期重复转大小写。
+						keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
+
+						// 按 0=form < 1=cookie < 2=header < 3=path 写入对应来源桶（同一字段可声明多个来源 tag）。
+						for j, k := range keys {
+							if k != "" {
+								f.key = k
+								p.fields[j] = append(p.fields[j], f)
+							}
+						}
+						continue
+					}
 				}
 
-				// hasTag 标记是否声明了任意位置 tag；
-				// bind 默认为 false，仅首次见到且带位置 tag 的导出字段才拉成 true。
-				hasTag, bind := keys != [4]string{}, false
-
-				// 导出字段（无论普通字段还是匿名嵌入）都占一个 Go 字段名，统一走遮蔽与同层撞名检查。
+				// 到此必无位置 tag：导出字段先查本层带 tag 兄弟（命中即同层歧义），需落账时写入无 tag 暂存区 [limit:untagEnd)。
 				if sf.IsExported() {
-					// keep 标记是否需要落账（同层后面还有兄弟或已发现下一层）。
-					if keep := !last || len(q) > end; hasTag {
-						// 带位置 tag 字段查全表 seen[:limit]（上限止于 limit 跳过同结构体自查）。
-						if j := slices.Index(seen[:limit], sf.Name); j < 0 {
-							// 首次见到该导出名：拉起绑定标记，需落账时直接追加到本节点右端（带 tag 区）。
-							if bind = true; keep {
-								seen = append(seen, sf.Name)
-							}
-						} else if j >= base {
-							// 命中本层前序兄弟（无论其是否带 tag）即同层歧义；j < base 则被更浅层遮蔽，静默跳过。
-							return p.fail(t, sf.Name, "ambiguous embedded field")
-						}
-					} else if slices.Contains(seen[tagAt:limit], sf.Name) {
-						// 无位置 tag 字段先查本层带 tag 兄弟 seen[tagAt:limit]，命中即同层歧义。
+					if slices.Contains(seen[tagAt:limit], sf.Name) {
 						return p.fail(t, sf.Name, "ambiguous embedded field")
-					} else if keep && !slices.Contains(seen[base:tagAt], sf.Name) {
-						// 需落账且未在本层无 tag 兄弟 seen[base:tagAt] 中出现过（跳过浅层扫描）：写入末尾。
+					}
+					if (!last || len(q) > end) && !slices.Contains(seen[base:tagAt], sf.Name) {
 						seen = append(seen, sf.Name)
-						// 换入本节点无 tag 暂存区 [limit:untagEnd)，保持 seen[:limit] 冻结不动。
 						seen[untagEnd], seen[len(seen)-1] = seen[len(seen)-1], seen[untagEnd]
 						untagEnd++
 					}
 				}
 
-				// 命中直接绑定的导出字段：写入施工图后立即早退，把匿名结构体展开逻辑拍平到外层缩进。
-				if bind {
-					// 要绑定位置参数，但来路经过了未导出指针匿名嵌入，运行时反射 Set 必 panic，注册期直接判死刑。
-					if node.unexpPtr {
-						return p.fail(t, sf.Name, "unexported embedded pointer struct cannot bind")
-					}
-
-					// 栈上构造公共模板：首层下标直存 index0，顶层字段免分配 []int 切片；
-					// 匿名嵌入字段改用根路径首下标填 index0，并仅存剩余路径（node.index 已 Clip，append 不会踩踏）。
-					f := field{index0: int32(i), key: keys[0]}
-					if len(node.index) > 0 {
-						f.index0, f.index = int32(node.index[0]), slices.Clip(append(node.index[1:], i))
-					}
-
-					// net/http 只读取合法 token 作为 Cookie 名；非法名会让请求看似成功却始终绑不到值。
-					if keys[1] != "" && (&http.Cookie{Name: keys[1]}).Valid() != nil {
-						return p.fail(t, sf.Name, "invalid cookie name "+strconv.Quote(keys[1]))
-					}
-
-					// 文件字段只绑 form，直接写入 p.files 后早退，跳过文本校验与标量预分类。
-					if isfile {
-						p.files = append(p.files, f)
-						continue
-					}
-
-					// 文本位置参数必须是可解析的标量、切片/数组或 TextUnmarshaler（拒绝 map 或普通 struct）；
-					// 一次性完成合法性校验与类型位宽预判，请求期热路径按 kind 直达写入。
-					if f.kind, f.bits = classifyField(sf.Type); f.kind == kindInvalid {
-						return p.fail(t, sf.Name, "unsupported binding type "+sf.Type.String())
-					}
-
-					// 注册期一次性规范化 header 键，省掉请求期重复转大小写。
-					keys[2] = textproto.CanonicalMIMEHeaderKey(keys[2])
-
-					// 按 0=form < 1=cookie < 2=header < 3=path 写入对应来源桶（同一字段可声明多个来源 tag）。
-					for j, k := range keys {
-						if k != "" {
-							f.key = k
-							p.fields[j] = append(p.fields[j], f)
-						}
-					}
-
-					// 当前字段绑定收工，跳过后续匿名嵌入结构体展开逻辑。
-					continue
-				}
-
-				// 不参与直接绑定的字段统一收口：只有 “无位置 tag 的匿名嵌入结构体” 需要入队继续往里剥，其余直接跳过。
-				// 非匿名字段或带位置 tag 的匿名字段（被外层遮蔽或未导出）均不展开。
-				if !sf.Anonymous || hasTag {
+				// 仅无位置 tag 的匿名嵌入结构体需要入队继续往里剥，其余直接跳过。
+				if !sf.Anonymous {
 					continue
 				}
 

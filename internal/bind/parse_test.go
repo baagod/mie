@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -343,7 +344,14 @@ func TestDecodeFieldKindFastPaths(t *testing.T) {
 	type in struct {
 		Flag bool     `form:"flag"`
 		I8   int8     `form:"i8"`
+		I16  int16    `form:"i16"`
+		I32  int32    `form:"i32"`
+		I64  int64    `form:"i64"`
+		U    uint     `form:"u"`
 		U8   uint8    `form:"u8"`
+		U16  uint16   `form:"u16"`
+		U32  uint32   `form:"u32"`
+		U64  uint64   `form:"u64"`
 		F32  float32  `form:"f32"`
 		F64  float64  `form:"f64"`
 		Name string   `form:"name"`
@@ -352,10 +360,15 @@ func TestDecodeFieldKindFastPaths(t *testing.T) {
 
 	t.Run("valid values", func(t *testing.T) {
 		var got in
-		if err := Decode(httptest.NewRequest(http.MethodGet, "/?flag=true&i8=-128&u8=255&f32=3.5&f64=1.25&name=mie&tag=a&tag=b", nil), &got, nil, nil); err != nil {
+		const raw = "/?flag=true&i8=-128&i16=-32768&i32=-2147483648&i64=-9223372036854775808" +
+			"&u=65536&u8=255&u16=65535&u32=4294967295&u64=18446744073709551615" +
+			"&f32=3.5&f64=1.25&name=mie&tag=a&tag=b"
+		if err := Decode(httptest.NewRequest(http.MethodGet, raw, nil), &got, nil, nil); err != nil {
 			t.Fatalf("Decode: %v", err)
 		}
-		if !got.Flag || got.I8 != -128 || got.U8 != 255 || got.F32 != 3.5 || got.F64 != 1.25 || got.Name != "mie" || !slices.Equal(got.Tags, []string{"a", "b"}) {
+		if !got.Flag || got.I8 != -128 || got.I16 != -32768 || got.I32 != -2147483648 || got.I64 != -9223372036854775808 ||
+			got.U != 65536 || got.U8 != 255 || got.U16 != 65535 || got.U32 != 4294967295 || got.U64 != 18446744073709551615 ||
+			got.F32 != 3.5 || got.F64 != 1.25 || got.Name != "mie" || !slices.Equal(got.Tags, []string{"a", "b"}) {
 			t.Fatalf("got = %+v", got)
 		}
 	})
@@ -367,8 +380,19 @@ func TestDecodeFieldKindFastPaths(t *testing.T) {
 	}{
 		{"invalid bool", "flag=yes", "flag"},
 		{"int8 overflow", "i8=128", "i8"},
+		{"int16 overflow", "i16=32768", "i16"},
+		{"int32 overflow", "i32=2147483648", "i32"},
+		{"int64 overflow", "i64=9223372036854775808", "i64"},
+		{"uint negative", "u=-1", "u"},
+		{"uint overflow", "u=18446744073709551616", "u"},
 		{"uint8 negative", "u8=-1", "u8"},
 		{"uint8 overflow", "u8=256", "u8"},
+		{"uint16 negative", "u16=-1", "u16"},
+		{"uint16 overflow", "u16=65536", "u16"},
+		{"uint32 negative", "u32=-1", "u32"},
+		{"uint32 overflow", "u32=4294967296", "u32"},
+		{"uint64 negative", "u64=-1", "u64"},
+		{"uint64 overflow", "u64=18446744073709551616", "u64"},
 		{"float32 overflow", "f32=3.5e38", "f32"},
 		{"float64 overflow", "f64=1e400", "f64"},
 	} {
@@ -404,11 +428,11 @@ func TestBindTextUnmarshalerWithNamedPointerField(t *testing.T) {
 }
 
 func TestBindDuration(t *testing.T) {
-	if k, bits := classifyField(reflect.TypeFor[time.Duration]()); k != kindDuration || bits != 0 {
-		t.Fatalf("classifyField(time.Duration) = (%v, %d), want (kindDuration, 0)", k, bits)
+	if k, _ := classifyType(reflect.TypeFor[time.Duration]()); k != kDuration {
+		t.Fatalf("classifyType(time.Duration) = %v, want kDuration", k)
 	}
-	if k, _ := classifyField(reflect.TypeFor[[]*time.Duration]()); k != kindInvalid {
-		t.Fatalf("classifyField([]*time.Duration) = %v, want kindInvalid", k)
+	if k, _ := classifyType(reflect.TypeFor[[]*time.Duration]()); k != kInvalid {
+		t.Fatalf("classifyType([]*time.Duration) = %v, want kInvalid", k)
 	}
 
 	type in struct {
@@ -510,5 +534,37 @@ func TestParseRejectsNilableTextEmbedding(t *testing.T) {
 	// 对照：值嵌入无 nil 入口，正常解析。
 	if got, err := parse[valEmbed]([]string{ts}); err != nil || got.Year() != 2026 {
 		t.Fatalf("parse[valEmbed] = (%v, %v), want year 2026 + nil", got, err)
+	}
+}
+
+func TestClassifyType(t *testing.T) {
+	for _, tc := range []struct {
+		typ      reflect.Type
+		wantKind fieldKind
+		wantBits uint8
+	}{
+		{reflect.TypeFor[int](), kInt, strconv.IntSize},
+		{reflect.TypeFor[int8](), kInt, 8},
+		{reflect.TypeFor[int16](), kInt, 16},
+		{reflect.TypeFor[int32](), kInt, 32},
+		{reflect.TypeFor[int64](), kInt, 64},
+		{reflect.TypeFor[uint](), kUint, strconv.IntSize},
+		{reflect.TypeFor[uint8](), kUint, 8},
+		{reflect.TypeFor[uint16](), kUint, 16},
+		{reflect.TypeFor[uint32](), kUint, 32},
+		{reflect.TypeFor[uint64](), kUint, 64},
+		{reflect.TypeFor[float32](), kFloat, 32},
+		{reflect.TypeFor[float64](), kFloat, 64},
+		{reflect.TypeFor[string](), kString, 0},
+		{reflect.TypeFor[bool](), kBool, 0},
+		{reflect.TypeFor[[]string](), kStringSlice, 0},
+		{reflect.TypeFor[*int64](), kGeneral, 0},
+		{reflect.TypeFor[[]int32](), kGeneral, 0},
+		{reflect.TypeFor[map[string]int](), kInvalid, 0},
+	} {
+		gotKind, gotBits := classifyType(tc.typ)
+		if gotKind != tc.wantKind || gotBits != tc.wantBits {
+			t.Errorf("classifyType(%v) = (%d, %d), want (%d, %d)", tc.typ, gotKind, gotBits, tc.wantKind, tc.wantBits)
+		}
 	}
 }

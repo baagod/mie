@@ -8,13 +8,28 @@ import (
 	"strconv"
 )
 
+// fieldKind 标记 scan 期预判的具体字段形态，用于 (*field).set 热路径直达写入，绕开通用反射分发。
+type fieldKind uint8
+
+const (
+	kInvalid fieldKind = iota // 不支持的绑定类型（map、普通 struct 等）
+	kGeneral                  // TextUnmarshaler、指针、数组、非 []string 切片等回落 setValues
+	kString
+	kBool
+	kInt
+	kUint
+	kFloat
+	kDuration
+	kStringSlice
+)
+
 // field 是 struct IN 的一个取值项；同一字段声明多个来源时在对应切片各存一项。
 type field struct {
-	index  []int     // 匿名嵌入剩余索引路径；顶层字段为 nil（零切片分配）
 	key    string    // tag 值（同时用于错误文案）
+	index  []int     // 匿名嵌入剩余索引路径；顶层字段为 nil（零切片分配）
+	index0 int32     // 首层字段下标（与 kind、bits 共占尾部 8B 对齐槽，结构体总大小 48B）
 	kind   fieldKind // 预判字段类型，热路径直达写入
 	bits   uint8     // 数值位宽（int/uint/float）
-	index0 int32     // 首层字段下标（填进对齐空洞，结构体总大小 48B）
 }
 
 // set 非空时写入字段并包装错误来源；空切片跳过，不分配中间 nil 嵌入指针。
@@ -30,36 +45,36 @@ func (f *field) set(out reflect.Value, tag string, ss []string) (err error) {
 	}
 
 	switch f.kind {
-	case kindString:
+	case kString:
 		v.SetString(ss[0])
 		return
-	case kindBool:
+	case kBool:
 		var b bool
 		if b, err = strconv.ParseBool(ss[0]); err == nil {
 			v.SetBool(b)
 			return
 		}
-	case kindInt:
+	case kInt:
 		var n int64
 		if n, err = strconv.ParseInt(ss[0], 10, int(f.bits)); err == nil {
 			v.SetInt(n)
 			return
 		}
-	case kindUint:
+	case kUint:
 		var n uint64
 		if n, err = strconv.ParseUint(ss[0], 10, int(f.bits)); err == nil {
 			v.SetUint(n)
 			return
 		}
-	case kindFloat:
+	case kFloat:
 		var n float64
 		if n, err = strconv.ParseFloat(ss[0], int(f.bits)); err == nil {
 			v.SetFloat(n)
 			return
 		}
-	case kindDuration:
+	case kDuration:
 		err = setDuration(v, ss[0])
-	case kindStringSlice:
+	case kStringSlice:
 		p, _ := reflect.TypeAssert[*[]string](v.Addr())
 		*p = slices.Clone(ss)
 		return

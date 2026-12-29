@@ -10,21 +10,6 @@ import (
 	"time"
 )
 
-// fieldKind 标记 scan 期预判的具体字段形态，用于 (*field).set 热路径直达写入，绕开通用反射分发。
-type fieldKind uint8
-
-const (
-	kindInvalid fieldKind = iota // 不支持的绑定类型（map、普通 struct 等）
-	kindGeneral                  // TextUnmarshaler、指针、数组、非 []string 切片等回落 setValues
-	kindString
-	kindBool
-	kindInt
-	kindUint
-	kindFloat
-	kindDuration
-	kindStringSlice
-)
-
 var (
 	durationType    = reflect.TypeFor[time.Duration]()
 	fileHeaderType  = reflect.TypeFor[*multipart.FileHeader]()
@@ -197,12 +182,12 @@ func setDuration(v reflect.Value, s string) error {
 	return err
 }
 
-// classifyField 在 scan 阶段一次性完成位置参数合法性校验与热路径预分类，返回 (fieldKind, 位宽)；
-// 不支持的类型返回 (kindInvalid, 0)；指针、数组、非 []string 切片及 TextUnmarshaler 返回 (kindGeneral, 0)。
-func classifyField(t reflect.Type) (kind fieldKind, bits uint8) {
-	// 仅在剥壳前精确匹配 []string（避免 [][]string 剥壳后误入），命名切片类型落回 kindGeneral。
+// classifyType 在 scan 阶段一次性完成位置参数合法性校验与热路径预分类，返回 (fieldKind, 位宽)；
+// 不支持的类型返回 (kInvalid, 0)；指针、数组、非 []string 切片及 TextUnmarshaler 返回 (kGeneral, 0)。
+func classifyType(t reflect.Type) (kind fieldKind, bits uint8) {
+	// 仅在剥壳前精确匹配 []string（避免 [][]string 剥壳后误入），命名切片类型落回 kGeneral。
 	if t == reflect.TypeFor[[]string]() {
-		return kindStringSlice, 0
+		return kStringSlice, 0
 	}
 
 	// 仅放行 *t 实现 TextUnmarshaler 且不含 nil 嵌入入口的类型。
@@ -210,7 +195,7 @@ func classifyField(t reflect.Type) (kind fieldKind, bits uint8) {
 		return reflect.PointerTo(t).Implements(textUnmarshaler) && !hasNilTextEmbed(t)
 	}
 
-	// 逐层拆开指针并标记 wrapped：包装类型校验合法后统一回落 kindGeneral，不走标量直达分支。
+	// 逐层拆开指针并标记 wrapped：包装类型校验合法后统一回落 kGeneral，不走标量直达分支。
 	var wrapped bool
 	for t.Kind() == reflect.Pointer {
 		t, wrapped = t.Elem(), true
@@ -218,37 +203,37 @@ func classifyField(t reflect.Type) (kind fieldKind, bits uint8) {
 
 	// 命名类型或匿名结构体（如 time.Time、netip.Addr、net.IP）实现 TextUnmarshaler 时整体合法。
 	if isText(t) {
-		return kindGeneral, 0
+		return kGeneral, 0
 	}
 
 	// 切片或数组剥离一层检查元素类型（元素本身实现 TextUnmarshaler 如 []net.IP 也直接放行）。
 	if t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
 		if t, wrapped = t.Elem(), true; isText(t) {
-			return kindGeneral, 0
+			return kGeneral, 0
 		}
 	}
 
 	switch t.Kind() {
 	case reflect.String:
-		kind = kindString
+		kind = kString
 	case reflect.Bool:
-		kind = kindBool
+		kind = kBool
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		if t == durationType {
-			kind = kindDuration
+			kind = kDuration
 		} else {
-			kind, bits = kindInt, uint8(t.Bits())
+			kind, bits = kInt, uint8(t.Bits())
 		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		kind, bits = kindUint, uint8(t.Bits())
+		kind, bits = kUint, uint8(t.Bits())
 	case reflect.Float32, reflect.Float64:
-		kind, bits = kindFloat, uint8(t.Bits())
+		kind, bits = kFloat, uint8(t.Bits())
 	default:
 		return
 	}
 
 	if wrapped {
-		return kindGeneral, 0
+		return kGeneral, 0
 	}
 
 	return
