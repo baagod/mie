@@ -194,8 +194,8 @@ func TestResultCarriesDataAndError(t *testing.T) {
 	r.Get("/data", func(c *Ctx, _ struct{}) (res Result[string]) {
 		return *res.With("ok")
 	})
-	r.Get("/err", func(c *Ctx, _ struct{}) (res Result[string]) {
-		return *res.Error(NewError(http.StatusTeapot, "nope"))
+	r.Get("/err", func(c *Ctx, _ struct{}) Result[string] {
+		return Result[string]{Err: NewError(http.StatusTeapot, "nope")}
 	})
 	r.Get("/both", func(c *Ctx, _ struct{}) (res Result[string]) {
 		return *res.With("ignored", NewError(http.StatusBadRequest, "bad"))

@@ -5,36 +5,45 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/textproto"
 	"reflect"
+	"slices"
 )
 
 // Send 输出 v：nil 只提交状态码、不写 body；类型化 nil 数据指针交给编码器（JSON 下是 null）。
 // 格式按 Format 声明的媒体、已设 Content-Type 与 Accept 决定，无法满足返回 406；错误交给 ErrorHandler。
-func (c *Ctx) Send(v any) error { return c.send(v) }
+func (c *Ctx) Send(v any) error {
+	return c.send(v)
+}
 
-func (c *Ctx) sendAny[T any](v T, media string, isRaw bool) (err error) {
-	var out any
-	var ownMedia string
-
-	// 精确 string/[]byte 时跳过装箱，避免直接分配 v。
-	if !isRaw {
-		if out = v; out == nil { // 兜住 Format[any] 里 r.Data == nil
-			return
-		}
+func (c *Ctx) sendAny[T any](v T, media string, status int, headers []Header) (err error) {
+	code := c.W.StatusCode()
+	if status != 0 && !c.W.committed() {
+		checkStatus(status)
+		code = status
 	}
 
 	// 101 是唯一作为最终响应的 1xx；其余 1xx 只是中间响应，body 属于后续最终状态，不能跳。
 	// 204/304 写 body 会被 net/http 拒绝（ErrBodyNotAllowed）；205 由 RFC 9110 要求不带内容。
-	// 三者在编码前统一跳过，避免无意义编码、也避免写 body 被 net/http 拦下。
-	switch c.W.StatusCode() {
+	// 有效状态命中四者时直接落盘元信息并跳过编码，避免无意义编码与 ErrBodyNotAllowed。
+	switch code {
 	case http.StatusSwitchingProtocols, http.StatusResetContent, http.StatusNoContent, http.StatusNotModified:
+		c.commit(status, headers)
 		return
 	}
 
+	isRaw, out := isRawType[T](), any(nil)
+	if !isRaw { // 精确 string/[]byte 时跳过装箱，避免直接分配 v。
+		if out = v; out == nil { // 兜住 Format[any] 里 f.Data == nil
+			c.commit(status, headers)
+			return
+		}
+	}
+
+	var ownMedia string
 	if media == "" {
 		if media = canonHeader(c.W.Header(), HeaderContentType); media == "" {
 			// 要在任何 return 之前设：406 也要带，否则缓存会把一次 406 当成对所有 Accept 都成立。
-			// 走协商时框架自动补 Vary=Accept，外部不写即可。
 			if addCanonHeader(c.W.Header(), HeaderVary, HeaderAccept); isRaw {
 				ownMedia = mediaOf(v)
 			} else {
@@ -52,86 +61,92 @@ func (c *Ctx) sendAny[T any](v T, media string, isRaw bool) (err error) {
 			if codec.Encode == nil {
 				return errors.New("mie: no encoder for " + media)
 			}
-
 			if isRaw {
 				out = v
 			}
-
-			var b []byte
-			if b, err = codec.Encode(out); err != nil {
+			b, err := codec.Encode(out)
+			if err != nil {
 				return err
 			}
-
-			return c.Type(media).write(b)
+			return c.commit(status, headers).Type(media).write(b)
 		}
 	}
 
 	if isRaw {
-		return c.Type(media).write(v)
+		return c.commit(status, headers).Type(media).write(v)
 	}
 
 	switch out.(type) {
 	case string, []byte:
-		return c.Type(media).write(out)
+		return c.commit(status, headers).Type(media).write(out)
 	}
 
 	// 只在这里看底层类型：编码器分支必须拿到原值，否则自定义 MarshalJSON 会被绕过。
 	switch rv := reflect.ValueOf(out); {
 	case rv.Kind() == reflect.String:
-		return c.Type(media).write(rv.String())
+		return c.commit(status, headers).Type(media).write(rv.String())
 	case rv.Type().AssignableTo(reflect.TypeFor[[]byte]()):
-		return c.Type(media).write(rv.Bytes())
+		return c.commit(status, headers).Type(media).write(rv.Bytes())
 	}
 
 	return errors.New("mie: no encoder for " + media)
 }
 
 // send 是唯一的响应输出流水线：通过泛型参数 T 让精确 string / []byte 跳过 any 装箱与 carrier，
-// Format 载体在此只拆最外层一次并经 double-dispatch 回调 c.sendFormat，其余统一交给 sendAny 写出。
+// Format 载体在此只拆最外层一次并经 double-dispatch 交回 sendAny，其余统一走 sendAny[any] 写出。
 func (c *Ctx) send[T any](v T) (err error) {
-	if isRaw := isRawType[T](); isRaw {
-		return c.sendAny(v, "", isRaw)
+	if isRawType[T]() {
+		return c.sendAny(v, "", 0, nil)
 	}
-
-	var out any = v
-	if out == nil {
+	switch out := any(v).(type) {
+	case nil:
 		return
+	case ptrCarrier:
+		return out.sendPtr(c)
+	case carrier:
+		return out.sendValue(c)
+	default:
+		return c.sendAny(out, "", 0, nil)
 	}
-
-	if p, ok := out.(ptrCarrier); ok {
-		return p.sendPtr(c)
-	}
-
-	if f, ok := out.(carrier); ok {
-		return f.sendValue(c)
-	}
-
-	return c.sendAny(out, "", false)
 }
 
-// sendFormat 合并 nil 判空、typed-nil 错误清洗、元信息写入与按编译期 T 回流 sendAny：
-// 精确 string/[]byte 传 r.Data 命中 sendAny 的 isRaw 零装箱路径。
-func (c *Ctx) sendFormat[T any, M Media](r *Format[T, M]) (err error) {
-	if r == nil {
+// commit 在热路径内联短路（无自定义头与状态码时零调用开销），
+// 需要落盘时再进入非泛型 applyMeta，避免整段写头逻辑按 [T, M] 重复单态化。
+func (c *Ctx) commit(status int, h []Header) *Ctx {
+	if len(h) > 0 || status != 0 {
+		c.applyMeta(status, h)
+	}
+	return c
+}
+
+func (c *Ctx) applyMeta(status int, h []Header) {
+	if c.W.committed() {
 		return
 	}
 
-	if err = nilErr(r.Err); err != nil {
-		return
-	}
-
-	if len(r.Headers) > 0 {
-		wh := c.W.Header()
-		for _, h := range r.Headers {
-			wh.Set(h.Key, h.Value)
+	if n := len(h); n > 0 {
+		wh, buf := c.W.Header(), make([]string, n) // 整批头值共用 1 次堆分配，避免逐条写入反复扩容。
+		keys := make([]string, 0, 8)
+		for i := 0; i < n; {
+			start, key := i, h[i].Key
+			// 顺手收拢紧挨着的同名头，退出后 buf[start:i] 即为本组全部值。
+			for ; i < n && h[i].Key == key; i++ {
+				buf[i] = h[i].Value
+			}
+			k := textproto.CanonicalMIMEHeaderKey(key)
+			if (k == HeaderVary && len(wh[k]) > 0) || slices.Contains(keys, k) {
+				// 本切片前面已写过同名头，或已有前置 Vary：批量追加到前序切片后面。
+				wh[k] = append(wh[k], buf[start:i]...)
+			} else {
+				keys = append(keys, k)            // 本切片首次出现该头：记录规范头名并直接覆盖写。
+				wh[k] = slices.Clip(buf[start:i]) // 锁死 cap == len，防后续追加越界写穿隔壁槽位。
+			}
 		}
 	}
 
-	if r.Status != 0 {
-		c.W.SetStatus(r.Status)
+	if status != 0 {
+		c.W.SetStatus(status)
 	}
-
-	return c.sendAny(r.Data, r.Media(), isRawType[T]())
 }
 
 // finish 是请求的统一收尾：写错误响应、提交预设状态、记一条访问日志。
@@ -201,12 +216,6 @@ func (c *Ctx) writeError(err error) {
 }
 
 // ======== Ctx 辅助方法 ========
-
-// Out 把 v 原样返回、不写响应：供处理器链式设置后用一行返回，
-// 如 return c.Status(201).Out(user)；实际编码由框架统一完成，错误交给 ErrorHandler。
-func (c *Ctx) Out[T any](v T) T {
-	return v
-}
 
 func (c *Ctx) write[T any](p T) (err error) {
 	_, err = c.W.write(p)

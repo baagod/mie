@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -66,8 +67,8 @@ func TestResultNilDataWritesNoBody(t *testing.T) {
 		var res *Result[any]
 		return *res.With(nil, nil)
 	})
-	r.Handle(http.MethodGet, "/nil-data-meta", func(*Ctx, struct{}) (res *JSON[any]) {
-		return res.Meta(http.StatusCreated).Header("X-Id", "42")
+	r.Handle(http.MethodGet, "/nil-data-meta", func(*Ctx, struct{}) *JSON[any] {
+		return &JSON[any]{Status: http.StatusCreated, Headers: []Header{{"X-Id", "42"}}}
 	})
 
 	rec := doGet(r, "/nil-data")
@@ -87,7 +88,7 @@ func TestResultNilDataWritesNoBody(t *testing.T) {
 	}
 }
 
-// nil 接收者的构造方法都自愈：返回新指针，数据、状态码、响应头与错误按传入值落位。
+// nil 接收者调用 With 自动分配新指针：数据与错误按传入值落位，其余元信息保持零值。
 func TestResultNilReceiversSelfHeal(t *testing.T) {
 	var res *Result[xmlUser]
 
@@ -95,16 +96,11 @@ func TestResultNilReceiversSelfHeal(t *testing.T) {
 		name   string
 		got    *Result[xmlUser]
 		data   xmlUser
-		status int
-		hdrs   int
 		hasErr bool
 	}{
-		{"with", res.With(xmlUser{Name: "a"}, nil), xmlUser{Name: "a"}, 0, 0, false},
-		{"data", res.With(xmlUser{Name: "b"}), xmlUser{Name: "b"}, 0, 0, false},
-		{"error", res.Error(errors.New("boom")), xmlUser{}, 0, 0, true},
-		{"status", res.Meta(http.StatusCreated), xmlUser{}, http.StatusCreated, 0, false},
-		{"header", res.Header("X-One", "1"), xmlUser{}, 0, 1, false},
-		{"headers", res.Meta(0, Header{"X-A", "1"}, Header{"X-B", "2"}), xmlUser{}, 0, 2, false},
+		{"with", res.With(xmlUser{Name: "a"}, nil), xmlUser{Name: "a"}, false},
+		{"data", res.With(xmlUser{Name: "b"}), xmlUser{Name: "b"}, false},
+		{"with_err", res.With(xmlUser{}, errors.New("boom")), xmlUser{}, true},
 	}
 
 	for _, tt := range tests {
@@ -114,11 +110,11 @@ func TestResultNilReceiversSelfHeal(t *testing.T) {
 		if tt.got.Media() != "" {
 			t.Errorf("%s：Result.Media() = %q，want 空", tt.name, tt.got.Media())
 		}
-		if tt.got.Status != tt.status {
-			t.Errorf("%s：status = %d，want %d", tt.name, tt.got.Status, tt.status)
+		if tt.got.Status != 0 {
+			t.Errorf("%s：status = %d，want 0", tt.name, tt.got.Status)
 		}
-		if len(tt.got.Headers) != tt.hdrs {
-			t.Errorf("%s：len(headers) = %d，want %d", tt.name, len(tt.got.Headers), tt.hdrs)
+		if len(tt.got.Headers) != 0 {
+			t.Errorf("%s：len(headers) = %d，want 0", tt.name, len(tt.got.Headers))
 		}
 		if tt.got.Data != tt.data {
 			t.Errorf("%s：Data = %#v，want %#v", tt.name, tt.got.Data, tt.data)
@@ -130,15 +126,19 @@ func TestResultNilReceiversSelfHeal(t *testing.T) {
 }
 
 func TestFormatStatusAndHeaders(t *testing.T) {
-	t.Run("链式 Status 与多条 Header 正常写入并覆盖 Ctx 预设", func(t *testing.T) {
+	t.Run("字面量 Status 与多条 Headers 正常写入并覆盖 Ctx 预设", func(t *testing.T) {
 		r := New()
-		r.Post("/users", func(c *Ctx, _ struct{}) (res *JSON[xmlUser]) {
+		r.Post("/users", func(c *Ctx, _ struct{}) *JSON[xmlUser] {
 			c.Status(http.StatusAccepted).Header("X-Shared", "from-ctx").Header("X-Keep", "yes")
-			return res.Meta(http.StatusCreated).
-				Header("Location", "/users/1").
-				Header("X-Shared", "from-res").
-				Header("ETag", `"v1"`).
-				With(xmlUser{Name: "mie"})
+			return &JSON[xmlUser]{
+				Data:   xmlUser{Name: "mie"},
+				Status: http.StatusCreated,
+				Headers: []Header{
+					{"Location", "/users/1"},
+					{"X-Shared", "from-res"},
+					{"ETag", `"v1"`},
+				},
+			}
 		})
 
 		rec := doReq(r, http.MethodPost, "/users", nil)
@@ -163,10 +163,13 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 		}
 	})
 
-	t.Run("非 nil 接收者链式后置 Status 与 Header", func(t *testing.T) {
+	t.Run("With 初始化后设置 Status 与 Headers", func(t *testing.T) {
 		r := New()
 		r.Post("/after", func(c *Ctx, _ struct{}) (res *JSON[xmlUser]) {
-			return res.With(xmlUser{Name: "mie"}).Meta(http.StatusCreated).Header("X-Order", "after")
+			res = res.With(xmlUser{Name: "mie"})
+			res.Status = http.StatusCreated
+			res.Headers = []Header{{"X-Order", "after"}}
+			return res
 		})
 
 		rec := doReq(r, http.MethodPost, "/after", nil)
@@ -182,12 +185,15 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 		}
 	})
 
-	t.Run("出错时丢弃 Status 与 Header，绝不污染错误响应", func(t *testing.T) {
+	t.Run("出错时丢弃 Status 与 Headers，绝不污染错误响应", func(t *testing.T) {
 		r := New()
-		r.Get("/fail", func(c *Ctx, _ struct{}) (res *JSON[xmlUser]) {
-			return res.Meta(http.StatusCreated).
-				Header("Cache-Control", "public, max-age=60").
-				With(xmlUser{Name: "mie"}, Status404NotFound("missing"))
+		r.Get("/fail", func(c *Ctx, _ struct{}) *JSON[xmlUser] {
+			return &JSON[xmlUser]{
+				Data:    xmlUser{Name: "mie"},
+				Err:     Status404NotFound("missing"),
+				Status:  http.StatusCreated,
+				Headers: []Header{{"Cache-Control", "public, max-age=60"}},
+			}
 		})
 
 		rec := doGet(r, "/fail")
@@ -200,57 +206,77 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 		}
 	})
 
-	t.Run("res.Meta(204) 跳过编码且不写 Content-Type", func(t *testing.T) {
+	t.Run("Headers 同切片重复同名 Key（含大小写差异）按多值保留并覆盖前置预设", func(t *testing.T) {
 		r := New()
-		r.Delete("/users", func(c *Ctx, _ struct{}) (res *JSON[xmlUser]) {
-			return res.Meta(http.StatusNoContent).Header("X-Deleted", "1")
+		r.Get("/multi", func(c *Ctx, _ struct{}) *JSON[string] {
+			c.Header("Set-Cookie", "stale=0")
+			return &JSON[string]{
+				Data: "ok",
+				Headers: []Header{
+					{"Set-Cookie", "a=1"},
+					{"set-cookie", "b=2"},
+					{"Link", "</a.css>; rel=preload"},
+					{"Link", "</b.js>; rel=preload"},
+				},
+			}
 		})
 
-		rec := doReq(r, http.MethodDelete, "/users", nil)
-
-		if rec.Code != http.StatusNoContent {
-			t.Fatalf("status = %d, want 204", rec.Code)
+		rec := doGet(r, "/multi")
+		if got := rec.Header().Values("Set-Cookie"); len(got) != 2 || got[0] != "a=1" || got[1] != "b=2" {
+			t.Fatalf("Set-Cookie = %v, want [a=1 b=2]", got)
 		}
-		if rec.Body.Len() != 0 {
-			t.Fatalf("body = %q, want empty", rec.Body.String())
-		}
-		if got := rec.Header().Get(HeaderContentType); got != "" {
-			t.Fatalf("Content-Type = %q, want empty", got)
-		}
-		if got := rec.Header().Get("X-Deleted"); got != "1" {
-			t.Fatalf("X-Deleted = %q, want 1", got)
+		if got := rec.Header().Values("Link"); len(got) != 2 || got[0] != "</a.css>; rel=preload" || got[1] != "</b.js>; rel=preload" {
+			t.Fatalf("Link = %v, want 2 preload links", got)
 		}
 	})
 
-	t.Run("Headers 整体替换且 slices.Clip 不污染外部切片", func(t *testing.T) {
-		shared := make([]Header, 1, 4)
-		shared[0] = Header{"Cache-Control", "no-store"}
-		backing := shared[:cap(shared)]
-		backing[1] = Header{"Sentinel", "untouched"}
-
-		var res *JSON[string]
-		res = res.Header("Old", "gone").
-			Meta(0, shared...).
-			Meta(0). // 不传 headers 保持原头不变
-			Header("X-Extra", "ok").
-			With("hi")
-
-		if backing[1].Key != "Sentinel" || backing[1].Value != "untouched" {
-			t.Fatalf("shared backing array mutated: %+v", backing[1])
-		}
-
+	t.Run("Headers 预设覆盖、打散同名追加与 Clip 隔离相邻槽位", func(t *testing.T) {
 		r := New()
-		r.Get("/h", func(c *Ctx, _ struct{}) *JSON[string] { return res })
-		rec := doGet(r, "/h")
+		r.Get("/scattered", func(c *Ctx, _ struct{}) error {
+			c.Header("X-A", "stale-a").Header("X-B", "stale-b")
+			if err := c.Send(&JSON[string]{
+				Data:   "ok",
+				Status: http.StatusNoContent,
+				Headers: []Header{
+					{"X-A", "a1"},
+					{"X-B", "b1"},
+					{"x-a", "a2"},
+					{"X-C", "c1"},
+				},
+			}); err != nil {
+				return err
+			}
+			// applyMeta 写完头后再向中间头追加值，验证 slices.Clip 未写穿相邻槽位。
+			c.W.Header().Add("X-B", "b2")
+			return nil
+		})
 
-		if got := rec.Header().Get("Old"); got != "" {
-			t.Fatalf("Old header should be replaced, got %q", got)
+		rec := doGet(r, "/scattered")
+		if got := rec.Header().Values("X-A"); !slices.Equal(got, []string{"a1", "a2"}) {
+			t.Fatalf("X-A = %v, want [a1 a2]", got)
 		}
-		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
-			t.Fatalf("Cache-Control = %q", got)
+		if got := rec.Header().Values("X-B"); !slices.Equal(got, []string{"b1", "b2"}) {
+			t.Fatalf("X-B = %v, want [b1 b2]", got)
 		}
-		if got := rec.Header().Get("X-Extra"); got != "ok" {
-			t.Fatalf("X-Extra = %q", got)
+		if got := rec.Header().Values("X-C"); !slices.Equal(got, []string{"c1"}) {
+			t.Fatalf("X-C = %v, want [c1]", got)
+		}
+	})
+
+	t.Run("Headers 空头名在单条与多条路径均不越界", func(t *testing.T) {
+		r := New()
+		r.Get("/empty1", func(c *Ctx, _ struct{}) *JSON[string] {
+			return &JSON[string]{Data: "ok", Headers: []Header{{"", "v1"}}}
+		})
+		r.Get("/empty2", func(c *Ctx, _ struct{}) *JSON[string] {
+			return &JSON[string]{Data: "ok", Headers: []Header{{"", "v1"}, {"X-Ok", "1"}}}
+		})
+
+		if rec := doGet(r, "/empty1"); rec.Code != 200 || rec.Header().Get("") != "v1" {
+			t.Fatalf("empty1: code=%d val=%q", rec.Code, rec.Header().Get(""))
+		}
+		if rec := doGet(r, "/empty2"); rec.Code != 200 || rec.Header().Get("") != "v1" || rec.Header().Get("X-Ok") != "1" {
+			t.Fatalf("empty2: code=%d empty=%q x-ok=%q", rec.Code, rec.Header().Get(""), rec.Header().Get("X-Ok"))
 		}
 	})
 }
@@ -457,16 +483,12 @@ func TestResultMediaOverridesHandlerContentType(t *testing.T) {
 
 func TestResultErr(t *testing.T) {
 	want := errors.New("boom")
-	if got := new(Result[int]).Error(want).Err; !errors.Is(got, want) {
-		t.Fatalf("Err = %v, want %v", got, want)
-	}
-
 	if got := new(Result[int]).Err; got != nil {
 		t.Fatalf("零值 Err = %v, want nil", got)
 	}
 
 	// 单参 With(v) 不覆盖已有 Err；双参 With(fn()) 接住 (T, error) 多返回值。
-	r := new(Result[int]).Error(want).With(42)
+	r := (&Result[int]{Err: want}).With(42)
 	if r.Data != 42 || !errors.Is(r.Err, want) {
 		t.Fatalf("单参 With 应保留 Err：got Data=%d Err=%v", r.Data, r.Err)
 	}
@@ -478,13 +500,15 @@ func TestResultErr(t *testing.T) {
 	}
 }
 
-// 1xx（如 103 Early Hints）会立即 WriteHeader：sendFormat 必须先写头再调 SetStatus。
-func TestFormatMetaWritesHeadersBefore1xxStatus(t *testing.T) {
+// 1xx（如 103 Early Hints）会立即 WriteHeader：applyMeta 必须先写头再调 SetStatus。
+func TestFormatWritesHeadersBefore1xxStatus(t *testing.T) {
 	r := New()
-	r.Get("/hints", func(c *Ctx, _ struct{}) (res *HTML[string]) {
-		return res.Meta(http.StatusEarlyHints).
-			Header("Link", "</app.css>; rel=preload").
-			With("<h1>hi</h1>")
+	r.Get("/hints", func(c *Ctx, _ struct{}) *HTML[string] {
+		return &HTML[string]{
+			Data:    "<h1>hi</h1>",
+			Status:  http.StatusEarlyHints,
+			Headers: []Header{{"Link", "</app.css>; rel=preload"}},
+		}
 	})
 
 	var seenAt103 string
@@ -516,7 +540,7 @@ type literalTypedErr struct{}
 
 func (*literalTypedErr) Error() string { return "typed" }
 
-// 字面量直接写入 typed-nil 错误时，sendFormat 必须用 nilErr 清洗，不能误判为真错误。
+// 字面量直接写入 typed-nil 错误时，Format.sendPtr 必须用 nilErr 清洗，不能误判为真错误。
 func TestFormatLiteralTypedNilErr(t *testing.T) {
 	var typedNil *literalTypedErr
 	r := New()
@@ -534,24 +558,15 @@ func TestFormatLiteralTypedNilErr(t *testing.T) {
 	}
 }
 
-// Meta(0, headers...) 只替换响应头，不覆盖此前已设置的 Status。
-func TestFormatMetaZeroStatusPreservesExisting(t *testing.T) {
-	var res *JSON[string]
-	res = res.Meta(http.StatusCreated).Meta(0, Header{"X-A", "1"})
-	if res.Status != http.StatusCreated {
-		t.Fatalf("Status = %d, want 201", res.Status)
-	}
-	if len(res.Headers) != 1 || res.Headers[0].Key != "X-A" || res.Headers[0].Value != "1" {
-		t.Fatalf("Headers = %+v, want [X-A:1]", res.Headers)
-	}
-}
-
 // 锁定：Format 只拆最外层一次，内层 Format 按普通数据编码，不二次拆包、不漏外层头也不覆盖外层媒体。
 func TestFormatUnwrapsOnlyOuterLayer(t *testing.T) {
 	r := New(Config{Codecs: Codecs{XML: Codec{Encode: xml.Marshal}}})
-	r.Get("/nested-err", func(c *Ctx, _ struct{}) (res *JSON[any]) {
-		var inner *JSON[string]
-		return res.Meta(http.StatusCreated).Header("X-Outer", "1").With(inner.Error(Status404NotFound("nope")))
+	r.Get("/nested-err", func(c *Ctx, _ struct{}) *JSON[any] {
+		return &JSON[any]{
+			Data:    &JSON[string]{Err: Status404NotFound("nope")},
+			Status:  http.StatusCreated,
+			Headers: []Header{{"X-Outer", "1"}},
+		}
 	})
 	r.Get("/nested-media", func(c *Ctx, _ struct{}) (res *XML[JSON[xmlUser]]) {
 		return res.With(JSON[xmlUser]{Data: xmlUser{Name: "mie"}})
@@ -607,10 +622,237 @@ func TestFormatWithNormalizesTypedNilErr(t *testing.T) {
 	}
 }
 
-// 锁定：字面量预分配 Headers 容量后链式调用 Header，不覆盖原有容量。
-func TestFormatHeaderPreservesPreallocatedCap(t *testing.T) {
-	res := (&JSON[string]{Headers: make([]Header, 0, 8)}).Header("X-A", "1")
-	if cap(res.Headers) != 8 || len(res.Headers) != 1 || res.Headers[0].Key != "X-A" {
-		t.Fatalf("Headers len=%d cap=%d val=%+v, want len=1 cap=8", len(res.Headers), cap(res.Headers), res.Headers)
+func TestFormat_Type(t *testing.T) {
+	if got := (Result[[]byte]{Type: "image/png"}).Media(); got != "image/png" {
+		t.Fatalf("Result.Media() = %q, want image/png", got)
 	}
+	if got := (JSON[int]{Type: "application/xml"}).Media(); got != MIMEJSON {
+		t.Fatalf("JSON.Media() = %q, want %q", got, MIMEJSON)
+	}
+
+	app := New()
+	app.Get("/img", func(*Ctx, struct{}) Result[[]byte] {
+		return Result[[]byte]{Data: []byte("PNGDATA"), Type: "image/png"}
+	})
+	app.Post("/u", func(*Ctx, struct{}) Result[map[string]int] {
+		return Result[map[string]int]{Status: 201, Type: MIMEJSON, Data: map[string]int{"id": 1}}
+	})
+	app.Get("/type-ignored", func(*Ctx, struct{}) JSON[map[string]int] {
+		return JSON[map[string]int]{
+			Data:    map[string]int{"id": 1},
+			Status:  201,
+			Type:    "application/xml",
+			Headers: []Header{{"X-Ok", "1"}},
+		}
+	})
+	app.Get("/same-ignored", func(*Ctx, struct{}) JSON[map[string]int] {
+		return JSON[map[string]int]{Data: map[string]int{"id": 2}, Type: MIMEJSON}
+	})
+	app.Get("/ptr", func(*Ctx, struct{}) *Result[[]byte] {
+		return &Result[[]byte]{Data: []byte("OK"), Type: "image/webp"}
+	})
+	app.Get("/param", func(*Ctx, struct{}) Result[map[string]int] {
+		return Result[map[string]int]{Data: map[string]int{"a": 1}, Type: "application/json; charset=utf-8"}
+	})
+	app.Get("/hdr-ct", func(c *Ctx, _ struct{}) Result[string] {
+		c.Type("text/csv")
+		return Result[string]{Data: "a,b"}
+	})
+	app.Get("/unknown", func(*Ctx, struct{}) Result[struct{ A int }] {
+		return Result[struct{ A int }]{Data: struct{ A int }{1}, Type: "application/x-unknown"}
+	})
+	app.Get("/err", func(*Ctx, struct{}) Result[[]byte] {
+		return Result[[]byte]{Data: []byte("PNG"), Type: "image/png", Err: Status409Conflict("conflict")}
+	})
+
+	if rec := doReq(app, http.MethodGet, "/img", nil, HeaderAccept, "application/xml"); rec.Code != 200 || rec.Body.String() != "PNGDATA" || rec.Header().Get(HeaderContentType) != "image/png" || rec.Header().Get(HeaderVary) != "" {
+		t.Fatalf("img: code=%d body=%q ct=%q vary=%q", rec.Code, rec.Body.String(), rec.Header().Get(HeaderContentType), rec.Header().Get(HeaderVary))
+	}
+	if rec := doReq(app, http.MethodPost, "/u", nil); rec.Code != 201 || rec.Body.String() != `{"id":1}` {
+		t.Fatalf("u: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if rec := doGet(app, "/type-ignored"); rec.Code != 201 || rec.Body.String() != `{"id":1}` || rec.Header().Get(HeaderContentType) != MIMEJSON || rec.Header().Get("X-Ok") != "1" {
+		t.Fatalf("type-ignored: code=%d body=%q ct=%q x-ok=%q", rec.Code, rec.Body.String(), rec.Header().Get(HeaderContentType), rec.Header().Get("X-Ok"))
+	}
+	if rec := doGet(app, "/same-ignored"); rec.Code != 200 || rec.Body.String() != `{"id":2}` || rec.Header().Get(HeaderContentType) != MIMEJSON {
+		t.Fatalf("same-ignored: code=%d body=%q ct=%q", rec.Code, rec.Body.String(), rec.Header().Get(HeaderContentType))
+	}
+	if rec := doGet(app, "/ptr"); rec.Code != 200 || rec.Header().Get(HeaderContentType) != "image/webp" || rec.Body.String() != "OK" {
+		t.Fatalf("ptr: code=%d ct=%q body=%q", rec.Code, rec.Header().Get(HeaderContentType), rec.Body.String())
+	}
+	if rec := doGet(app, "/param"); rec.Code != 200 || rec.Header().Get(HeaderContentType) != "application/json; charset=utf-8" || rec.Body.String() != `{"a":1}` {
+		t.Fatalf("param: code=%d ct=%q body=%q", rec.Code, rec.Header().Get(HeaderContentType), rec.Body.String())
+	}
+	if rec := doGet(app, "/hdr-ct"); rec.Code != 200 || rec.Header().Get(HeaderContentType) != "text/csv" || rec.Body.String() != "a,b" {
+		t.Fatalf("hdr-ct: code=%d ct=%q body=%q", rec.Code, rec.Header().Get(HeaderContentType), rec.Body.String())
+	}
+	if rec := doGet(app, "/unknown"); rec.Code != 500 || !strings.Contains(rec.Body.String(), "no encoder for application/x-unknown") {
+		t.Fatalf("unknown: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if rec := doGet(app, "/err"); rec.Code != 409 || rec.Header().Get(HeaderContentType) != MIMEText {
+		t.Fatalf("err: code=%d ct=%q", rec.Code, rec.Header().Get(HeaderContentType))
+	}
+}
+
+func TestFormatDeferredMeta(t *testing.T) {
+	t.Run("协商或编码失败时不泄露 Headers 与 Status", func(t *testing.T) {
+		app := New()
+		app.Get("/no-enc", func(*Ctx, struct{}) Result[struct{ A int }] {
+			return Result[struct{ A int }]{
+				Data:    struct{ A int }{1},
+				Status:  201,
+				Type:    "application/x-unknown",
+				Headers: []Header{{"X-Leak", "1"}, {"Set-Cookie", "a=1"}},
+			}
+		})
+		app.Get("/406", func(*Ctx, struct{}) Result[map[string]int] {
+			return Result[map[string]int]{Data: map[string]int{"a": 1}, Status: 201, Headers: []Header{{"X-Leak", "1"}}}
+		})
+		app.Get("/marshal-err", func(*Ctx, struct{}) JSON[func()] {
+			return JSON[func()]{Data: func() {}, Status: 201, Headers: []Header{{"X-Leak", "1"}}}
+		})
+		app.Get("/early-103", func(*Ctx, struct{}) Result[struct{ A int }] {
+			return Result[struct{ A int }]{
+				Data:    struct{ A int }{1},
+				Status:  http.StatusEarlyHints,
+				Type:    "application/x-unknown",
+				Headers: []Header{{"Link", "</a.css>; rel=preload"}},
+			}
+		})
+
+		if rec := doGet(app, "/no-enc"); rec.Code != 500 || rec.Header().Get("X-Leak") != "" || rec.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("no-enc: code=%d leak=%q cookie=%q", rec.Code, rec.Header().Get("X-Leak"), rec.Header().Get("Set-Cookie"))
+		}
+		if rec := doReq(app, http.MethodGet, "/406", nil, HeaderAccept, "image/png"); rec.Code != 406 || rec.Header().Get("X-Leak") != "" || rec.Header().Get(HeaderVary) != HeaderAccept {
+			t.Fatalf("406: code=%d leak=%q vary=%q", rec.Code, rec.Header().Get("X-Leak"), rec.Header().Get(HeaderVary))
+		}
+		if rec := doGet(app, "/marshal-err"); rec.Code != 500 || rec.Header().Get("X-Leak") != "" {
+			t.Fatalf("marshal-err: code=%d leak=%q", rec.Code, rec.Header().Get("X-Leak"))
+		}
+		if rec := doGet(app, "/early-103"); rec.Code != 500 || rec.Header().Get("Link") != "" {
+			t.Fatalf("early-103: code=%d link=%q", rec.Code, rec.Header().Get("Link"))
+		}
+	})
+
+	t.Run("Vary 合并保留预设与协商头", func(t *testing.T) {
+		app := New()
+		app.Get("/vary-merge", func(c *Ctx, _ struct{}) Result[map[string]int] {
+			c.Header(HeaderVary, "Origin")
+			return Result[map[string]int]{Data: map[string]int{"a": 1}, Headers: []Header{{"Vary", "Accept-Language"}}}
+		})
+		app.Get("/vary-header-only", func(*Ctx, struct{}) Result[map[string]int] {
+			return Result[map[string]int]{Data: map[string]int{"a": 1}, Headers: []Header{{"Vary", "Origin"}}}
+		})
+		app.Get("/vary-json", func(c *Ctx, _ struct{}) JSON[map[string]int] {
+			c.Header(HeaderVary, "Origin")
+			return JSON[map[string]int]{Data: map[string]int{"a": 1}, Headers: []Header{{"Vary", "Accept-Language"}}}
+		})
+
+		if rec := doReq(app, http.MethodGet, "/vary-merge", nil, HeaderAccept, MIMEJSON); rec.Code != 200 || !slices.Equal(rec.Header().Values(HeaderVary), []string{"Origin", HeaderAccept, "Accept-Language"}) {
+			t.Fatalf("vary-merge: code=%d vary=%v", rec.Code, rec.Header().Values(HeaderVary))
+		}
+		if rec := doReq(app, http.MethodGet, "/vary-header-only", nil, HeaderAccept, MIMEJSON); rec.Code != 200 || !slices.Equal(rec.Header().Values(HeaderVary), []string{HeaderAccept, "Origin"}) {
+			t.Fatalf("vary-header-only: code=%d vary=%v", rec.Code, rec.Header().Values(HeaderVary))
+		}
+		if rec := doGet(app, "/vary-json"); rec.Code != 200 || !slices.Equal(rec.Header().Values(HeaderVary), []string{"Origin", "Accept-Language"}) {
+			t.Fatalf("vary-json: code=%d vary=%v", rec.Code, rec.Header().Values(HeaderVary))
+		}
+	})
+
+	t.Run("非法 Format.Status 在编码与写头前 fail-fast panic", func(t *testing.T) {
+		encoded := false
+		var recovered string
+		app := New(Config{
+			Codecs: Codecs{JSON: Codec{Encode: func(any) ([]byte, error) {
+				encoded = true
+				return []byte("{}"), nil
+			}}},
+			RecoverHandler: func(_ *Ctx, p *Panic) error {
+				recovered = p.Error
+				return Status500InternalServerError("panic")
+			},
+		})
+		app.Get("/bad-status", func(*Ctx, struct{}) *JSON[struct{ A int }] {
+			return &JSON[struct{ A int }]{Data: struct{ A int }{1}, Status: 99, Headers: []Header{{"X-Leak", "1"}}}
+		})
+
+		rec := doGet(app, "/bad-status")
+		if rec.Code != http.StatusInternalServerError || recovered != "mie: invalid status code 99" || encoded || rec.Header().Get("X-Leak") != "" {
+			t.Fatalf("got code=%d recovered=%q encoded=%v leak=%q", rec.Code, recovered, encoded, rec.Header().Get("X-Leak"))
+		}
+	})
+
+	t.Run("101/204/205/304 跳过编码与 Content-Type", func(t *testing.T) {
+		var code int
+		var encoded bool
+		app := New(Config{Codecs: Codecs{JSON: Codec{Encode: func(any) ([]byte, error) {
+			encoded = true
+			return []byte("{}"), nil
+		}}}})
+		app.Get("/nobody", func(*Ctx, struct{}) *JSON[struct{ A int }] {
+			return &JSON[struct{ A int }]{Data: struct{ A int }{1}, Status: code, Headers: []Header{{"X-NoBody", "1"}}}
+		})
+
+		for _, code = range []int{http.StatusSwitchingProtocols, http.StatusNoContent, http.StatusResetContent, http.StatusNotModified} {
+			encoded = false
+			rec := doGet(app, "/nobody")
+			if encoded || rec.Code != code || rec.Body.Len() != 0 || rec.Header().Get(HeaderContentType) != "" || rec.Header().Get("X-NoBody") != "1" {
+				t.Fatalf("status %d: encoded=%v code=%d body=%q ct=%q hdr=%q", code, encoded, rec.Code, rec.Body.String(), rec.Header().Get(HeaderContentType), rec.Header().Get("X-NoBody"))
+			}
+		}
+	})
+
+	t.Run("响应已提交后忽略 Format.Status，不触发 panic 也不吞掉写出", func(t *testing.T) {
+		var status int
+		var panicked string
+		app := New(Config{
+			RecoverHandler: func(_ *Ctx, p *Panic) error {
+				panicked = p.Error
+				return Status500InternalServerError("panic")
+			},
+		})
+		app.Get("/committed", func(c *Ctx, _ struct{}) error {
+			c.W.WriteHeader(http.StatusOK)
+			return c.Send(&JSON[string]{Data: "ok", Status: status})
+		})
+
+		for _, status = range []int{http.StatusNoContent, 99} {
+			panicked = ""
+			rec := doGet(app, "/committed")
+			if panicked != "" || rec.Code != http.StatusOK || rec.Body.String() != `"ok"` {
+				t.Fatalf("status %d: panicked=%q code=%d body=%q", status, panicked, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("c.Status 与 Format.Status 在 204 上的双向覆盖", func(t *testing.T) {
+		app := New()
+		app.Use(func(c *Ctx, _ struct{}) error {
+			c.Status(http.StatusNoContent)
+			return c.Next()
+		})
+		app.Get("/override", func(*Ctx, struct{}) *JSON[struct{ A int }] {
+			return &JSON[struct{ A int }]{Data: struct{ A int }{1}, Status: http.StatusCreated}
+		})
+		if rec := doGet(app, "/override"); rec.Code != http.StatusCreated || rec.Body.String() != `{"A":1}` {
+			t.Fatalf("override: code=%d body=%q", rec.Code, rec.Body.String())
+		}
+
+		encoded := false
+		app2 := New(Config{Codecs: Codecs{JSON: Codec{Encode: func(any) ([]byte, error) {
+			encoded = true
+			return []byte("{}"), nil
+		}}}})
+		app2.Get("/committed-204", func(c *Ctx, _ struct{}) error {
+			c.W.WriteHeader(http.StatusNoContent)
+			return c.Send(&JSON[struct{ A int }]{
+				Data:    struct{ A int }{1},
+				Status:  http.StatusCreated,
+				Headers: []Header{{"X-Skip", "1"}, {"X-Skip-2", "2"}},
+			})
+		})
+		if rec := doGet(app2, "/committed-204"); encoded || rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || rec.Header().Get("X-Skip") != "" {
+			t.Fatalf("committed-204: encoded=%v code=%d body=%q x-skip=%q", encoded, rec.Code, rec.Body.String(), rec.Header().Get("X-Skip"))
+		}
+	})
 }

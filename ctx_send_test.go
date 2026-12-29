@@ -203,17 +203,18 @@ func TestSendWritesDefinedTextTypesRaw(t *testing.T) {
 	}
 }
 
-// Out 只把 v 返回、不写响应；实际编码由框架统一完成，错误交给 ErrorHandler。
-func TestOutChain(t *testing.T) {
+// 预设 Status/Header/Type 后直接返回 T 或 *Result[T]，由框架统一编码，出错回流 ErrorHandler。
+func TestPresetMetaReturn(t *testing.T) {
 	type User struct {
 		ID   int    `json:"id"`
 		Name string `json:"name"`
 	}
 
-	t.Run("裸结构体 OUT=User 链式 Status+Header+Out 不双写", func(t *testing.T) {
+	t.Run("裸结构体 OUT=User 预设 Status+Header 后返回不双写", func(t *testing.T) {
 		app := New()
 		app.Post("/users", func(c *Ctx, _ struct{}) User {
-			return c.Status(201).Header("Location", "/users/7").Type(MIMEJSON).Out(User{ID: 7, Name: "ada"})
+			c.Status(201).Header("Location", "/users/7").Type(MIMEJSON)
+			return User{ID: 7, Name: "ada"}
 		})
 
 		rec := doReq(app, http.MethodPost, "/users", nil)
@@ -229,7 +230,7 @@ func TestOutChain(t *testing.T) {
 		}
 	})
 
-	t.Run("OUT=*Result[User] 链式 Out 且业务出错时回流 ErrorHandler 并覆盖状态码", func(t *testing.T) {
+	t.Run("OUT=*Result[User] 预设状态码且业务出错时回流 ErrorHandler 并覆盖状态码", func(t *testing.T) {
 		var caught error
 		app := New(Config{
 			ErrorHandler: func(c *Ctx, err error) error {
@@ -238,7 +239,8 @@ func TestOutChain(t *testing.T) {
 			},
 		})
 		app.Post("/fail", func(c *Ctx, _ struct{}) (out *Result[User]) {
-			return c.Status(201).Type(MIMEJSON).Out(out.With(User{}, Status409Conflict("exists")))
+			c.Status(201).Type(MIMEJSON)
+			return out.With(User{}, Status409Conflict("exists"))
 		})
 
 		rec := doReq(app, http.MethodPost, "/fail", nil)
@@ -254,7 +256,7 @@ func TestOutChain(t *testing.T) {
 		}
 	})
 
-	t.Run("OUT=User 链式 Out 触发 406 时错误完整回流 ErrorHandler", func(t *testing.T) {
+	t.Run("OUT=User 预设状态码触发 406 时错误完整回流 ErrorHandler", func(t *testing.T) {
 		var caught error
 		app := New(Config{
 			ErrorHandler: func(c *Ctx, err error) error {
@@ -263,7 +265,8 @@ func TestOutChain(t *testing.T) {
 			},
 		})
 		app.Get("/u", func(c *Ctx, _ struct{}) User {
-			return c.Status(201).Out(User{ID: 1, Name: "bob"})
+			c.Status(201)
+			return User{ID: 1, Name: "bob"}
 		})
 
 		rec := doReq(app, http.MethodGet, "/u", nil, "Accept", "application/yaml")
@@ -396,8 +399,7 @@ func TestSendPipelineEdges(t *testing.T) {
 				var res *JSON[item]
 				return res.With(item{Name: "bob"})
 			case "result":
-				var res *Result[item]
-				return res.Meta(http.StatusCreated).With(item{Name: "carol"})
+				return &Result[item]{Data: item{Name: "carol"}, Status: http.StatusCreated}
 			default:
 				return nil
 			}
@@ -424,7 +426,7 @@ func TestSendPipelineEdges(t *testing.T) {
 	})
 }
 
-// 锁定：send[T] 对裸 string 与 []byte 的默认协商写出零装箱分配（仅 Vary + Content-Type 两条独立响应头切片共 2 次分配）。
+// 锁定：send[T] 与 Format 载体对裸 string / []byte、动态 Type、Status 及单/多 Headers 路径的分配预算。
 func TestSendRawTwoAllocs(t *testing.T) {
 	app := New(Config{Logger: slog.New(slog.DiscardHandler)})
 	req := httptest.NewRequest(http.MethodGet, "/raw", nil)
@@ -448,11 +450,20 @@ func TestSendRawTwoAllocs(t *testing.T) {
 
 	checkAllocs("send[string]", 2, func() error { return c.send("hello") })
 	checkAllocs("send[[]byte]", 2, func() error { return c.send(payload) })
-	// 锁定：sendFormat 对精确 string / []byte 载体保持零装箱（固定媒体不走协商，仅 Content-Type 1 次分配）。
+	// 锁定：Format.sendPtr / sendAny 对精确 string / []byte 载体保持零装箱（固定媒体不走协商，仅 Content-Type 1 次分配）。
 	htmlRes := &HTML[string]{Data: strings.Repeat("a", 8)}
 	checkAllocs("send[*HTML[string]]", 1, func() error { return c.send(htmlRes) })
 	textRes := &Text[[]byte]{Data: payload}
 	checkAllocs("send[*Text[[]byte]]", 1, func() error { return c.send(textRes) })
+	// 锁定：动态 Type 跳过协商、仅 Status 无额外分配、单/多 Headers 走单次分配。
+	dynRes := &Result[string]{Data: htmlRes.Data, Type: "text/csv"}
+	checkAllocs("send[*Result[string]{Type}]", 1, func() error { return c.send(dynRes) })
+	statusRes := &HTML[string]{Data: htmlRes.Data, Status: http.StatusCreated}
+	checkAllocs("send[*HTML[string]{Status}]", 1, func() error { return c.send(statusRes) })
+	oneHdrRes := &HTML[string]{Data: htmlRes.Data, Headers: []Header{{"X-A", "1"}}}
+	checkAllocs("send[*HTML[string]{1 Header}]", 2, func() error { return c.send(oneHdrRes) })
+	multiHdrRes := &HTML[string]{Data: htmlRes.Data, Headers: []Header{{"X-A", "1"}, {"X-B", "2"}, {"X-C", "3"}}}
+	checkAllocs("send[*HTML[string]{3 Headers}]", 2, func() error { return c.send(multiHdrRes) })
 }
 
 func TestSendNegotiatesStructByAccept(t *testing.T) {
