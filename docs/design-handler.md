@@ -117,12 +117,12 @@ r.Use(func(c *Ctx, _ struct{}) error {
 | `*Error` | 非 nil 走错误通道；nil 不写 body | `return Status400BadRequest()` |
 | `Result[T]` / `*Result[T]` | 拆成 `(data, err)`：err 非 nil 走错误通道，否则按 data 渲染；nil `*Result` 与 nil 接口一样不写 body（见 4.2） | 指针：`return res.With(db.Find(in.ID))`；值：`return *res.With(db.Find(in.ID))` |
 | `struct{}` | 普通值，编码成 `{}` | `return struct{}{}` |
-| 其他 `T` | 数据，交给 `Send` 编码；用户自定义实现了 `error` 的具体结构体也在这里，按普通数据返回 | `return "hello " + in.Name`；链式设置用 `return c.Status(201).Out(user)` |
+| 其他 `T` | 数据，交给 `Send` 编码；用户自定义实现了 `error` 的具体结构体也在这里，按普通数据返回 | `return "hello " + in.Name`；需一行带状态码/头用 `mie.Result[T]` |
 
 - 无 body 的写法：`OUT` 为错误通道类型（`error`、自定义错误接口或 `*Error`）且返回 nil；`OUT = *Result[T]` 且返回 nil（nil 载体，同 nil 接口）。
 - `struct{}` 不是「不写 body」：它编码成 `{}`，要空 body 用错误通道类型并返回 nil。
 - nil 接口值（如 `OUT = any` 且返回 nil）不写 body。类型化 nil 指针不算 nil，照常编码，JSON 下写出 `null`。
-- 例外只有一条：声明 `OUT` 为错误通道类型（`error`、自定义错误接口或 `*Error`）时，任意指针型错误的类型化 nil 由 `nilErr` 归一（`handlerFn` 返回值、`Format.With`/`Error` 入参与 `sendFormat` 读取 `r.Err`），不写 body。
+- 例外只有一条：声明 `OUT` 为错误通道类型（`error`、自定义错误接口或 `*Error`）时，任意指针型错误的类型化 nil 由 `nilErr` 归一（`handlerFn` 返回值、`Format.With` 入参与 `Format.sendPtr` 读取 `f.Err`），不写 body。
 - 错误通道判定在 `handlerFn` 注册期按 `OUT` 静态类型计算一次：内置 `error`（含别名 `type MyErr = error`）、实现 `error` 的接口类型（如定义接口 `type MyErr error`、嵌入 `error` 的自定义接口，或单方法 `interface{ Error() string }`）以及 `*Error` 均走错误通道；其余具体类型（即使实现 `error`）一律按数据处理。
 
 ### 4.2 `Format[T, M]` 与 `Result[T]`
@@ -135,6 +135,7 @@ type Format[T any, M Media] struct {
     Data    T
     Err     error
     Status  int
+    Type    string
     Headers []Header
 }
 
@@ -143,12 +144,12 @@ type JSON[T any]   = Format[T, fmtJson]             // 其余 XML/TOML/YAML/Msgp
 type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同理
 ```
 
-公开字段：`Data T`、`Err error`、`Status int`、`Headers []Header`（支持字面量直接构造）。公开链式方法（全指针、nil 自愈且一律返回非 nil `*Format`）：`With(data T, err ...error)`、`Error(err error)`、`Meta(status int, headers ...Header)`、`Header(name, value string)`，另公开只读 `Media() string`。
+公开字段：`Data T`、`Err error`、`Status int`、`Type string`、`Headers []Header`（支持字面量直接构造，Go 1.28+ 可省略类型名）。公开方法（nil 自愈且返回非 nil `*Format`）：`With(data T, err ...error)`，另公开只读 `Media() string`。
 
-- `With` 既可单参设数据（保留已有 `Err`），也可双参直接接 `(v, err)`：`return res.Meta(201).Header("Location", loc).With(db.Create(in))`。
-- `Status` / `Headers` 仅在 `nilErr(r.Err) == nil` 时写入 `c.W`（覆盖 `c.Status` / `c.Header` 预设），出错自动丢弃，不污染错误响应；`Meta` 在 `status != 0` 时覆盖 `Status`，传入 `headers` 时用 `slices.Clip` 整体替换防写穿外部切片。
+- `With` 既可单参设数据（保留已有 `Err`），也可双参直接接 `(v, err)`：`return res.With(db.Create(in))`。
+- `Status` / `Type` / `Headers` 仅在 `nilErr(f.Err) == nil` 时生效（`Type` 仅在 `Result` 下生效，固定格式下忽略；`Headers` 在协商与编码完成后单批预分配落盘，首次出现覆盖预设头（`Vary` 已有前置值时走追加不覆盖），同切片重复同名头忽略大小写批量追加，不参与媒体协商，勿写入 `Content-Type`，动态媒体请通过 `Type` 或 `c.Type` 指定），出错自动丢弃，不污染错误响应。
 - `Media` 接口公开，业务方可自定义具名格式（如 `type CSV[T ~string | ~[]byte] = mie.Format[T, fmtCSV]`）。
-- `Format` 仅通过一行 double-dispatch 私有方法 `sendPtr`/`sendValue` 回调 `c.sendFormat(r)`；`sendFormat` 直接回流 `c.sendAny(r.Data, r.Media(), isRaw)`，载体只拆包一次且编码语义与直接返回 `T` 完全一致。
+- `Format` 通过私有 double-dispatch 方法 `sendPtr`/`sendValue` 直接完成 nil 判空、错误清洗并回流 `c.sendAny(f.Data, f.Media(), f.Status, f.Headers)`，载体只拆包一次且编码语义与直接返回 `T` 完全一致。
 - `Format` 不实现 `error`：接口值不能赋给结构体类型，`return res` 在 `OUT = error` 的函数里编译不过。
 - 错误路由在 `handlerFn` 注册期按 `OUT` 的静态类型决定（`error`、自定义错误接口或 `*Error`），`Send` 只负责数据与 `Format` 拆包。
 
@@ -157,23 +158,23 @@ type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同�
 错误在进入 `Send` 之前已经分流：`handlerFn` 在注册期按 `OUT` 的静态类型判定 `isErr`，命中的直接 `return nilErr(err)` 交回链，不经过这里。所以 `Send` 只处理数据。
 
 1. `v == nil`（`c.Send(nil)` 或 nil 接口值）：不写 body。
-2. `ptrCarrier` / `carrier` 载体（`*Format`、`Format`）：经 `sendFormat` 先判 `r == nil`；再经 `nilErr(r.Err)` 清洗判错，非 nil 直接交回链（状态码与头丢弃）；确认无错后先写 `Headers` 再设 `Status`，随后直接进入 `sendAny(r.Data, r.Media(), isRaw)`（不再二次拆包），`r.Data` 为无类型 `nil` 时不写 body。
-3. 101、204、205、304：跳过编码（`res.Meta(204)` 在第 2 步写入后于此处跳过编码与 `Content-Type`）。
-4. `Media()` 非空（如 `*JSON[T]`、`*HTML[T]`）：用该媒体编码，忽略 `Accept`，覆盖已设的 `Content-Type`，不设 `Vary`；缺编码器报错（注册期已先行校验）。
-5. 其余：处理器设了 `Content-Type` 以它为准，否则按 `Accept` 协商；无法满足时 406 加 `Vary: Accept`。
+2. `ptrCarrier` / `carrier` 载体（`*Format`、`Format`）：经 `sendPtr`/`sendValue` 先判 `f == nil`；再经 `nilErr(f.Err)` 清洗判错，非 nil 直接交回链（状态码、类型与头丢弃）；确认无错后直接委托 `sendAny(f.Data, f.Media(), f.Status, f.Headers)`（不再二次拆包），进入 `sendAny` 后若响应未提交且 `status != 0` 先经 `checkStatus` 校验，待协商与编码均通过后再统一落盘 `Headers` 与 `Status`（`f.Data` 为无类型 `nil` 或命中 `101/204/205/304` 时直接落盘元信息且不写 body）。
+3. 101、204、205、304：跳过编码与 `Content-Type`，直接落盘 `Headers`/`Status`。
+4. `Media()` 非空（固定格式如 `*JSON[T]`、`*HTML[T]`，或 `Result.Type` 动态媒体）：用该媒体编码，忽略 `Accept`，覆盖已设的 `Content-Type`，不设 `Vary`；缺编码器报错（固定格式在注册期即先行校验）。
+5. 其余：处理器事先通过 `c.Type` / `c.Header` 设了 `Content-Type` 时以它为准（`Format.Headers` 尚未落盘，不参与此步），否则按 `Accept` 协商；无法满足时 406 加 `Vary: Accept`。
 
 拆包细节：未导出方法 `sendPtr`/`sendValue` 让包外类型无法满足 `ptrCarrier`/`carrier`，撞名的 `Media()` 不算。指针载体先走 `ptrCarrier` 避开值接收者解引用 `nil` 指针 panic 与整结构体拷贝；值载体走 `carrier` 兼容。第 3 步排在拆包之后，`Format` 里的错误不会被 204/205/304 吞掉。
 
-- 精确 `string`/`[]byte` 走 `isRaw` 零装箱直入 `sendAny`；普通值不命中载体直接进入 `sendAny`；`handlerFn` 在注册期缓存 `isErr` 布尔值，无输入 `struct{}` 仍每请求按静态类型判定 `xtype.Is`。
-- `OUT = T` 里直接调 `c.Send` 写完再返回值会写两遍 body；一行链式设置用 `return c.Out(v)`，`Out` 只返回该值，发送由 `handlerFn` 统一完成。直接用 `c.W` 写也一样绕不过重复写。
+- 精确 `string`/`[]byte` 经 `isRawType[T]()` 零装箱直入 `sendAny`；普通值不命中载体直接进入 `sendAny`；`handlerFn` 在注册期缓存 `isErr` 布尔值，无输入 `struct{}` 仍每请求按静态类型判定 `xtype.Is`。
+- `OUT = T` 里直接调 `c.Send` 写完再返回值会写两遍 body；需预设状态码或头时先调 `c.Status(...)` 再 `return v`，或直接返回 `mie.Result[T]`。直接用 `c.W` 写也一样绕不过重复写。
 - 钩子返回值契约：`ErrorHandler`、`RecoverHandler`、`NoMatchHandler` 的返回值由用户写出，框架不替它归一；必须是 nil 或真实错误，typed nil 会在 `writeError` 解引用时 panic。自己写响应时返回 `c.Send(v)` 的结果（成功即 nil）；写后再返错按 4.5 只记日志不再写入响应体。
 
 ### 4.4 编码细节
 
 #### 选择顺序
 
-- 显式格式由 `Format[T, M]` 的类型参数 `M` 声明（`JSON[T]`、`HTML[T]` 等别名，或业务自定义 `Media` 实现）。`Send` 拆包后按它编码，忽略 `Accept` 与处理器已设的 `Content-Type`。
-- 媒体在 `Codecs` 表里就必须有 `Encode`，没有时路由/中间件注册期即 `panic`，手动 `c.Send` 运行期直接报错（传 string 也不原样写）。表里没有的媒体才按值类型回退。
+- 显式格式由 `Format[T, M]` 的类型参数 `M` 声明（`JSON[T]`、`HTML[T]` 等别名，或业务自定义 `Media` 实现），或由 `Result[T].Type` 在运行期动态指定。`Send` 拆包后按它编码，忽略 `Accept` 与处理器已设的 `Content-Type`。
+- 媒体在 `Codecs` 表里就必须有 `Encode`，没有时固定格式在路由/中间件注册期即 `panic`，手动 `c.Send` 与 `Result.Type` 动态媒体在运行期直接报错（传 string 也不原样写）。表里没有的媒体才按值类型回退。
 - 表外媒体：string 与 `[]byte`（含 `type S string` 这类定义类型）原样写出，其余报没有编码器。`HTML[T]`、`Text[T]`、`Markdown[T]` 与自定义 `Media` 靠这条工作。
 - 结构化后缀（`application/problem+json`、`application/vnd.api+xml` 等）按同 top-level 的基类型命中媒体表：`[]byte` 会被基类型编解码器改写（如 JSON 编码成 base64）。
 - 裸值：处理器事先设了 `Content-Type` 时以它为准、不协商；否则按 `Accept` 选格式。

@@ -125,18 +125,22 @@ type UpdatePostIn struct {
 处理器返回值决定写出方式：
 
 * 直接返回值（如 `Post`）：默认 `200`，按 `Accept` 自动内容协商。
-* `*mie.Result[T]`：自动内容协商，同时支持设置状态码、响应头与返回错误。
+* `*mie.Result[T]`：自动内容协商，支持设置状态码、动态媒体类型（`Type`）、响应头与返回错误。
 * `*mie.JSON[T]`（以及 `XML`、`YAML`、`Text`、`HTML` 等）：锁定输出格式，不做 `Accept` 协商。
 
-显式响应支持 nil 自愈链式调用（`With` 可直接承接 `(T, error)`），出错时自动丢弃已设状态码与响应头；返回 `*mie.Error` 按对应状态码写出脱敏文案，`.Wrap(err)` 保留的内部根因仅记录到访问日志 `cause` 字段且支持 `errors.Is` / `errors.AsType`，其余错误统一返回 `500`。
+显式响应支持结构体字面量构造与 `With`（nil 自愈，可直接承接 `(T, error)`），出错时自动丢弃已设状态码、类型与响应头；`Headers` 在协商与编码完成后统一落盘，请勿写入 `Content-Type`（动态媒体通过 `Result.Type` 或 `c.Type` 指定）。返回 `*mie.Error` 按对应状态码写出脱敏文案，`.Wrap(err)` 保留的内部根因仅记录到访问日志 `cause` 字段且支持 `errors.Is` / `errors.AsType`，其余错误统一返回 `500`。
 
 ```go
-r.Post("/posts", func(c *mie.Ctx, in CreatePostIn) (res *mie.JSON[Post]) {
+r.Post("/posts", func(c *mie.Ctx, in CreatePostIn) *mie.JSON[Post] {
     post, err := createPost(in)
     if err != nil {
-        return res.Error(mie.Status400BadRequest("创建失败").Wrap(err))
+        return &mie.JSON[Post]{Err: mie.Status400BadRequest("创建失败").Wrap(err)}
     }
-    return res.Meta(201).Header("X-Post-ID", strconv.FormatInt(post.ID, 10)).With(post)
+    return &mie.JSON[Post]{
+        Data:    post,
+        Status:  201,
+        Headers: []mie.Header{{"X-Post-ID", strconv.FormatInt(post.ID, 10)}},
+    }
 })
 ```
 
