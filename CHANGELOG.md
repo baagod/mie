@@ -2,6 +2,24 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.25.0] - 2026-12-29
+
+**破坏性变更：移除 `Ctx.Out` 及 `Format.Error`、`Format.Meta`、`Format.Header` 链式方法，改以公开字段构造响应载体。** `Format[T, M]` 现通过公开字段 `Data`、`Err`、`Status`、`Type` 与 `Headers` 承载响应元信息，仅保留 `Format.With(data, err...)` 承接 `(T, error)` 多返回值与 `nil` 接收者自愈。迁移：调用 `c.Status(...).Header(...).Out(v)` 处改为先调用 `c.Status(...).Header(...)` 再直接 `return v`（或直接返回 `Format` 结构体字面量）；调用 `res.Error(err)`、`res.Meta(status, headers...)` 与 `res.Header(k, v)` 处改为使用结构体字面量或字段赋值（如 `&mie.JSON[User]{Data: u, Status: 201, Headers: []mie.Header{{"Location", "/users/1"}}}`）。
+
+### Added
+
+- **新增 `Format.Type` 字段，支持在 `Result[T]` 上按响应动态指定媒体类型。** `Format.Media()` 在固定格式载体（如 `JSON`、`XML`、`HTML`、`Text`、`Markdown`）下继续返回类型绑定的媒体并忽略 `Type`，在 `Result[T]` 下返回 `Type`。当 `Result.Type` 非空时，写出路径跳过 `Accept` 内容协商且不追加 `Vary: Accept`：命中已配置编码器时执行编码，未命中时对 `string`、`[]byte` 及其底层自定义类型按该媒体类型原样写出，其他类型返回无编码器错误；当 `Result.Err != nil` 时丢弃 `Type`。
+
+### Changed
+
+- **`Format.Status` 与 `Format.Headers` 延迟至协商与编码完成后统一写入响应，并支持同切片多值头与 `Vary` 追加合并。** 此前载体元信息在进入协商与编码前直接写入响应，导致 406 协商失败或编码报错时将成功态 `Status` 与 `Headers` 泄露到错误响应，且同切片重复头名会被后值覆盖。现在写出路径在编码前校验未提交的非零 `Format.Status`（非法状态码直接 panic，不执行编码也不写头），并在有效状态为 `101`/`204`/`205`/`304` 或 `Data == nil` 时跳过编码与 `Content-Type`、仅写入元信息。其余路径在协商与编码成功后才批量写入 `Headers` 与 `Status`；若响应已提交则跳过写入，保留已提交状态码与头。同一次 `Format.Headers` 切片中，首次出现的规范头名覆盖 `c.W` 既有预设头（`Vary` 除外，已有前置 `Vary` 时追加保留），切片内重复出现的同名头（含大小写差异与非相邻项）按顺序保留为多值头。
+- **自定义文本类型写出与多头写入保持零额外装箱与单次头值分配。** 底层为 `string` 或 `[]byte` 的自定义类型经泛型写出路径直达底层 writer，避免接口装箱分配；`Format.Headers` 将整批头值合并为单次切片分配并以栈上规范头名去重（`ctx_send_test.go` 锁定 `Result{Type}` 与 `HTML{Status}` 为 1 次分配，单头与 3 头为 2 次分配）。
+- **有意取舍与边界。** `Type` 定义在统一的 `Format[T, M]` 结构体上，在固定格式载体上填写 `Type` 会被静默忽略而不会报错；动态媒体类型须通过 `Result.Type` 或 `c.Type` 指定，写入 `Format.Headers` 不会影响编码器选择。
+
+### Removed
+
+- **移除 `Ctx.Out`、`Format.Error`、`Format.Meta` 与 `Format.Header`。** 对应能力已由直接返回数据与 `Format` 公开字段取代，具体迁移步骤见上方破坏性变更说明。
+
 ## [0.24.1] - 2026-12-28
 
 本版本为维护发布，无生产代码或公开 API 变更。
