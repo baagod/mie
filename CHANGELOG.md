@@ -2,6 +2,16 @@
 
 mie 的用户可见变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/)；已发布的条目只追加，不重写。
 
+## [0.25.1] - 2026-12-29
+
+本版本为维护发布，无公开 API 或对外行为变更。
+
+### Changed
+
+- **精简 `internal/bind` 结构体规划与字段布局，并补齐整型全位宽回归测试。** 将 `fieldKind` 移至 `internal/bind/field.go`，重排 `field` 使指针字段置前、标量置尾（总大小维持 48 B）。`internal/bind/plan.go` 的 `scan` 在命中位置 tag 时就地校验并早退，减少中间状态与嵌套层级。`internal/bind/parse_test.go` 补齐 `int16`/`int32`/`int64` 与 `uint`/`uint16`/`uint32`/`uint64` 快速路径的边界、溢出与负数用例，并新增 `TestClassifyType` 锁定类型与位宽分类。
+- **同步并精简 `docs/design-bind.md`。** 对齐最新的 `field` 布局、`classifyType` 命名与 `scan` 控制流说明，删去与源码重复的局部变量细节。将分散的池化与刻意保留的分配说明合并至“性能验证与刻意保留的分配”章节。
+- **更新项目 Logo 资源。** 替换 `assets/logo-design.png` 与 `assets/logo.svg` 为新版设计稿与矢量文件。
+
 ## [0.25.0] - 2026-12-29
 
 **破坏性变更：移除 `Ctx.Out` 及 `Format.Error`、`Format.Meta`、`Format.Header` 链式方法，改以公开字段构造响应载体。** `Format[T, M]` 现通过公开字段 `Data`、`Err`、`Status`、`Type` 与 `Headers` 承载响应元信息，仅保留 `Format.With(data, err...)` 承接 `(T, error)` 多返回值与 `nil` 接收者自愈。迁移：调用 `c.Status(...).Header(...).Out(v)` 处改为先调用 `c.Status(...).Header(...)` 再直接 `return v`（或直接返回 `Format` 结构体字面量）；调用 `res.Error(err)`、`res.Meta(status, headers...)` 与 `res.Header(k, v)` 处改为使用结构体字面量或字段赋值（如 `&mie.JSON[User]{Data: u, Status: 201, Headers: []mie.Header{{"Location", "/users/1"}}}`）。
