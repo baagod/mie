@@ -485,7 +485,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := FormCache{
-				q:    kvBag{kv: make([]xtype.StrKV, 0, tc.initCap)},
+				q:    kvBag{kv: make([]xtype.KV, 0, tc.initCap)},
 				vals: make([]string, 0, tc.initCap),
 			}
 			reset := c.Reset()
@@ -509,7 +509,7 @@ func TestFormCacheResetValsClearsTailAndDropsOversized(t *testing.T) {
 			t.Fatalf("reset.vals len/cap = %d/%d, want 0 in [%d,%d]", len(reset.vals), cap(reset.vals), maxPoolablePairs, maxPoolableCap)
 		}
 		for i, p := range reset.q.kv[:cap(reset.q.kv)] {
-			if p != (xtype.StrKV{}) {
+			if p != (xtype.KV{}) {
 				t.Fatalf("reset.q.kv[%d] = %+v, want zero", i, p)
 			}
 		}

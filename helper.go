@@ -3,7 +3,13 @@ package mie
 import (
 	"net/http"
 	"reflect"
+
+	"github.com/baagod/mie/internal/xtype"
 )
+
+// KV 表示字符串键值对 {Key, Val string}
+type KV = xtype.KV
+type pair[K, V any] = xtype.Pair[K, V]
 
 var (
 	body404 = []byte("404 page not found\n")

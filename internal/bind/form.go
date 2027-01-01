@@ -22,9 +22,9 @@ const (
 	maxQueryParams   = 10000 // 与 net/url.ParseQuery 的默认参数上限一致
 )
 
-// kvBag 表示一组惰性解析的键值对：小请求走扁平 []xtype.StrKV，大请求或外部 map 走 url.Values。
+// kvBag 表示一组惰性解析的键值对：小请求走扁平 []xtype.KV，大请求或外部 map 走 url.Values。
 type kvBag struct {
-	kv   []xtype.StrKV
+	kv   []xtype.KV
 	m    url.Values
 	err  error
 	done bool
@@ -77,7 +77,7 @@ func (b *kvBag) parse(raw string) (err error) {
 		if b.m != nil {
 			b.m[k] = append(b.m[k], v)
 		} else if len(b.kv) < maxPoolablePairs {
-			b.kv = append(b.kv, xtype.StrKV{Key: k, Val: v})
+			b.kv = append(b.kv, xtype.KV{Key: k, Val: v})
 		} else {
 			m := make(url.Values, maxPoolablePairs)
 			for _, p := range b.kv {

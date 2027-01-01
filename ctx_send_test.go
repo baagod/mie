@@ -80,6 +80,15 @@ func TestSendJSONMarshalError(t *testing.T) {
 	if got := rec.Header().Get(HeaderXContentTypeOptions); got != MIMEContentTypeNosniff {
 		t.Fatalf("X-Content-Type-Options = %q, want %q", got, MIMEContentTypeNosniff)
 	}
+	wh := rec.Header()
+	ct, xcto := wh[HeaderContentType], wh[HeaderXContentTypeOptions]
+	if len(ct) != 1 || cap(ct) != 1 || len(xcto) != 1 || cap(xcto) != 1 {
+		t.Fatalf("header slice len/cap = (%d/%d, %d/%d), want (1/1, 1/1)", len(ct), cap(ct), len(xcto), cap(xcto))
+	}
+	_ = append(ct, "mutated")
+	if xcto[0] != MIMEContentTypeNosniff {
+		t.Fatalf("X-Content-Type-Options clobbered by Content-Type append: %q", xcto[0])
+	}
 }
 
 type xmlUser struct{ Name string }
@@ -460,9 +469,9 @@ func TestSendRawTwoAllocs(t *testing.T) {
 	checkAllocs("send[*Result[string]{Type}]", 1, func() error { return c.send(dynRes) })
 	statusRes := &HTML[string]{Data: htmlRes.Data, Status: http.StatusCreated}
 	checkAllocs("send[*HTML[string]{Status}]", 1, func() error { return c.send(statusRes) })
-	oneHdrRes := &HTML[string]{Data: htmlRes.Data, Headers: []Header{{"X-A", "1"}}}
+	oneHdrRes := &HTML[string]{Data: htmlRes.Data, Headers: []KV{{Key: "X-A", Val: "1"}}}
 	checkAllocs("send[*HTML[string]{1 Header}]", 2, func() error { return c.send(oneHdrRes) })
-	multiHdrRes := &HTML[string]{Data: htmlRes.Data, Headers: []Header{{"X-A", "1"}, {"X-B", "2"}, {"X-C", "3"}}}
+	multiHdrRes := &HTML[string]{Data: htmlRes.Data, Headers: []KV{{Key: "X-A", Val: "1"}, {Key: "X-B", Val: "2"}, {Key: "X-C", Val: "3"}}}
 	checkAllocs("send[*HTML[string]{3 Headers}]", 2, func() error { return c.send(multiHdrRes) })
 }
 

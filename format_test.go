@@ -68,7 +68,7 @@ func TestResultNilDataWritesNoBody(t *testing.T) {
 		return *res.With(nil, nil)
 	})
 	r.Handle(http.MethodGet, "/nil-data-meta", func(*Ctx, struct{}) *JSON[any] {
-		return &JSON[any]{Status: http.StatusCreated, Headers: []Header{{"X-Id", "42"}}}
+		return &JSON[any]{Status: http.StatusCreated, Headers: []KV{{Key: "X-Id", Val: "42"}}}
 	})
 
 	rec := doGet(r, "/nil-data")
@@ -133,10 +133,10 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 			return &JSON[xmlUser]{
 				Data:   xmlUser{Name: "mie"},
 				Status: http.StatusCreated,
-				Headers: []Header{
-					{"Location", "/users/1"},
-					{"X-Shared", "from-res"},
-					{"ETag", `"v1"`},
+				Headers: []KV{
+					{Key: "Location", Val: "/users/1"},
+					{Key: "X-Shared", Val: "from-res"},
+					{Key: "ETag", Val: `"v1"`},
 				},
 			}
 		})
@@ -168,7 +168,7 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 		r.Post("/after", func(c *Ctx, _ struct{}) (res *JSON[xmlUser]) {
 			res = res.With(xmlUser{Name: "mie"})
 			res.Status = http.StatusCreated
-			res.Headers = []Header{{"X-Order", "after"}}
+			res.Headers = []KV{{Key: "X-Order", Val: "after"}}
 			return res
 		})
 
@@ -192,7 +192,7 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 				Data:    xmlUser{Name: "mie"},
 				Err:     Status404NotFound("missing"),
 				Status:  http.StatusCreated,
-				Headers: []Header{{"Cache-Control", "public, max-age=60"}},
+				Headers: []KV{{Key: "Cache-Control", Val: "public, max-age=60"}},
 			}
 		})
 
@@ -212,11 +212,11 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 			c.Header("Set-Cookie", "stale=0")
 			return &JSON[string]{
 				Data: "ok",
-				Headers: []Header{
-					{"Set-Cookie", "a=1"},
-					{"set-cookie", "b=2"},
-					{"Link", "</a.css>; rel=preload"},
-					{"Link", "</b.js>; rel=preload"},
+				Headers: []KV{
+					{Key: "Set-Cookie", Val: "a=1"},
+					{Key: "set-cookie", Val: "b=2"},
+					{Key: "Link", Val: "</a.css>; rel=preload"},
+					{Key: "Link", Val: "</b.js>; rel=preload"},
 				},
 			}
 		})
@@ -237,11 +237,11 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 			if err := c.Send(&JSON[string]{
 				Data:   "ok",
 				Status: http.StatusNoContent,
-				Headers: []Header{
-					{"X-A", "a1"},
-					{"X-B", "b1"},
-					{"x-a", "a2"},
-					{"X-C", "c1"},
+				Headers: []KV{
+					{Key: "X-A", Val: "a1"},
+					{Key: "X-B", Val: "b1"},
+					{Key: "x-a", Val: "a2"},
+					{Key: "X-C", Val: "c1"},
 				},
 			}); err != nil {
 				return err
@@ -266,10 +266,10 @@ func TestFormatStatusAndHeaders(t *testing.T) {
 	t.Run("Headers 空头名在单条与多条路径均不越界", func(t *testing.T) {
 		r := New()
 		r.Get("/empty1", func(c *Ctx, _ struct{}) *JSON[string] {
-			return &JSON[string]{Data: "ok", Headers: []Header{{"", "v1"}}}
+			return &JSON[string]{Data: "ok", Headers: []KV{{Key: "", Val: "v1"}}}
 		})
 		r.Get("/empty2", func(c *Ctx, _ struct{}) *JSON[string] {
-			return &JSON[string]{Data: "ok", Headers: []Header{{"", "v1"}, {"X-Ok", "1"}}}
+			return &JSON[string]{Data: "ok", Headers: []KV{{Key: "", Val: "v1"}, {Key: "X-Ok", Val: "1"}}}
 		})
 
 		if rec := doGet(r, "/empty1"); rec.Code != 200 || rec.Header().Get("") != "v1" {
@@ -507,7 +507,7 @@ func TestFormatWritesHeadersBefore1xxStatus(t *testing.T) {
 		return &HTML[string]{
 			Data:    "<h1>hi</h1>",
 			Status:  http.StatusEarlyHints,
-			Headers: []Header{{"Link", "</app.css>; rel=preload"}},
+			Headers: []KV{{Key: "Link", Val: "</app.css>; rel=preload"}},
 		}
 	})
 
@@ -565,7 +565,7 @@ func TestFormatUnwrapsOnlyOuterLayer(t *testing.T) {
 		return &JSON[any]{
 			Data:    &JSON[string]{Err: Status404NotFound("nope")},
 			Status:  http.StatusCreated,
-			Headers: []Header{{"X-Outer", "1"}},
+			Headers: []KV{{Key: "X-Outer", Val: "1"}},
 		}
 	})
 	r.Get("/nested-media", func(c *Ctx, _ struct{}) (res *XML[JSON[xmlUser]]) {
@@ -642,7 +642,7 @@ func TestFormat_Type(t *testing.T) {
 			Data:    map[string]int{"id": 1},
 			Status:  201,
 			Type:    "application/xml",
-			Headers: []Header{{"X-Ok", "1"}},
+			Headers: []KV{{Key: "X-Ok", Val: "1"}},
 		}
 	})
 	app.Get("/same-ignored", func(*Ctx, struct{}) JSON[map[string]int] {
@@ -702,21 +702,21 @@ func TestFormatDeferredMeta(t *testing.T) {
 				Data:    struct{ A int }{1},
 				Status:  201,
 				Type:    "application/x-unknown",
-				Headers: []Header{{"X-Leak", "1"}, {"Set-Cookie", "a=1"}},
+				Headers: []KV{{Key: "X-Leak", Val: "1"}, {Key: "Set-Cookie", Val: "a=1"}},
 			}
 		})
 		app.Get("/406", func(*Ctx, struct{}) Result[map[string]int] {
-			return Result[map[string]int]{Data: map[string]int{"a": 1}, Status: 201, Headers: []Header{{"X-Leak", "1"}}}
+			return Result[map[string]int]{Data: map[string]int{"a": 1}, Status: 201, Headers: []KV{{Key: "X-Leak", Val: "1"}}}
 		})
 		app.Get("/marshal-err", func(*Ctx, struct{}) JSON[func()] {
-			return JSON[func()]{Data: func() {}, Status: 201, Headers: []Header{{"X-Leak", "1"}}}
+			return JSON[func()]{Data: func() {}, Status: 201, Headers: []KV{{Key: "X-Leak", Val: "1"}}}
 		})
 		app.Get("/early-103", func(*Ctx, struct{}) Result[struct{ A int }] {
 			return Result[struct{ A int }]{
 				Data:    struct{ A int }{1},
 				Status:  http.StatusEarlyHints,
 				Type:    "application/x-unknown",
-				Headers: []Header{{"Link", "</a.css>; rel=preload"}},
+				Headers: []KV{{Key: "Link", Val: "</a.css>; rel=preload"}},
 			}
 		})
 
@@ -738,14 +738,14 @@ func TestFormatDeferredMeta(t *testing.T) {
 		app := New()
 		app.Get("/vary-merge", func(c *Ctx, _ struct{}) Result[map[string]int] {
 			c.Header(HeaderVary, "Origin")
-			return Result[map[string]int]{Data: map[string]int{"a": 1}, Headers: []Header{{"Vary", "Accept-Language"}}}
+			return Result[map[string]int]{Data: map[string]int{"a": 1}, Headers: []KV{{Key: "Vary", Val: "Accept-Language"}}}
 		})
 		app.Get("/vary-header-only", func(*Ctx, struct{}) Result[map[string]int] {
-			return Result[map[string]int]{Data: map[string]int{"a": 1}, Headers: []Header{{"Vary", "Origin"}}}
+			return Result[map[string]int]{Data: map[string]int{"a": 1}, Headers: []KV{{Key: "Vary", Val: "Origin"}}}
 		})
 		app.Get("/vary-json", func(c *Ctx, _ struct{}) JSON[map[string]int] {
 			c.Header(HeaderVary, "Origin")
-			return JSON[map[string]int]{Data: map[string]int{"a": 1}, Headers: []Header{{"Vary", "Accept-Language"}}}
+			return JSON[map[string]int]{Data: map[string]int{"a": 1}, Headers: []KV{{Key: "Vary", Val: "Accept-Language"}}}
 		})
 
 		if rec := doReq(app, http.MethodGet, "/vary-merge", nil, HeaderAccept, MIMEJSON); rec.Code != 200 || !slices.Equal(rec.Header().Values(HeaderVary), []string{"Origin", HeaderAccept, "Accept-Language"}) {
@@ -773,7 +773,7 @@ func TestFormatDeferredMeta(t *testing.T) {
 			},
 		})
 		app.Get("/bad-status", func(*Ctx, struct{}) *JSON[struct{ A int }] {
-			return &JSON[struct{ A int }]{Data: struct{ A int }{1}, Status: 99, Headers: []Header{{"X-Leak", "1"}}}
+			return &JSON[struct{ A int }]{Data: struct{ A int }{1}, Status: 99, Headers: []KV{{Key: "X-Leak", Val: "1"}}}
 		})
 
 		rec := doGet(app, "/bad-status")
@@ -790,7 +790,7 @@ func TestFormatDeferredMeta(t *testing.T) {
 			return []byte("{}"), nil
 		}}}})
 		app.Get("/nobody", func(*Ctx, struct{}) *JSON[struct{ A int }] {
-			return &JSON[struct{ A int }]{Data: struct{ A int }{1}, Status: code, Headers: []Header{{"X-NoBody", "1"}}}
+			return &JSON[struct{ A int }]{Data: struct{ A int }{1}, Status: code, Headers: []KV{{Key: "X-NoBody", Val: "1"}}}
 		})
 
 		for _, code = range []int{http.StatusSwitchingProtocols, http.StatusNoContent, http.StatusResetContent, http.StatusNotModified} {
@@ -848,7 +848,7 @@ func TestFormatDeferredMeta(t *testing.T) {
 			return c.Send(&JSON[struct{ A int }]{
 				Data:    struct{ A int }{1},
 				Status:  http.StatusCreated,
-				Headers: []Header{{"X-Skip", "1"}, {"X-Skip-2", "2"}},
+				Headers: []KV{{Key: "X-Skip", Val: "1"}, {Key: "X-Skip-2", Val: "2"}},
 			})
 		})
 		if rec := doGet(app2, "/committed-204"); encoded || rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || rec.Header().Get("X-Skip") != "" {

@@ -16,7 +16,7 @@ func (c *Ctx) Send(v any) error {
 	return c.send(v)
 }
 
-func (c *Ctx) sendAny[T any](v T, media string, status int, headers []Header) (err error) {
+func (c *Ctx) sendAny[T any](v T, media string, status int, headers []KV) (err error) {
 	code := c.W.StatusCode()
 	if status != 0 && !c.W.committed() {
 		checkStatus(status)
@@ -112,14 +112,14 @@ func (c *Ctx) send[T any](v T) (err error) {
 
 // commit 在热路径内联短路（无自定义头与状态码时零调用开销），
 // 需要落盘时再进入非泛型 applyMeta，避免整段写头逻辑按 [T, M] 重复单态化。
-func (c *Ctx) commit(status int, h []Header) *Ctx {
+func (c *Ctx) commit(status int, h []KV) *Ctx {
 	if len(h) > 0 || status != 0 {
 		c.applyMeta(status, h)
 	}
 	return c
 }
 
-func (c *Ctx) applyMeta(status int, h []Header) {
+func (c *Ctx) applyMeta(status int, h []KV) {
 	if c.W.committed() {
 		return
 	}
@@ -131,7 +131,7 @@ func (c *Ctx) applyMeta(status int, h []Header) {
 			start, key := i, h[i].Key
 			// 顺手收拢紧挨着的同名头，退出后 buf[start:i] 即为本组全部值。
 			for ; i < n && h[i].Key == key; i++ {
-				buf[i] = h[i].Value
+				buf[i] = h[i].Val
 			}
 			k := textproto.CanonicalMIMEHeaderKey(key)
 			if (k == HeaderVary && len(wh[k]) > 0) || slices.Contains(keys, k) {
@@ -206,8 +206,9 @@ func (c *Ctx) writeError(err error) {
 	if status != http.StatusRequestedRangeNotSatisfiable {
 		delete(wh, HeaderContentRange) // 非 416 错误删掉旧分片头；416 需保留以告知资源总长
 	}
-	wh[HeaderContentType] = []string{MIMEText}
-	wh[HeaderXContentTypeOptions] = []string{MIMEContentTypeNosniff}
+	vals := [2]string{MIMEText, MIMEContentTypeNosniff}
+	wh[HeaderContentType] = slices.Clip(vals[:1])
+	wh[HeaderXContentTypeOptions] = vals[1:]
 	c.W.WriteHeader(status)
 
 	if _, e := c.W.WriteString(err.Error()); e != nil {

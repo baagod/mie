@@ -6,7 +6,6 @@ import (
 	"reflect"
 
 	"github.com/baagod/mie/internal/xhttp"
-	"github.com/baagod/mie/internal/xtype"
 )
 
 // TypedHandler 是 typed 面的处理器形状：第一个参数是应用上下文 C，IN 由请求绑定，OUT 渲染为响应。
@@ -103,6 +102,6 @@ func typedContext[C any](c *Ctx, key *int, factory func(*Ctx) C) C {
 		}
 	}
 	tc := factory(c)
-	c.typed = append(c.typed, xtype.KV[*int, any]{Key: key, Val: tc})
+	c.typed = append(c.typed, pair[*int, any]{Key: key, Val: tc})
 	return tc
 }

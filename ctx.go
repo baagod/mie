@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/baagod/mie/internal/bind"
-	"github.com/baagod/mie/internal/xtype"
 )
 
 // reqBody 缓存 Body 读取结果（字节与错误同存，保证重复调用一致）：未读时 b 与 err 均为 nil；
@@ -39,9 +38,9 @@ type Ctx struct {
 	index int
 
 	// 跨请求复用容器与缓存（与 release() 保留项一一对应）
-	store map[any]any                   // 用户键值：只由 Set/Get 读写
-	bound []xtype.KV[reflect.Type, any] // Bind 缓存：同一 IN 每请求只解码一次
-	typed []xtype.KV[*int, any]         // TypedRouter 上下文：每层一个，Key 为每次 WithContext 分配的层身份指针
+	store map[any]any               // 用户键值：只由 Set/Get 读写
+	bound []pair[reflect.Type, any] // Bind 缓存：同一 IN 每请求只解码一次
+	typed []pair[*int, any]         // TypedRouter 上下文：每层一个，Key 为每次 WithContext 分配的层身份指针
 	body  reqBody
 	form  bind.FormCache
 
@@ -127,7 +126,7 @@ func (c *Ctx) Bind[IN any](in *IN) (err error) {
 	}
 
 	if c.index < c.route.len()-1 {
-		c.bound = append(c.bound, xtype.KV[reflect.Type, any]{Key: typeIn, Val: *in})
+		c.bound = append(c.bound, pair[reflect.Type, any]{Key: typeIn, Val: *in})
 	}
 
 	return

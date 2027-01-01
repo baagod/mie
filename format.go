@@ -2,6 +2,7 @@ package mie
 
 import (
 	"cmp"
+
 	"github.com/baagod/mie/internal/xslices"
 )
 
@@ -12,11 +13,6 @@ type carrier interface {
 
 type ptrCarrier interface {
 	sendPtr(*Ctx) error
-}
-
-// Header 表示一条响应头键值对，供 Format.Headers 批量传入。
-type Header struct {
-	Key, Value string
 }
 
 // Media 声明 Format 的固定响应媒体类型；返回空串表示按 Content-Type/Accept 协商。
@@ -62,7 +58,7 @@ type Format[T any, M Media] struct {
 	Err     error
 	Status  int
 	Type    string
-	Headers []Header
+	Headers []KV
 }
 
 // Result 按 Content-Type / Accept 协商响应格式。

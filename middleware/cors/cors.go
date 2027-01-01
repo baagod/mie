@@ -9,7 +9,6 @@ import (
 	"github.com/baagod/mie"
 	"github.com/baagod/mie/internal/xhttp"
 	"github.com/baagod/mie/internal/xorigin"
-	"github.com/baagod/mie/internal/xtype"
 )
 
 const maxACRHCount = 64 // 预检 Access-Control-Request-Headers 最大允许项数，防逗号 DoS
@@ -44,8 +43,8 @@ type policy struct {
 	wildcards        []xorigin.Subdomain
 	allowMethods     []string // 为 nil 等价于允许全部方法（"*"）
 	allowHeaders     []string
-	actualHeaders    []xtype.StrKV // 启动期预编：通配分支含 ACAO="*" 及可选 ACEH；非通配分支含可选 ACAC、ACEH
-	preflightHeaders []xtype.StrKV // 启动期预编：ACAM 及可选 ACAC、ACAH、ACMA
+	actualHeaders    []mie.KV // 启动期预编：通配分支含 ACAO="*" 及可选 ACEH；非通配分支含可选 ACAC、ACEH
+	preflightHeaders []mie.KV // 启动期预编：ACAM 及可选 ACAC、ACAH、ACMA
 	allowAllOrigins  bool
 	allowAllHeaders  bool
 	allowAuthHeader  bool
@@ -99,11 +98,11 @@ func New(cfg Config) mie.HandlerFunc[struct{}, error] {
 					copy(vals, vary)
 				}
 				vals[len(vary)] = mie.HeaderOrigin
-				wh[mie.HeaderVary] = vals[:varyN:varyN]
+				wh[mie.HeaderVary] = slices.Clip(vals[:varyN])
 			}
 			if allowed {
 				vals[varyN] = origins[0]
-				wh[mie.HeaderAccessControlAllowOrigin] = vals[varyN : varyN+1 : varyN+1]
+				wh[mie.HeaderAccessControlAllowOrigin] = slices.Clip(vals[varyN : varyN+1])
 				putHeaders(wh, vals[varyN+1:], p.actualHeaders)
 			}
 		}
@@ -146,10 +145,10 @@ func compilePolicy(cfg Config) (p policy) {
 	}
 
 	if p.allowAllOrigins {
-		p.actualHeaders = append(p.actualHeaders, xtype.StrKV{Key: mie.HeaderAccessControlAllowOrigin, Val: "*"})
+		p.actualHeaders = append(p.actualHeaders, mie.KV{Key: mie.HeaderAccessControlAllowOrigin, Val: "*"})
 	} else if cfg.AllowCredentials {
-		p.actualHeaders = append(p.actualHeaders, xtype.StrKV{Key: mie.HeaderAccessControlAllowCredentials, Val: "true"})
-		p.preflightHeaders = append(p.preflightHeaders, xtype.StrKV{Key: mie.HeaderAccessControlAllowCredentials, Val: "true"})
+		p.actualHeaders = append(p.actualHeaders, mie.KV{Key: mie.HeaderAccessControlAllowCredentials, Val: "true"})
+		p.preflightHeaders = append(p.preflightHeaders, mie.KV{Key: mie.HeaderAccessControlAllowCredentials, Val: "true"})
 	}
 
 	methods := cfg.AllowMethods
@@ -158,10 +157,10 @@ func compilePolicy(cfg Config) (p policy) {
 	}
 
 	if parsed, allowAll := parseTokenList(methods, cfg.AllowCredentials, false, "AllowMethods"); allowAll {
-		p.preflightHeaders = append(p.preflightHeaders, xtype.StrKV{Key: mie.HeaderAccessControlAllowMethods, Val: "*"})
+		p.preflightHeaders = append(p.preflightHeaders, mie.KV{Key: mie.HeaderAccessControlAllowMethods, Val: "*"})
 	} else {
 		p.allowMethods = parsed
-		p.preflightHeaders = append(p.preflightHeaders, xtype.StrKV{Key: mie.HeaderAccessControlAllowMethods, Val: strings.Join(parsed, ", ")})
+		p.preflightHeaders = append(p.preflightHeaders, mie.KV{Key: mie.HeaderAccessControlAllowMethods, Val: strings.Join(parsed, ", ")})
 	}
 
 	p.allowHeaders, p.allowAllHeaders = parseTokenList(cfg.AllowHeaders, cfg.AllowCredentials, true, "AllowHeaders")
@@ -172,24 +171,24 @@ func compilePolicy(cfg Config) (p policy) {
 		if p.allowAuthHeader {
 			val = "*, Authorization"
 		}
-		p.preflightHeaders = append(p.preflightHeaders, xtype.StrKV{Key: mie.HeaderAccessControlAllowHeaders, Val: val})
+		p.preflightHeaders = append(p.preflightHeaders, mie.KV{Key: mie.HeaderAccessControlAllowHeaders, Val: val})
 	} else if len(p.allowHeaders) > 0 {
-		p.preflightHeaders = append(p.preflightHeaders, xtype.StrKV{Key: mie.HeaderAccessControlAllowHeaders, Val: strings.Join(p.allowHeaders, ", ")})
+		p.preflightHeaders = append(p.preflightHeaders, mie.KV{Key: mie.HeaderAccessControlAllowHeaders, Val: strings.Join(p.allowHeaders, ", ")})
 		for i, h := range p.allowHeaders {
 			p.allowHeaders[i] = strings.ToLower(h)
 		}
 	}
 
 	if expose, allowAll := parseTokenList(cfg.ExposeHeaders, cfg.AllowCredentials, true, "ExposeHeaders"); allowAll {
-		p.actualHeaders = append(p.actualHeaders, xtype.StrKV{Key: mie.HeaderAccessControlExposeHeaders, Val: "*"})
+		p.actualHeaders = append(p.actualHeaders, mie.KV{Key: mie.HeaderAccessControlExposeHeaders, Val: "*"})
 	} else if len(expose) > 0 {
-		p.actualHeaders = append(p.actualHeaders, xtype.StrKV{Key: mie.HeaderAccessControlExposeHeaders, Val: strings.Join(expose, ", ")})
+		p.actualHeaders = append(p.actualHeaders, mie.KV{Key: mie.HeaderAccessControlExposeHeaders, Val: strings.Join(expose, ", ")})
 	}
 
 	if cfg.MaxAge < 0 {
-		p.preflightHeaders = append(p.preflightHeaders, xtype.StrKV{Key: mie.HeaderAccessControlMaxAge, Val: "0"})
+		p.preflightHeaders = append(p.preflightHeaders, mie.KV{Key: mie.HeaderAccessControlMaxAge, Val: "0"})
 	} else if cfg.MaxAge > 0 {
-		p.preflightHeaders = append(p.preflightHeaders, xtype.StrKV{Key: mie.HeaderAccessControlMaxAge, Val: strconv.Itoa(cfg.MaxAge)})
+		p.preflightHeaders = append(p.preflightHeaders, mie.KV{Key: mie.HeaderAccessControlMaxAge, Val: strconv.Itoa(cfg.MaxAge)})
 	}
 
 	return
@@ -218,11 +217,11 @@ func parseTokenList(list []string, allowCreds, fold bool, field string) (items [
 	return
 }
 
-// putHeaders 将只读静态响应头写入 vals，以三索引切片 (len=cap=1) 严格隔离各头且不跨请求共享。
-func putHeaders(wh http.Header, vals []string, kvs []xtype.StrKV) {
+// putHeaders 将只读静态响应头写入 vals，以 slices.Clip (len=cap=1) 严格隔离各头且不跨请求共享。
+func putHeaders(wh http.Header, vals []string, kvs []mie.KV) {
 	for i, kv := range kvs {
 		vals[i] = kv.Val
-		wh[kv.Key] = vals[i : i+1 : i+1]
+		wh[kv.Key] = slices.Clip(vals[i : i+1])
 	}
 }
 
@@ -235,12 +234,11 @@ func (p *policy) writePreflightHeaders(c *mie.Ctx, wh http.Header, origins, acrm
 	}
 
 	vals := make([]string, 1+len(p.preflightHeaders))
-	vals[0] = origins[0]
-	if p.allowAllOrigins {
+	if vals[0] = origins[0]; p.allowAllOrigins {
 		vals[0] = "*"
 	}
 
-	wh[mie.HeaderAccessControlAllowOrigin] = vals[0:1:1]
+	wh[mie.HeaderAccessControlAllowOrigin] = slices.Clip(vals[:1])
 	putHeaders(wh, vals[1:], p.preflightHeaders)
 }
 
