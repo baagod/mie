@@ -75,7 +75,7 @@ func New(cfg Config) mie.HandlerFunc[struct{}, error]
 
 Go 中的 `[]string` 没有只读类型，响应头放进 `c.W.Header()` 后，下游 handler、挂在 `cors.New` 外层的中间件、包在 `app` 外层的 `http.Handler` 或 `httptest.ResponseRecorder` 调用方均可访问并按索引改写。因此无论是实际请求还是预检请求，均禁止暴露包级共享切片、策略只读切片或请求头 `origins` 切片。
 
-启动期 `compilePolicy` 将全部只读静态响应头预先编译为 `actualHeaders []xtype.StrKV` 与 `preflightHeaders []xtype.StrKV` 两条切片，消除热路径上对凭证、暴露头、允许头与缓存时长的重复条件判断。请求期两条路径统一采用单次批量分配加三索引切片隔离：按本次需写入的响应头元素总数 `n` 执行一次 `vals := make([]string, n)`，若需补写 `Vary: Origin`，会将已有 `Vary` 头与 `Origin` 一并拷入首段并以 `vals[:varyN:varyN]`（`len == cap == varyN`）写出，其余单元素响应头再以 `vals[i : i+1 : i+1]`（`len == cap == 1`）切分写入各响应头键。这样单次请求最多产生 1 次堆分配，同时保证对任一响应头执行 `append` 或原地改写既不会串扰兄弟响应头，也不会跨请求污染或触发并发数据竞争。
+启动期 `compilePolicy` 将全部只读静态响应头预先编译为 `actualHeaders []mie.KV` 与 `preflightHeaders []mie.KV` 两条切片，消除热路径上对凭证、暴露头、允许头与缓存时长的重复条件判断。请求期两条路径统一采用单次批量分配加 `slices.Clip` 切片隔离：按本次需写入的响应头元素总数 `n` 执行一次 `vals := make([]string, n)`，若需补写 `Vary: Origin`，会将已有 `Vary` 头与 `Origin` 一并拷入首段并以 `slices.Clip(vals[:varyN])`（`len == cap == varyN`）写出，其余单元素响应头再以 `slices.Clip(vals[i : i+1])`（`len == cap == 1`）切分写入各响应头键。这样单次请求最多产生 1 次堆分配，同时保证对任一响应头执行 `append` 或原地改写既不会串扰兄弟响应头，也不会跨请求污染或触发并发数据竞争。
 
 在 Linux amd64（Intel Xeon 6985P-C、Go 1.27.5、`count=10`）下的微基准实测结果与测试验证状态如下：
 
@@ -117,11 +117,11 @@ Go 中的 `[]string` 没有只读类型，响应头放进 `c.W.Header()` 后，�
 
 **Fallback：** 需要拒绝 `Origin: null` 的接口使用具体域名白名单或 `AllowOriginFunc` 即可。
 
-### 5.3 预检与实际请求统一采用三索引切片隔离
+### 5.3 预检与实际请求统一采用 `slices.Clip` 切片隔离
 
-**What：** 放弃预检路径复用包级/策略只读切片与请求头 `origins` 切片，改为与实际请求一致的单次批量分配加 `vals[i : i+1 : i+1]`。
+**What：** 放弃预检路径复用包级/策略只读切片与请求头 `origins` 切片，改为与实际请求一致的单次批量分配加 `slices.Clip(vals[i : i+1])`。
 
-**Why：** 洋葱模型下外层中间件与 `ResponseWriter` 包装器在 `WriteHeader(204)` 返回后仍持有 `c.W.Header()`，任何共享 `[]string` 都存在原地改写引发并发竞态与跨请求污染的理论通道；改用批量三索引切片只增加 1 次 80 B 分配（约 31 ns），换取全路径零共享可变切片。
+**Why：** 洋葱模型下外层中间件与 `ResponseWriter` 包装器在 `WriteHeader(204)` 返回后仍持有 `c.W.Header()`，任何共享 `[]string` 都存在原地改写引发并发竞态与跨请求污染的理论通道；改用批量 `slices.Clip` 切片只增加 1 次 80 B 分配（约 31 ns），换取全路径零共享可变切片。
 
 **Alternatives considered：**
 

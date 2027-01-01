@@ -129,14 +129,14 @@ r.Use(func(c *Ctx, _ struct{}) error {
 
 ```go
 type Media interface { Media() string }
-type Header struct { Key, Value string }
+type KV = xtype.KV // { Key, Val string }
 
 type Format[T any, M Media] struct {
     Data    T
     Err     error
     Status  int
     Type    string
-    Headers []Header
+    Headers []KV
 }
 
 type Result[T any] = Format[T, fmtAuto]             // 按 Content-Type/Accept 协商
@@ -144,7 +144,7 @@ type JSON[T any]   = Format[T, fmtJson]             // 其余 XML/TOML/YAML/Msgp
 type HTML[T ~string | ~[]byte] = Format[T, fmtHtml] // 其余 Text/Markdown 同理
 ```
 
-公开字段：`Data T`、`Err error`、`Status int`、`Type string`、`Headers []Header`（支持字面量直接构造，Go 1.28+ 可省略类型名）。公开方法（nil 自愈且返回非 nil `*Format`）：`With(data T, err ...error)`，另公开只读 `Media() string`。
+公开字段：`Data T`、`Err error`、`Status int`、`Type string`、`Headers []KV`（支持字面量直接构造，Go 1.28+ 可省略类型名）。公开方法（nil 自愈且返回非 nil `*Format`）：`With(data T, err ...error)`，另公开只读 `Media() string`。
 
 - `With` 既可单参设数据（保留已有 `Err`），也可双参直接接 `(v, err)`：`return res.With(db.Create(in))`。
 - `Status` / `Type` / `Headers` 仅在 `nilErr(f.Err) == nil` 时生效（`Type` 仅在 `Result` 下生效，固定格式下忽略；`Headers` 在协商与编码完成后单批预分配落盘，首次出现覆盖预设头（`Vary` 已有前置值时走追加不覆盖），同切片重复同名头忽略大小写批量追加，不参与媒体协商，勿写入 `Content-Type`，动态媒体请通过 `Type` 或 `c.Type` 指定），出错自动丢弃，不污染错误响应。

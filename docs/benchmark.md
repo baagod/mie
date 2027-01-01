@@ -28,7 +28,7 @@
 
 ## 口径说明
 
-* **多源绑定领先来源**：`mie` 注册期预编译只读 `*bind.Plan`，请求期用池化扁平 `[]xtype.StrKV` 与零分配 `Cookie` 扫描替代 `url.Values` map 分配，并复用 `<= 4 KiB` 请求体缓冲与 `*IN`。
+* **多源绑定领先来源**：`mie` 注册期预编译只读 `*bind.Plan`，请求期用池化扁平 `[]xtype.KV` 与零分配 `Cookie` 扫描替代 `url.Values` map 分配，并复用 `<= 4 KiB` 请求体缓冲与 `*IN`。
 * **JSON 引擎与校验差异**：`mie`、`stdlib`、`chi` 使用 Go 1.27 `encoding/json/v2`；`gin`、`hertz`（Go 1.27 下 sonic 回退标准库）、`fiber`、`huma` 使用 `encoding/json` v1（剥离引擎差异直接看 `mie` vs `chi`）；`huma` 额外包含默认 OpenAPI schema 校验。
 * **Recovery 与循环复位**：`mie` 内置不可关 recover，`chi`、`gin`、`hertz`、`fiber` 均挂载官方 recovery，`stdlib` 与 `huma` 保持裸路由；`net/http` 系列每次重解析原始 `Cookie` 头，`hertz` 与 `fiber` 在部分场景复用 `SetCookie` 缓存。
 * **静态文件与综合分**：`mie`、`stdlib`、`chi`、`gin` 基于内存 `fstest.MapFS` 逐请求直出，无响应缓存；`fiber` 与 `hertz`（临时磁盘目录）保留默认 10s 内存缓存；`huma` 无原生静态文件 API。`Overall Dynamic` 排除 `StaticFile`，保证 7 个目标同口径对比。

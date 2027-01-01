@@ -10,6 +10,7 @@
 - 客户端 IP 提取与可信代理规则：[客户端 IP 设计](design-ip.md)
 - 跨源资源共享中间件：[CORS 设计](design-cors.md)
 - 跨站请求伪造防护中间件：[CSRF 设计](design-csrf.md)
+- 单机速率限制中间件：[速率限制设计](design-limiter.md)
 - 已落地的框架取舍与设计决策：[设计决策](decisions.md)
 - 吞吐、分配与竞品对比数据：[基准记录](benchmark.md)
 
@@ -33,6 +34,7 @@
 | `internal/xslices`、`internal/xsync`、`internal/xtype` | 泛型切片、分片并发映射与泛型键值/类型原语 | 供主包、`internal/bind` 与 `middleware/` 调用 | 无 |
 | `middleware/cors` | 零依赖跨源资源共享（CORS）中间件 | `cors.New` | [CORS 设计](design-cors.md) |
 | `middleware/csrf` | 基于 `http.CrossOriginProtection` 的 CSRF 中间件 | `csrf.New` | [CSRF 设计](design-csrf.md) |
+| `middleware/limiter` | 零依赖单机 GCRA 速率限制中间件 | `limiter.New` | [速率限制设计](design-limiter.md) |
 
 ## 核心对象与内存复用
 
@@ -125,7 +127,7 @@ r.app.noMatch = &route{chain: append(slices.Clip(r.mws), (*Ctx).noMatchTail)}
 `Router.WithContext`（`router.go`）与 `TypedRouter[C]`（`typed.go`）在 `Router` 之上提供应用级强类型上下文注册面：调用 `Router.WithContext[T](func(*Ctx) *T)` 返回 `*TypedRouter[*T]`，将处理器的第一个参数从 `*Ctx` 替换为应用上下文 `*T`，绑定、协商、日志与恢复规则保持不变，不引入额外运行期路由表。
 
 - 类型约束：`T` 必须是结构体且直接或跨层指针嵌入 `*Ctx`（受 `[T mieCtxCarrier]` 编译期约束；值嵌入、命名字段包装与 `T = Ctx` 无法通过编译，跨层值嵌入在首次请求校验 `(*tc).mieCtx() == c` 时 panic）。
-- 懒执行与层键缓存：工厂 `func(*Ctx) *T` 在链上首次用到 `*T` 的位置执行，每请求最多运行一次，结果缓存在 `Ctx.typed` 槽中供同层 typed 中间件与处理器复用；每次 `WithContext` 分配独立 `*int` 键（`xtype.KV[*int, any]`），同类型多层派生互不串台。依赖的前置普通中间件（如鉴权）需排在首个用到 `*T` 的节点之前。
+- 懒执行与层键缓存：工厂 `func(*Ctx) *T` 在链上首次用到 `*T` 的位置执行，每请求最多运行一次，结果缓存在 `Ctx.typed` 槽中供同层 typed 中间件与处理器复用；每次 `WithContext` 分配独立 `*int` 键（`pair[*int, any]`），同类型多层派生互不串台。依赖的前置普通中间件（如鉴权）需排在首个用到 `*T` 的节点之前。
 - 中间件、快照与多层派生：`TypedRouter[*T].Use` 同时接受 `func(*Ctx, IN) OUT`（不构造 `*T`）与 `func(*T, IN) OUT`（在本位置构造 `*T`），其余形状在注册期 panic；`WithContext` 与 `Group` 均拷贝当前前缀与中间件快照，不继承 `r.in` 约束；`TypedRouter[*T].WithContext[D](func(*T) *D)` 可继续派生更具体的上下文 `*D`，父上下文在同请求内复用。
 - 校验时机：`factory == nil`、nil 处理器或非结构体 `C` 在注册期 panic；工厂返回 nil 或携带错误 `*Ctx` 在首次请求时 panic，由 `RecoverHandler` 捕获。
 
@@ -146,7 +148,7 @@ r.app.noMatch = &route{chain: append(slices.Clip(r.mws), (*Ctx).noMatchTail)}
 
 - 服务启动与优雅停机：`App.Run` 与 `App.RunListen` 共用内部 `App.serve`（`app.go`）。默认 `http.Server` 超时设置为 `ReadHeaderTimeout: 5s`、`ReadTimeout: 10s`、`WriteTimeout: 15s`、`IdleTimeout: 90s`，调用方可通过 `Config.Server` 回调在监听前自定义 `http.Server`（包括 HTTP/2、TLS、连接钩子与 Go 1.26/1.27 新增的 `http.Server` 字段）。收到 `os.Interrupt` 或 `syscall.SIGTERM` 后，内核执行带 8 秒超时的 `Server.Shutdown`（小于容器默认 10 秒宽限期），超时后调用 `Server.Close()` 强制退出。
 - 编解码与内容协商：`Config.Codecs` 在 `New` 阶段通过 `Codecs.resolve()` 完成注册表冻结，支持替换 JSON 引擎或按需接入其余 7 种内置结构化媒体编解码器，`Ctx.Send` 与 `negotiate` 在运行期只读查表。
-- 中间件生态：官方中间件位于 `middleware/` 子包（如 `middleware/cors`、`middleware/csrf`），只依赖根包导出 API 与 `internal/` 共享原语，不反向侵入内核。
+- 中间件生态：官方中间件位于 `middleware/` 子包（如 `middleware/cors`、`middleware/csrf`、`middleware/limiter`），只依赖根包导出 API 与 `internal/` 共享原语，不反向侵入内核。
 
 ## 内核不变量与边界
 

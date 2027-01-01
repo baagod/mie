@@ -139,7 +139,7 @@ r.Post("/posts", func(c *mie.Ctx, in CreatePostIn) *mie.JSON[Post] {
     return &mie.JSON[Post]{
         Data:    post,
         Status:  201,
-        Headers: []mie.Header{{"X-Post-ID", strconv.FormatInt(post.ID, 10)}},
+        Headers: []mie.KV{{Key: "X-Post-ID", Val: strconv.FormatInt(post.ID, 10)}},
     }
 })
 ```
@@ -209,6 +209,7 @@ api.Use(func(c *mie.Ctx, in AuthIn) error {
 
 * [`cors`](middleware/cors)：零依赖跨源资源共享（CORS）中间件，启动期校验安全不变量、运行期无锁与切片隔离。
 * [`csrf`](middleware/csrf)：跨站请求保护（`Sec-Fetch-Site` / `Origin`），`r.Use(csrf.New())` 零配置启用。
+* [`limiter`](middleware/limiter)：零依赖单机 GCRA 速率限制中间件，固定容量 256 分片无指针槽位表，静默放行零分配。
 
 ## 生产默认配置
 

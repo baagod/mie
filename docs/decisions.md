@@ -12,7 +12,7 @@
 
 - **公开 5 个字段并提前对齐 Go 1.28**：`Data`、`Err`、`Status`、`Type`、`Headers` 全部公开以支持字面量构造（Go 1.28 起可省类型名与 `&`），删除与字段重名的 getter、链式配置方法与 `Split()`；`Type` 仅在 `Result` 下生效（固定格式下 `Media()` 优先返回 `M.Media()`）；因字面量可能写入 typed-nil `Err`，`Format.sendPtr` 统一经 `nilErr(f.Err)` 清洗。
 - **12 个具名别名保持值类型 `= Format[T, ...]`**：Go 1.27 下指针别名不能用于字面量构造（`&mie.JSON[T]{}` 无法编译）；保持值类型同时兼容 1.27 字面量与 1.28 隐式指针转换。
-- **`Header` 保持 `{Key, Value string}` 不加 `Add bool`**：增加第 3 字段会破坏位置字面量 `{"X-A", "1"}`；`applyMeta` 单批预分配切片并用栈上切片记录已写规范头名去重，首次出现覆盖预设头（`Vary` 已有前置值时追加不覆盖），同切片内重复同名头（如多条 `Set-Cookie`、`Link`）忽略大小写原生追加，并以 `slices.Clip` 隔离相邻槽位。
+- **`KV` 保持 `{Key, Val string}` 不加 `Add bool`（直接复用 `xtype.KV`）**：保持通用二元键值对语义，不为单次响应头扩张第 3 字段；`applyMeta` 单批预分配切片并用栈上切片记录已写规范头名去重，首次出现覆盖预设头（`Vary` 已有前置值时追加不覆盖），同切片内重复同名头（如多条 `Set-Cookie`、`Link`）忽略大小写原生追加，并以 `slices.Clip` 隔离相邻槽位。
 - **双私有接口 + double-dispatch 单次拆包**：未导出 `ptrCarrier` / `carrier` 封死包外伪造类型，指针载体优先走 `ptrCarrier` 避开 `(*Format)(nil)` 解引用 panic 与值拷贝；拆包后直入 `sendAny`，防止嵌套 `Format` 把外层成功头漏进错误响应。
 - **`Format.sendPtr` 统一传 `f.Data`，不偷传 `&f.Data`**：偷传 `&f.Data` 虽可少一次 `reflect.New`，但会把动态类型从 `T` 改为 `*T`，导致带指针接收者 `MarshalXML`/`MarshalText`/`MarshalYAML` 的类型在裸返 `T` 与返 `*XML[T]` 时输出不一致。
 - **公开 `Ctx.Send(v any)` 不加 `media ...string`**：显式媒体已有 `Format[T, M]` 与 `c.Type(media)`，加变参会与静态媒体语义冲突。
