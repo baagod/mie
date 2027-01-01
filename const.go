@@ -132,10 +132,12 @@ const (
 	HeaderAcceptSignature = "Accept-Signature"
 
 	// 其他与扩展
-	HeaderDate       = "Date"
-	HeaderAltSvc     = "Alt-Svc"
-	HeaderXPoweredBy = "X-Powered-By"
-	HeaderXRobotsTag = "X-Robots-Tag"
+	HeaderDate            = "Date"
+	HeaderAltSvc          = "Alt-Svc"
+	HeaderXPoweredBy      = "X-Powered-By"
+	HeaderXRobotsTag      = "X-Robots-Tag"
+	HeaderRateLimit       = "Ratelimit"
+	HeaderRateLimitPolicy = "Ratelimit-Policy"
 )
 
 // MIME 与选项值
